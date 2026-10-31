@@ -71,7 +71,7 @@ async function startRenaming(mounted: NonNullable<typeof panel>) {
   })
   rename.click()
   return vi.waitFor(() => {
-    const input = mounted.find<HTMLInputElement>('input')
+    const input = mounted.find<HTMLInputElement>('input[aria-label="Name of the analysis"]')
     expect(input.exists(), 'the name is open for editing').toBe(true)
     return input
   })
@@ -110,6 +110,22 @@ describe('renaming an analysis from the list', () => {
       expect(panel!.text()).toContain('Required')
     })
     expect(updates).toEqual([])
+  })
+
+  // A screen reader reads the refusal out on the box it describes, so the box
+  // is named, as the start form names the same value (!206, R2).
+  it('says a refusal against the box it refuses, which is named', async () => {
+    panel = await mountPanel()
+
+    await rename(panel, '   ')
+
+    await vi.waitFor(() => {
+      expect(panel!.text()).toContain('Required')
+    })
+    const input = panel.find('input[aria-label="Name of the analysis"]').element
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    const description = document.getElementById(input.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent?.trim()).toBe('Required')
   })
 
   // The box a reader clears is still open: it used to close the moment it

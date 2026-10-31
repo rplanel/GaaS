@@ -237,18 +237,28 @@ async function editAnalysisName(id: number) {
                 </div>
                 <!-- item title -->
                 <div class="truncate">
-                  <UFormField v-if="analysis.id in isEditingAnalyses" :error="nameRefusals[analysis.id]" size="sm">
-                    <UInput v-model="isEditingAnalyses[analysis.id]" size="sm" class="flex-1" />
-                    <UButton
-                      color="success" variant="ghost" size="sm" icon="i-lucide:check"
-                      aria-label="Save the name"
-                      @click.prevent="editAnalysisName(analysis.id)"
-                    />
-                    <UButton
-                      color="warning" variant="ghost" size="sm" icon="i-mdi:cancel"
-                      aria-label="Cancel renaming"
-                      @click.prevent="resetEditAnalysis(analysis.id)"
-                    />
+                  <!-- The row truncates, so the box shrinks to keep its buttons in view
+                       and the refusal wraps rather than being clipped (!206) -->
+                  <UFormField
+                    v-if="analysis.id in isEditingAnalyses" :error="nameRefusals[analysis.id]" size="sm"
+                    :ui="{ error: 'whitespace-normal' }"
+                  >
+                    <div class="flex items-center gap-1">
+                      <UInput
+                        v-model="isEditingAnalyses[analysis.id]" size="sm" class="flex-1 min-w-0"
+                        aria-label="Name of the analysis"
+                      />
+                      <UButton
+                        color="success" variant="ghost" size="sm" icon="i-lucide:check"
+                        aria-label="Save the name"
+                        @click.prevent="editAnalysisName(analysis.id)"
+                      />
+                      <UButton
+                        color="warning" variant="ghost" size="sm" icon="i-mdi:cancel"
+                        aria-label="Cancel renaming"
+                        @click.prevent="resetEditAnalysis(analysis.id)"
+                      />
+                    </div>
                   </UFormField>
                   <!-- Normal mode -->
                   <template v-else>
