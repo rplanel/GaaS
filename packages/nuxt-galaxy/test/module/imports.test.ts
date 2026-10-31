@@ -84,6 +84,13 @@ describe('module auto-imports', () => {
     ]))
   })
 
+  it('registers the rule an analysis is named by, which a rename validates through (#194)', () => {
+    // From `runtime/app/utils/`, like the rules above. `@gaas/ui`'s rename
+    // reaches it only through this name, and the start's schema is built
+    // from it, so the two cannot drift apart.
+    expect(names).toContain('analysisNameSchema')
+  })
+
   it('registers the results-view lookup and the match it runs, which the UI layer\'s pages read (#168)', () => {
     // The results page calls the first and the admin workflows page the
     // second, each without an import; unregistered, either is an empty render.

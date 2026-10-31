@@ -11,6 +11,26 @@ import { unconnectedInputsRefuseInvocation } from './unconnectedDatasetInputs'
 const REQUIRED = 'Required'
 
 /**
+ * What an analysis may be named, as a schema a UI validates a name through
+ * when it starts an analysis or renames one (#194). The two cannot drift
+ * apart, because the start's schema is built from this one.
+ *
+ * `min(1)` is what makes a name required in fact: plain `z.string()` rejects
+ * the untouched `undefined` but accepts the `''` a reader leaves behind by
+ * clearing the name in the box. `trim()` comes first so that a name of only
+ * spaces is that same `''` rather than a string with a length: the server
+ * refuses it either way (#47), but here the reader is told by the field, not
+ * after a round trip. What the schema outputs is the trimmed name, and that
+ * is what is sent, so the length rule measures what will be stored
+ * (`varchar(256)`, 256 allowed).
+ */
+export const analysisNameSchema = z
+  .string({ error: REQUIRED })
+  .trim()
+  .min(1, REQUIRED)
+  .max(256, 'Must be at most 256 characters')
+
+/**
  * What a form starting an analysis may send, as a schema a UI validates its
  * state against (#163). It was the invoke form's own until #163 moved it here,
  * so that any UI refuses what `@gaas/ui` refuses and sends what it sends.
@@ -26,20 +46,7 @@ const REQUIRED = 'Required'
  */
 export function startAnalysisSchema<Dataset = unknown>(inputs: readonly string[]) {
   return z.object({
-    // `min(1)` is what makes a `required` marker on the field mean something:
-    // plain `z.string()` rejects the untouched `undefined` but accepts the
-    // `''` a reader leaves behind by typing a name and clearing it again.
-    // `trim()` comes first so that a name of only spaces is that same `''`
-    // rather than a string with a length: the server refuses it either way
-    // (#47), but here the reader is told by the field, not after a round trip.
-    // What the schema outputs is the trimmed name, and that is what is sent,
-    // so the length rule measures what will be stored (`varchar(256)`, 256
-    // allowed).
-    analysisName: z
-      .string({ error: REQUIRED })
-      .trim()
-      .min(1, REQUIRED)
-      .max(256, 'Must be at most 256 characters'),
+    analysisName: analysisNameSchema,
     inputs: z.object(
       Object.fromEntries(
         inputs.map(stepId => [

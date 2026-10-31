@@ -11,6 +11,8 @@ const router = useRouter()
 const route = useRoute()
 const toast = useToast()
 const isEditingAnalyses = ref<Record<number, string>>({})
+/** Why the name being edited was refused, by analysis, in the rule's own words (#194). */
+const nameRefusals = ref<Record<number, string>>({})
 const actionButtonProps = ref<ButtonProps>({ size: 'xs', variant: 'ghost', color: 'neutral' })
 
 const analysesListInjected = inject<AnalysesListProvide>('analysesList')
@@ -58,14 +60,24 @@ const analysisId = computed(() => {
   return undefined
 })
 
+function forgetRefusal(id: number) {
+  const { [id]: refusal, ...otherRefusals } = nameRefusals.value
+  nameRefusals.value = otherRefusals
+}
+
 function setEditState(id: number, name: string) {
   const isEditingAnalysesVal = toValue(isEditingAnalyses)
   isEditingAnalysesVal[id] = name
+  // A refusal is about the name it refused, and this puts the stored name
+  // back in the box.
+  forgetRefusal(id)
 }
 
 function resetEditAnalysis(id: number) {
   const isEditingAnalysesVal = toValue(isEditingAnalyses)
-  if (isEditingAnalysesVal?.[id]) {
+  // By presence, not truthiness: a box the reader has cleared holds `''` and
+  // is still being edited (#194).
+  if (id in isEditingAnalysesVal) {
     const { [id]: toRemove, ...rest } = isEditingAnalysesVal
     isEditingAnalyses.value = rest
   }
@@ -160,12 +172,21 @@ async function deleteItem(item: SanitizedAnalysis) {
 
 async function editAnalysisName(id: number) {
   const isEditingAnalysesVal = toValue(isEditingAnalyses)
-  if (isEditingAnalysesVal?.[id]) {
-    const name = isEditingAnalysesVal[id]
+  if (id in isEditingAnalysesVal) {
+    // The rule starting an analysis applies (#194), so a rename cannot store
+    // a name the start would refuse. What is written is the trimmed name.
+    const parsed = analysisNameSchema.safeParse(isEditingAnalysesVal[id])
+    if (!parsed.success) {
+      nameRefusals.value = { ...nameRefusals.value, [id]: parsed.error.issues[0]!.message }
+      return
+    }
+    // The name passes now, so an earlier refusal no longer applies, while the
+    // write is under way or if the database then refuses it.
+    forgetRefusal(id)
     const { error } = await supabase
       .schema('galaxy')
       .from('analyses')
-      .update({ name })
+      .update({ name: parsed.data })
       .eq('id', id)
       .select()
     if (error) {
@@ -176,8 +197,7 @@ async function editAnalysisName(id: number) {
         statusMessage: toValue(errorMessage),
       })
     }
-    const { [id]: toRemove, ...rest } = isEditingAnalyses.value
-    isEditingAnalyses.value = rest
+    resetEditAnalysis(id)
     refreshAnalyses()
   }
 }
@@ -217,17 +237,29 @@ async function editAnalysisName(id: number) {
                 </div>
                 <!-- item title -->
                 <div class="truncate">
-                  <template v-if="isEditingAnalyses?.[analysis.id]">
-                    <UInput v-model="isEditingAnalyses[analysis.id]" size="sm" class="flex-1" />
-                    <UButton
-                      color="success" variant="ghost" size="sm" icon="i-lucide:check"
-                      @click.prevent="editAnalysisName(analysis.id)"
-                    />
-                    <UButton
-                      color="warning" variant="ghost" size="sm" icon="i-mdi:cancel"
-                      @click.prevent="resetEditAnalysis(analysis.id)"
-                    />
-                  </template>
+                  <!-- The row truncates, so the box shrinks to keep its buttons in view
+                       and the refusal wraps rather than being clipped (!206) -->
+                  <UFormField
+                    v-if="analysis.id in isEditingAnalyses" :error="nameRefusals[analysis.id]" size="sm"
+                    :ui="{ error: 'whitespace-normal' }"
+                  >
+                    <div class="flex items-center gap-1">
+                      <UInput
+                        v-model="isEditingAnalyses[analysis.id]" size="sm" class="flex-1 min-w-0"
+                        aria-label="Name of the analysis"
+                      />
+                      <UButton
+                        color="success" variant="ghost" size="sm" icon="i-lucide:check"
+                        aria-label="Save the name"
+                        @click.prevent="editAnalysisName(analysis.id)"
+                      />
+                      <UButton
+                        color="warning" variant="ghost" size="sm" icon="i-mdi:cancel"
+                        aria-label="Cancel renaming"
+                        @click.prevent="resetEditAnalysis(analysis.id)"
+                      />
+                    </div>
+                  </UFormField>
                   <!-- Normal mode -->
                   <template v-else>
                     <div class="text-md font-medium text-highlighted truncate">
