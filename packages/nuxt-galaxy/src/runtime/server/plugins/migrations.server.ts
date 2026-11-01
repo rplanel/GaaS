@@ -15,7 +15,8 @@ export default defineNitroPlugin(async () => {
   log.set({ operation: 'migrations' })
 
   if (!databaseUrl) {
-    log.warn('Cannot run migrations — GALAXY_DRIZZLE_DATABASE_URL is not configured')
+    // Not GALAXY_DRIZZLE_DATABASE_URL: a built server read it when it was built.
+    log.warn('Cannot run migrations — the databaseUrl option is empty. Set NUXT_GALAXY_DRIZZLE_DATABASE_URL where the server runs, or databaseUrl in nuxt.config.')
     log.emit()
     return
   }

@@ -9,12 +9,14 @@ import { checkGalaxyHealthEffect } from '../../utils/health'
 export default defineEventHandler(async (event): Promise<GalaxyHealth> => {
   const { public: { galaxy: { url } } } = useRuntimeConfig()
 
+  const down = { status: 'down' as const, maintenance: null }
+
   const result = await runGalaxyEffect(event, checkGalaxyHealthEffect().pipe(
     Effect.provide(Drizzle.Live),
-    Effect.catchAll(() => Effect.succeed({
-      status: 'down' as const,
-      maintenance: null,
-    })),
+    Effect.catchAll(() => Effect.succeed(down)),
+    // Drizzle.Live dies, rather than fails, on an empty database URL
+    // (useDrizzle throws); that is a database the server cannot reach too.
+    Effect.catchAllDefect(() => Effect.succeed(down)),
   ))
 
   return {

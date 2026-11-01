@@ -55,9 +55,10 @@ export interface ModuleOptions {
   email: string
 
   /**
-   * Database URL for the supabase instance
-   * This is used to connect to the database where Galaxy data is stored.
-   * @default process.env.GALAXY_DRIZZLE_DATABASE_URL
+   * PostgreSQL connection string of the Supabase database. The server's
+   * requests and the migrations plugin both connect with it. On a built
+   * server, `NUXT_GALAXY_DRIZZLE_DATABASE_URL` overrides it at run time.
+   * @default process.env.GALAXY_DRIZZLE_DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
    * @example 'postgres://postgres:postgres@localhost:5432/postgres'
    * @type string
    */
