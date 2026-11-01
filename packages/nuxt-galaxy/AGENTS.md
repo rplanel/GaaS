@@ -408,11 +408,11 @@ interface ModuleOptions {
 The server's requests and the migrations plugin both read `databaseUrl`
 from the runtime config, so `NUXT_GALAXY_DRIZZLE_DATABASE_URL` overrides it
 on a built server. `useDrizzle()` (`runtime/server/utils/drizzle.ts`) builds
-the client on first use and keeps it, and `Drizzle.Live` provides that same
-client. Never build a client when a file is imported: until #202 two files
-read `GALAXY_DRIZZLE_DATABASE_URL` that way, so requests ignored the option.
-The bins and the drizzle-kit configs read the environment, not the runtime
-config.
+the client on its first call and keeps it, and `Drizzle.Live` provides that
+same client. Reach the database through it, never through a client of your
+own: until #202 two files built one from `GALAXY_DRIZZLE_DATABASE_URL`, so
+requests ignored the option. The bins and the drizzle-kit configs read the
+environment, not the runtime config.
 
 ## Section 4: Testing Rules
 
@@ -470,6 +470,12 @@ SUPABASE_URL=http://localhost:54321
 SUPABASE_KEY=...
 GALAXY_DRIZZLE_DATABASE_URL=postgresql://...
 ```
+
+The module reads the four `GALAXY_*` variables when the app is built and in
+development. A built server keeps their build-time values, and takes a new
+one under its `NUXT_` name: `NUXT_PUBLIC_GALAXY_URL`, `NUXT_GALAXY_API_KEY`,
+`NUXT_GALAXY_EMAIL`, `NUXT_GALAXY_DRIZZLE_DATABASE_URL`. Left unset, the
+server's database is local Supabase's, port 54322. The bins have no default.
 
 ### Migration Rules
 - ALWAYS use `drizzle-kit generate` to create migrations

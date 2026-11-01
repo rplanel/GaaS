@@ -1,5 +1,5 @@
 import { Effect } from 'effect'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The database the module's runtime config names, and a different one in the
 // environment variable the server used to read alone (#202).
@@ -27,7 +27,7 @@ async function importDrizzle() {
   return await import('../../../src/runtime/server/utils/drizzle')
 }
 
-describe('the server\'s database client', () => {
+describe('useDrizzle and Drizzle.Live', () => {
   beforeEach(() => {
     vi.resetModules()
     vi.stubEnv('GALAXY_DRIZZLE_DATABASE_URL', ENV_URL)
@@ -35,6 +35,10 @@ describe('the server\'s database client', () => {
     mocks.useRuntimeConfig.mockReset().mockReturnValue({
       galaxy: { drizzle: { databaseUrl: CONFIG_URL } },
     })
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
   })
 
   it('connects with the runtime config\'s database URL, not GALAXY_DRIZZLE_DATABASE_URL', async () => {
