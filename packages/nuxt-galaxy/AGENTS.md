@@ -405,6 +405,15 @@ interface ModuleOptions {
 }
 ```
 
+The server's requests and the migrations plugin both read `databaseUrl`
+from the runtime config, so `NUXT_GALAXY_DRIZZLE_DATABASE_URL` overrides it
+on a built server. `useDrizzle()` (`runtime/server/utils/drizzle.ts`) builds
+the client on first use and keeps it, and `Drizzle.Live` provides that same
+client. Never build a client when a file is imported: until #202 two files
+read `GALAXY_DRIZZLE_DATABASE_URL` that way, so requests ignored the option.
+The bins and the drizzle-kit configs read the environment, not the runtime
+config.
+
 ## Section 4: Testing Rules
 
 ### Test Commands
