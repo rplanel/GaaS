@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseTrendGranularity, parseUsageFilters, parseWorkflowSelection } from '../../../src/runtime/server/utils/usageFilters'
 
 describe('parseUsageFilters', () => {
@@ -75,11 +75,50 @@ describe('parseUsageFilters', () => {
       .toEqual(new Date('2026-08-01T00:00:00.000Z'))
   })
 
-  it('leaves a range with no start uncapped, the data bounding it', () => {
+  it('accepts a range with no start that ends on a day already past', () => {
     // the span then begins at the earliest analysis, as it did before a range
-    // could be asked for at all
+    // could be asked for at all, and ends on a day the clock has already passed
     expect(parseUsageFilters({ to: '2026-08-31' }).to)
       .toEqual(new Date('2026-09-01T00:00:00.000Z'))
+  })
+
+  it('refuses a range with no start that ends after today', () => {
+    // the span begins at the earliest analysis and ends at `to`, so this asked
+    // for a bucket per day from then to the year 9999: millions of empty ones
+    expect(() => parseUsageFilters({ to: '9999-12-31' }))
+      .toThrowError(expect.objectContaining({ statusCode: 400 }))
+  })
+
+  describe('on 31 August 2026', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    // today is a UTC calendar day, so the answer must hold from its first
+    // instant to its last. Each edge catches a mistake the other passes: the
+    // first, measuring from the last instant of `to`'s day; the last, rounding
+    // the clock to the nearest day rather than down. Reading today in the
+    // machine's zone rather than in UTC gives the same answers on a runner in
+    // UTC, as CI is; run under TZ=Europe/Paris and the first instant fails it
+    it.each([
+      ['first', '2026-08-31T00:00:00.000Z'],
+      ['last', '2026-08-31T23:59:59.999Z'],
+    ])('lets a range with no start end today but not tomorrow, at its %s instant', (_instant, now) => {
+      vi.setSystemTime(new Date(now))
+
+      expect(parseUsageFilters({ to: '2026-08-31' }).to)
+        .toEqual(new Date('2026-09-01T00:00:00.000Z'))
+      expect(() => parseUsageFilters({ to: '2026-09-01' }))
+        .toThrowError(expect.objectContaining({ statusCode: 400 }))
+    })
+
+    it('still accepts a range that ends after today when it names a start', () => {
+      // the cap already bounds a two-ended range, so its end may lie ahead
+      vi.setSystemTime(new Date('2026-08-31T12:00:00.000Z'))
+
+      expect(parseUsageFilters({ from: '2026-08-31', to: '2026-09-30' }))
+        .toEqual({ from: new Date('2026-08-31T00:00:00.000Z'), to: new Date('2026-10-01T00:00:00.000Z') })
+    })
   })
 
   it('rejects a reversed range with 400', () => {

@@ -67,9 +67,6 @@ export function parseUsageFilters(query: Record<string, unknown>): UsageFilters 
   // just as far as both ends do and has to be bounded just as hard. Capping
   // only the two-ended case left `?from=0001-01-01` building a bucket per day
   // since year one, which is the very thing the cap exists to refuse.
-  //
-  // An end alone needs no cap: the span then starts at the earliest analysis,
-  // so the data bounds it, as it did before any range could be asked for.
   if (from !== undefined) {
     const end = to ?? new Date()
     if ((end.getTime() - from.getTime()) / ONE_DAY_MS > MAX_RANGE_DAYS) {
@@ -78,6 +75,17 @@ export function parseUsageFilters(query: Record<string, unknown>): UsageFilters 
         statusMessage: `a range may cover at most ${MAX_RANGE_DAYS} days`,
       })
     }
+  }
+  else if (lastDay !== undefined && lastDay.getTime() > new Date().setUTCHours(0, 0, 0, 0)) {
+    // An end alone needs no cap only because it may not lie after today. The
+    // span then starts at the earliest analysis, which the data bounds, but it
+    // ends at `to`: `?to=9999-12-31` asked for a bucket per day from the first
+    // analysis to the year 9999 (#197). No analysis starts after today, so an
+    // end later than that could only add empty buckets.
+    throw createError({
+      statusCode: 400,
+      statusMessage: '`to` must not come after today, in UTC, when no `from` is given',
+    })
   }
 
   return { from, to }
