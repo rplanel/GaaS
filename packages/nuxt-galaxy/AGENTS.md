@@ -411,7 +411,11 @@ on a built server. `useDrizzle()` (`runtime/server/utils/drizzle.ts`) builds
 the client on its first call and keeps it, and `Drizzle.Live` provides that
 same client. Reach the database through it, never through a client of your
 own: until #202 two files built one from `GALAXY_DRIZZLE_DATABASE_URL`, so
-requests ignored the option. The bins and the drizzle-kit configs read the
+requests ignored the option. It throws on an empty URL rather than hand
+`''` to postgres.js, which would connect to localhost:5432 while the
+migrations plugin skips; `Drizzle.Live` then dies, so a handler that
+catches only failures does not see it (the health route adds
+`catchAllDefect`). The bins and the drizzle-kit configs read the
 environment, not the runtime config.
 
 ## Section 4: Testing Rules

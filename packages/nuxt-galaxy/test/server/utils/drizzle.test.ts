@@ -69,4 +69,16 @@ describe('useDrizzle and Drizzle.Live', () => {
     expect(fromLayer).toBe(first)
     expect(again).toBe(first)
   })
+
+  // Nitro sets an empty NUXT_GALAXY_DRIZZLE_DATABASE_URL as ''. postgres.js
+  // reads '' as no URL and connects to localhost:5432, while the migrations
+  // plugin skips: the two would part again, as in #202 (R4 on !208).
+  it('refuses an empty database URL, naming the settings that fill it', async () => {
+    mocks.useRuntimeConfig.mockReturnValue({ galaxy: { drizzle: { databaseUrl: '' } } })
+    const { Drizzle, useDrizzle } = await importDrizzle()
+
+    expect(() => useDrizzle()).toThrow(/databaseUrl.*NUXT_GALAXY_DRIZZLE_DATABASE_URL/)
+    expect(() => Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.Live)))).toThrow(/databaseUrl/)
+    expect(mocks.postgres).not.toHaveBeenCalled()
+  })
 })

@@ -15,11 +15,20 @@ let db: ReturnType<typeof drizzle> | undefined
  *
  * Built on the first call, so that importing the file opens no connection
  * pool, and kept, so that the process holds one.
+ *
+ * An empty URL is refused. Nitro sets an empty
+ * `NUXT_GALAXY_DRIZZLE_DATABASE_URL` as `''`, which postgres.js reads as no
+ * URL at all, connecting to its own default, localhost:5432, while the
+ * migrations plugin skips: requests and migrations would part again.
  */
 export function useDrizzle(): ReturnType<typeof drizzle> {
   if (!db) {
     const { galaxy } = useRuntimeConfig()
-    db = drizzle({ client: postgres(galaxy.drizzle.databaseUrl) })
+    const url = galaxy.drizzle.databaseUrl
+    if (!url) {
+      throw new Error('nuxt-galaxy has no database to connect to: the databaseUrl option is empty. Set NUXT_GALAXY_DRIZZLE_DATABASE_URL where the server runs, or databaseUrl in nuxt.config.')
+    }
+    db = drizzle({ client: postgres(url) })
   }
   return db
 }

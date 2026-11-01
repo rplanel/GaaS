@@ -59,16 +59,19 @@ describe('migrations.server plugin', () => {
     expect(log.emit).toHaveBeenCalledWith({ status: 200 })
   })
 
-  it('logs a warning and emits without status when database URL is missing', async () => {
-    mockUseRuntimeConfig.mockReturnValue({ galaxy: { drizzle: { databaseUrl: undefined } } })
+  it('logs a warning naming what a built server reads, and emits without status, when database URL is missing', async () => {
+    // Nitro turns an unset runtime config value into ''.
+    mockUseRuntimeConfig.mockReturnValue({ galaxy: { drizzle: { databaseUrl: '' } } })
     const log = createMockRequestLogger()
     mockCreateRequestLogger.mockReturnValue(log)
 
     await plugin(nitroApp)
 
     expect(mockRunMigrations).not.toHaveBeenCalled()
+    // GALAXY_DRIZZLE_DATABASE_URL is read when the app is built, so naming it
+    // here would send the operator to a setting that changes nothing (R5 on !208).
     expect(log.warn).toHaveBeenCalledWith(
-      'Cannot run migrations — GALAXY_DRIZZLE_DATABASE_URL is not configured',
+      'Cannot run migrations — the databaseUrl option is empty. Set NUXT_GALAXY_DRIZZLE_DATABASE_URL where the server runs, or databaseUrl in nuxt.config.',
     )
     expect(log.emit).toHaveBeenCalledWith()
   })
