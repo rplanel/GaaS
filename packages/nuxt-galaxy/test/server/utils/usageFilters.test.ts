@@ -82,11 +82,18 @@ describe('parseUsageFilters', () => {
       .toEqual(new Date('2026-09-01T00:00:00.000Z'))
   })
 
-  it('refuses a range with no start that ends after today', () => {
+  it.each([
+    ['left out', { to: '9999-12-31' }],
+    ['empty', { from: '', to: '9999-12-31' }],
+  ])('refuses a range with no start that ends after today, its start %s', (_start, query) => {
     // the span begins at the earliest analysis and ends at `to`, so this asked
-    // for a bucket per day from then to the year 9999: millions of empty ones
-    expect(() => parseUsageFilters({ to: '9999-12-31' }))
-      .toThrowError(expect.objectContaining({ statusCode: 400 }))
+    // for a bucket per day from then to the year 9999: millions of empty ones.
+    // An empty `from` names no start either, so it must not slip past
+    expect(() => parseUsageFilters(query))
+      .toThrowError(expect.objectContaining({
+        statusCode: 400,
+        statusMessage: '`to` must not come after today, in UTC, when no `from` is given',
+      }))
   })
 
   describe('on 31 August 2026', () => {
