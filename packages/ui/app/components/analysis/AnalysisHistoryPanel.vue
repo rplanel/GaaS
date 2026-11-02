@@ -18,11 +18,15 @@ watch(
 
 const supabase = useSupabaseClient<Database>()
 
-const { data: inputs, refresh: _refreshInputs } = useQuery(() =>
+const { data: inputs, refetch: refetchInputs } = useQuery(() =>
   analysisInputsViewByIdQuery({ analysisId: analysisId.value, supabase }),
 )
 
-const { data: analysis, refresh: _refreshAnalysis, isPending: pendingAnalysis, error } = useQuery(() =>
+const { data: outputs, refetch: refetchOutputs } = useQuery(() =>
+  analysisOutputsViewByIdQuery({ analysisId: analysisId.value, supabase }),
+)
+
+const { data: analysis, isPending: pendingAnalysis, error } = useQuery(() =>
   analysisByIdWithDetailsQuery({ id: analysisId.value, supabase }),
 )
 
@@ -33,12 +37,16 @@ if (error.value) {
   })
 }
 
-// Still `refresh`, which reads nothing while an entry is inside its stale
-// time, and the outputs are never read again: a known gap #188 owns, against
-// `packages/ui/AGENTS.md`'s rule for writes (#80).
-function refresh() {
-  _refreshAnalysis()
-  _refreshInputs()
+// A realtime change is a write (`packages/ui/AGENTS.md`), so this panel reads
+// its own lists again whatever their age: `refresh` reads nothing inside the
+// stale time (#188). Nothing else shows these rows, so `refetch` is enough,
+// and it leaves a failed read as the entry's error. The analysis and its jobs
+// are left to the page, whose handler on the same channels invalidates every
+// entry under the analysis's `byId` key, this panel's included: naming it
+// here too would read it twice, since a fetch aborts and restarts one in flight.
+function refetchLists() {
+  refetchInputs()
+  refetchOutputs()
 }
 
 const detailedAnalysis = computed<AnalysisDetail | undefined>(() => {
@@ -70,11 +78,11 @@ const workflowRevision = computed(() => {
 })
 
 // Display-only refresh: this subscription re-fetches displayed rows and must not trigger Galaxy sync.
-useSupabaseRealtime(`galaxy:histories:${props.analysisId}`, 'histories', refresh)
+useSupabaseRealtime(`galaxy:histories:${props.analysisId}`, 'histories', refetchLists)
 // Display-only refresh: this subscription re-fetches displayed rows and must not trigger Galaxy sync.
-useSupabaseRealtime(`galaxy:jobs:${props.analysisId}`, 'jobs', refresh)
+useSupabaseRealtime(`galaxy:jobs:${props.analysisId}`, 'jobs', refetchLists)
 // Display-only refresh: this subscription re-fetches displayed rows and must not trigger Galaxy sync.
-useSupabaseRealtime(`galaxy:analysis_outputs:${props.analysisId}`, 'analysis_outputs', refresh)
+useSupabaseRealtime(`galaxy:analysis_outputs:${props.analysisId}`, 'analysis_outputs', refetchLists)
 
 // One request for the revision and every tool it pins (#87), shared through
 // Pinia Colada: the invoke form for the same revision reuses this answer
@@ -121,8 +129,9 @@ const jobs = computed<JobRow[] | undefined>(() => toValue(detailedAnalysis)?.job
  *
  * From the job rows this server already holds, not from Galaxy: they are
  * cached, they are joined on the step's order index — the same key the nodes
- * use — and the realtime subscription above already refetches them, so the
- * graph follows a running invocation without a second source or a poll.
+ * use — and the page's handler on the realtime channels above already reads
+ * them again, so the graph follows a running invocation without a second
+ * source or a poll.
  */
 const marks = computed(() => stepMarks(toValue(workflowSteps), toValue(jobs)))
 
@@ -135,10 +144,6 @@ const marks = computed(() => stepMarks(toValue(workflowSteps), toValue(jobs)))
 function jobsOfStep(stepId: string): JobRow[] {
   return (toValue(jobs) ?? []).filter(job => String(job.step_id) === stepId)
 }
-
-const { data: outputs, refresh: _refreshOutputs } = useQuery(() =>
-  analysisOutputsViewByIdQuery({ analysisId: analysisId.value, supabase }),
-)
 
 // function enterMotion(delay: number = 0) {
 //   return {

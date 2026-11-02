@@ -1,6 +1,7 @@
+import type { analysisInputsViewByIdQuery, analysisOutputsViewByIdQuery } from '#imports'
 import type { VueWrapper } from '@vue/test-utils'
 import { UApp } from '#components'
-import { SUPABASE_ANALYSES_INPUTS_VIEW_QUERY_KEYS, SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS, SUPABASE_ANALYSES_QUERY_KEYS } from '#imports'
+import { SUPABASE_ANALYSES_QUERY_KEYS } from '#imports'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ref } from 'vue'
@@ -89,43 +90,57 @@ mockNuxtImport('analysisByIdWithOutputsAndWorkflowsQuery', () => ({ id }: { id: 
   },
 }))
 
+/**
+ * How many times the history panel's analysis query ran. The panel leaves it
+ * to the page's handler, whose `byId` key takes it in (#188).
+ */
+let panelAnalysisQueryRuns = 0
+
 mockNuxtImport('analysisByIdWithDetailsQuery', () => ({ id }: { id: number }) => ({
   key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(id),
-  query: async () => ({
-    id,
-    name: 'run',
-    state: 'running',
-    parameters: {},
-    workflow_revision: 3,
-    workflows: { id: 1, galaxy_id: 'galaxy-wf-1', revision: 3 },
-    jobs: [],
-    analysis_outputs: [],
-  }),
+  query: async () => {
+    panelAnalysisQueryRuns++
+    return {
+      id,
+      name: 'run',
+      state: 'running',
+      parameters: {},
+      workflow_revision: 3,
+      workflows: { id: 1, galaxy_id: 'galaxy-wf-1', revision: 3 },
+      jobs: [],
+      analysis_outputs: [],
+    }
+  },
 }))
 
-/** How many times the history panel's inputs query ran: only the panel's realtime handler refreshes it. */
+/** How many times the history panel's inputs query ran: only the panel's realtime handler reads it again. */
 let panelInputsQueryRuns = 0
+/** How many times the history panel's outputs query ran: only the panel's realtime handler reads it again. */
+let panelOutputsQueryRuns = 0
 
 /**
- * The panel's inputs, under their real key, which sits outside the analysis's
- * own: the page's handler never reaches it, so a run after a change can only
- * be the panel's handler. The panel refreshes rather than refetches, and a
- * refresh reads a fresh entry from the cache, so the entry is never fresh
- * here; otherwise a change in the first five seconds would show nothing.
+ * The panel's inputs and outputs, under their real factories' keys and stale
+ * time. Both keys sit outside the analysis's own, so the page's handler never
+ * reaches them, and a run after a change can only be the panel's handler.
  */
-mockNuxtImport('analysisInputsViewByIdQuery', () => ({ analysisId }: { analysisId: number }) => ({
-  key: SUPABASE_ANALYSES_INPUTS_VIEW_QUERY_KEYS.byAnalysisId(analysisId),
-  staleTime: 0,
+mockNuxtImport<typeof analysisInputsViewByIdQuery>('analysisInputsViewByIdQuery', original => options => ({
+  ...original(options),
   query: async () => {
     panelInputsQueryRuns++
     return []
   },
 }))
+/** Set, the panel's outputs cannot be read, as when the network fails after a change. */
+let panelOutputsQueryFails = false
 
-/** The panel's outputs, under their real key, which neither handler reaches today; nothing here counts them. */
-mockNuxtImport('analysisOutputsViewByIdQuery', () => ({ analysisId }: { analysisId: number }) => ({
-  key: SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS.byAnalysisId(analysisId),
-  query: async () => [],
+mockNuxtImport<typeof analysisOutputsViewByIdQuery>('analysisOutputsViewByIdQuery', original => options => ({
+  ...original(options),
+  query: async () => {
+    panelOutputsQueryRuns++
+    if (panelOutputsQueryFails)
+      throw new Error('the outputs could not be read')
+    return []
+  },
 }))
 
 /** The revision's description plays no part here: a workflow of no steps, never asked of Galaxy. */
@@ -145,6 +160,7 @@ let wrapper: VueWrapper | undefined
 async function mountPageWithPanel(analysisId: string) {
   analysisIdParam.value = analysisId
   const panelInputsQueryRunsBefore = panelInputsQueryRuns
+  const panelOutputsQueryRunsBefore = panelOutputsQueryRuns
   wrapper = await mountSuspended({
     components: { UApp, AnalysisDetailPage },
     template: '<UApp><AnalysisDetailPage /></UApp>',
@@ -153,9 +169,12 @@ async function mountPageWithPanel(analysisId: string) {
       stubs: { NuxtPage: true, GalaxyAnalysisIoDatasetsList: true, GalaxyAnalysisJobs: true },
     },
   })
-  // The panel is mounted once it has asked for its inputs; until then only
-  // the page's channels could have been opened.
-  await vi.waitFor(() => expect(panelInputsQueryRuns).toBeGreaterThan(panelInputsQueryRunsBefore))
+  // The panel is mounted once it has asked for its inputs and outputs; until
+  // then only the page's channels could have been opened.
+  await vi.waitFor(() => {
+    expect(panelInputsQueryRuns).toBeGreaterThan(panelInputsQueryRunsBefore)
+    expect(panelOutputsQueryRuns).toBeGreaterThan(panelOutputsQueryRunsBefore)
+  })
 }
 
 afterEach(() => {
@@ -189,16 +208,26 @@ describe('analysis page realtime channels', () => {
     ['histories', '8'],
     ['jobs', '9'],
     ['analysis_outputs', '10'],
-  ])('hands a change to %s to both the page and its history panel', async (table, analysisId) => {
+  ])('reads the page and its history panel\'s lists again on a change to %s, inside their stale time', async (table, analysisId) => {
+    // Colada judges staleness by `Date.now()`: frozen, every entry stays
+    // fresh, so only a read that ignores the stale time passes (#188).
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
     await mountPageWithPanel(analysisId)
     const pageQueryRunsBefore = pageQueryRuns
+    const panelAnalysisQueryRunsBefore = panelAnalysisQueryRuns
     const panelInputsQueryRunsBefore = panelInputsQueryRuns
+    const panelOutputsQueryRunsBefore = panelOutputsQueryRuns
 
     changeRowIn(table)
 
     await vi.waitFor(() => {
       expect(pageQueryRuns).toBeGreaterThan(pageQueryRunsBefore)
+      expect(panelAnalysisQueryRuns).toBeGreaterThan(panelAnalysisQueryRunsBefore)
       expect(panelInputsQueryRuns).toBeGreaterThan(panelInputsQueryRunsBefore)
+      expect(panelOutputsQueryRuns).toBeGreaterThan(panelOutputsQueryRunsBefore)
     })
   })
 
@@ -221,6 +250,28 @@ describe('analysis page realtime channels', () => {
     changeRowIn('jobs')
 
     await vi.waitFor(() => expect(pageQueryRuns).toBeGreaterThan(pageQueryRunsBefore))
+    // Node reports a rejection left unhandled once the microtasks have run.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(rejections).toEqual([])
+  })
+
+  it('leaves no unhandled rejection when the history panel\'s outputs cannot be read again after a change', async () => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason)
+    }
+    process.on('unhandledRejection', onRejection)
+    onTestFinished(() => {
+      process.off('unhandledRejection', onRejection)
+      panelOutputsQueryFails = false
+    })
+    await mountPageWithPanel('12')
+    const panelOutputsQueryRunsBefore = panelOutputsQueryRuns
+    panelOutputsQueryFails = true
+
+    changeRowIn('analysis_outputs')
+
+    await vi.waitFor(() => expect(panelOutputsQueryRuns).toBeGreaterThan(panelOutputsQueryRunsBefore))
     // Node reports a rejection left unhandled once the microtasks have run.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(rejections).toEqual([])
