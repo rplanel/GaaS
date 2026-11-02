@@ -3,7 +3,6 @@
 import type { BreadcrumbItem, TableColumn } from '@nuxt/ui'
 
 import type { Database } from 'nuxt-galaxy'
-import type { DatasetsCountProvide } from '../../layouts/default.vue'
 import { h, resolveComponent } from 'vue'
 import * as z from 'zod'
 import { getHumanSize } from '../../utils'
@@ -31,13 +30,11 @@ interface Dataset {
   rawSize?: number | undefined
 }
 
-const datasetCountInjected = inject<DatasetsCountProvide>('datasetsCount')
-
-const { refreshDatasetsCount } = datasetCountInjected || {}
 const supabase = useSupabaseClient<Database>()
+const queryCache = useQueryCache()
 // const user = useSupabaseUser()
 
-const { data, refresh: refreshDatasets } = useQuery(() => uploadedDatasetsViewQuery({ supabase }))
+const { data } = useQuery(() => uploadedDatasetsViewQuery({ supabase }))
 
 const sanitizedDatasets = computed<Dataset[] | undefined>(() => {
   const dataVal = toValue(data)
@@ -60,12 +57,13 @@ const sanitizedDatasets = computed<Dataset[] | undefined>(() => {
   return undefined
 })
 
-async function handleUploadedFile() {
-  refreshDatasets()
-  if (!refreshDatasetsCount) {
-    throw createError('datasetsCount not provided')
-  }
-  refreshDatasetsCount()
+/**
+ * The table and the sidebar's count read the uploaded datasets under two
+ * roots. Invalidate, never refresh (`packages/ui/AGENTS.md`, #80).
+ */
+function handleUploadedFile() {
+  queryCache.invalidateQueries({ key: SUPABASE_UPLOADED_DATASETS_VIEW_QUERY_KEYS.root }).catch(() => {})
+  queryCache.invalidateQueries({ key: SUPABASE_UPLOADED_DATASETS_QUERY_KEYS.root }).catch(() => {})
 }
 
 const columns = ref<TableColumn<Dataset>[]>([

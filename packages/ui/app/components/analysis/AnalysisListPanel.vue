@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { ArrayOrNested, ButtonProps, DropdownMenuItem } from '@nuxt/ui'
 import type { Database } from 'nuxt-galaxy'
-import type { AnalysesListProvide } from '../../layouts/default.vue'
 import type { SanitizedAnalysis } from '../../pages/analyses/index.vue'
 import { useRoute } from 'vue-router'
 
@@ -15,16 +14,23 @@ const isEditingAnalyses = ref<Record<number, string>>({})
 const nameRefusals = ref<Record<number, string>>({})
 const actionButtonProps = ref<ButtonProps>({ size: 'xs', variant: 'ghost', color: 'neutral' })
 
-const analysesListInjected = inject<AnalysesListProvide>('analysesList')
-const { refreshAnalysesList } = analysesListInjected || {}
+const queryCache = useQueryCache()
 // let realtimeChannel: RealtimeChannel
 
-const { data: analyses, refresh: refreshAnalyses } = useQuery(
+const { data: analyses } = useQuery(
   () => analysesListWithWorkflowAndHistoryQuery({ supabase }),
 )
 
+/**
+ * Read both lists again after a write: this one and the sidebar's nest under
+ * `list()`. Invalidate, never refresh (`packages/ui/AGENTS.md`, #80).
+ */
+function readListsAgain() {
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.list() }).catch(() => {})
+}
+
 // Display-only refresh: this subscription re-fetches displayed rows and must not trigger Galaxy sync.
-useSupabaseRealtime('galaxy:analyses', 'analyses', refreshAnalyses)
+useSupabaseRealtime('galaxy:analyses', 'analyses', readListsAgain)
 
 const items: ArrayOrNested<DropdownMenuItem> = [
   [
@@ -149,11 +155,7 @@ defineShortcuts({
 async function deleteItem(item: SanitizedAnalysis) {
   try {
     await $fetch(`/api/db/analyses/${item.id}`, { method: 'DELETE' })
-    refreshAnalyses()
-    if (!refreshAnalysesList) {
-      throw createError('refreshAnalysesList not provided')
-    }
-    refreshAnalysesList()
+    readListsAgain()
     toast.add({
       title: 'Analysis Deleted',
       description: 'The analysis has been deleted.',
@@ -198,7 +200,9 @@ async function editAnalysisName(id: number) {
       })
     }
     resetEditAnalysis(id)
-    refreshAnalyses()
+    // The analysis's own entries show the name too, its page header among them.
+    readListsAgain()
+    queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(id) }).catch(() => {})
   }
 }
 </script>

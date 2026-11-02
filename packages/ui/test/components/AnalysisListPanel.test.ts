@@ -1,6 +1,9 @@
+import type { analysesListWithWorkflowAndHistoryQuery } from '#imports'
 import { UApp } from '#components'
-import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, useQuery, useQueryCache, useSupabaseClient } from '#imports'
+import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
 import AnalysisListPanel from '../../app/components/analysis/AnalysisListPanel.vue'
 
 /** The one analysis the list holds, as the list query serves it, reduced to what the panel reads. */
@@ -12,21 +15,31 @@ const ANALYSIS = {
   workflows: { name: 'Integron Finder', version_key: '2.0', name_key: 'integronFinder' },
 }
 
-/** Every update the panel sent to the analyses table, in the order it sent them. */
-const { updates, writes } = vi.hoisted(() => ({
+const { updates, writes, stored, realtimeListeners } = vi.hoisted(() => ({
+  /** Every update the panel sent to the analyses table, in the order it sent them. */
   updates: [] as { table: string, values: unknown, id: unknown }[],
   /** What a sent update waits on before it answers; a test holds the write by replacing it. */
   writes: { answered: Promise.resolve() as Promise<void> },
+  /**
+   * The analyses the database holds. A write changes them, and a list shows
+   * the change only once it reads again: every query below answers from here.
+   */
+  stored: { analyses: [] as { id: number, name: string, state: string }[] },
+  /** The table each realtime subscription listens to, and what it runs on a change. */
+  realtimeListeners: [] as { table: string, onChange: () => void }[],
 }))
 
 mockNuxtImport('useSupabaseClient', () => () => ({
   schema: () => ({
     from: (table: string) => ({
-      update: (values: unknown) => ({
+      update: (values: Record<string, unknown>) => ({
         eq: (_column: string, id: unknown) => ({
           select: async () => {
             updates.push({ table, values, id })
             await writes.answered
+            const row = stored.analyses.find(analysis => analysis.id === id)
+            if (row)
+              Object.assign(row, values)
             return { data: [], error: null }
           },
         }),
@@ -34,42 +47,114 @@ mockNuxtImport('useSupabaseClient', () => () => ({
     }),
   }),
 }))
-mockNuxtImport('analysesListWithWorkflowAndHistoryQuery', () => () => ({
-  key: ['test', 'analyses-list'],
-  query: async () => [ANALYSIS],
+
+/**
+ * Each query keeps the key its real factory gives it, since the key is what a
+ * write has to reach, and answers from `stored` rather than from Supabase.
+ */
+mockNuxtImport<typeof analysesListWithWorkflowAndHistoryQuery>('analysesListWithWorkflowAndHistoryQuery', original => options => ({
+  ...original(options),
+  query: async () => stored.analyses.map(analysis => ({ ...ANALYSIS, ...analysis })) as never,
 }))
-/** The list's realtime subscription plays no part here; none reaches Supabase. */
-mockNuxtImport('useSupabaseRealtime', () => () => {})
+mockNuxtImport<typeof analysesListQuery>('analysesListQuery', original => options => ({
+  ...original(options),
+  query: async () => stored.analyses.map(({ id, name }) => ({ id, name })),
+}))
+mockNuxtImport<typeof analysisByIdWithOutputsAndWorkflowsQuery>('analysisByIdWithOutputsAndWorkflowsQuery', original => options => ({
+  ...original(options),
+  query: async () => ({ ...stored.analyses.find(analysis => analysis.id === options.id) }) as never,
+}))
+
+mockNuxtImport('useSupabaseRealtime', () => (_channelName: string, table: string, onChange: () => void) => {
+  realtimeListeners.push({ table, onChange })
+})
+
+/** What Supabase does with a row change: every subscription to the table hears it. */
+function changeRowIn(table: string) {
+  for (const listener of realtimeListeners) {
+    if (listener.table === table)
+      listener.onChange()
+  }
+}
+
+/** The cache every mount in this file shares, kept to empty it between tests. */
+let queryCache: ReturnType<typeof useQueryCache> | undefined
+
+/**
+ * The other readers of the analyses the panel changes, outside the panel: the
+ * layout's sidebar counts them under the same `list()` key, and the analysis
+ * page names the one it is opened on in its header.
+ */
+const OtherReaders = defineComponent({
+  setup(_props, { slots }) {
+    const supabase = useSupabaseClient()
+    const { data: sidebar } = useQuery(() => analysesListQuery({ supabase }))
+    const { data: header } = useQuery(() => analysisByIdWithOutputsAndWorkflowsQuery({ id: ANALYSIS.id, supabase }))
+    queryCache = useQueryCache()
+    return () => h('div', [
+      slots.default?.(),
+      h('p', { 'data-testid': 'sidebar-count' }, sidebar.value === undefined ? '' : String(sidebar.value.length)),
+      h('p', { 'data-testid': 'page-header' }, header.value?.name ?? ''),
+    ])
+  },
+})
 
 let panel: Awaited<ReturnType<typeof mountPanel>> | undefined
 
 async function mountPanel() {
   return mountSuspended({
-    components: { UApp, AnalysisListPanel },
-    template: '<UApp><AnalysisListPanel /></UApp>',
+    components: { UApp, AnalysisListPanel, OtherReaders },
+    template: '<UApp><OtherReaders><AnalysisListPanel /></OtherReaders></UApp>',
   }, { attachTo: document.body })
 }
 
+/** What one of the other readers shows. */
+function shownBy(mounted: NonNullable<typeof panel>, reader: 'sidebar-count' | 'page-header') {
+  return mounted.find(`[data-testid="${reader}"]`).text()
+}
+
+/** What the panel itself lists, without the other readers' text beside it. */
+function listed(mounted: NonNullable<typeof panel>) {
+  return mounted.findComponent(AnalysisListPanel).text()
+}
+
+/** The ids the delete endpoint was asked for, in order. */
+let deleteRequests: number[] = []
+
+registerEndpoint(`/api/db/analyses/${ANALYSIS.id}`, {
+  method: 'DELETE',
+  handler: () => {
+    deleteRequests.push(ANALYSIS.id)
+    stored.analyses = stored.analyses.filter(analysis => analysis.id !== ANALYSIS.id)
+    return { id: ANALYSIS.id }
+  },
+})
+
 /**
- * Open the analysis's action menu and press Rename, as a reader does. The
- * menu renders in a portal on `document.body`, outside the wrapper, and its
- * Rename entry is a slot whose own element carries the click handler, so the
- * innermost element reading "Rename" is the one pressed.
+ * Open the analysis's action menu and press one of its entries, as a reader
+ * does. The menu renders in a portal on `document.body`, outside the wrapper,
+ * and each entry is a slot whose own element carries the click handler, so
+ * the innermost element reading the entry's label is the one pressed.
  */
-async function startRenaming(mounted: NonNullable<typeof panel>) {
+async function pressInMenu(mounted: NonNullable<typeof panel>, label: 'Rename' | 'Delete') {
   const trigger = await vi.waitFor(() => {
     const found = mounted.find('button[aria-haspopup="menu"]')
     expect(found.exists(), 'the analysis is listed with its action menu').toBe(true)
     return found
   })
   await trigger.trigger('click')
-  const rename = await vi.waitFor(() => {
+  const entry = await vi.waitFor(() => {
     const labels = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"] div')]
-      .filter(element => element.textContent?.trim() === 'Rename')
-    expect(labels.length, 'the menu offers Rename').toBeGreaterThan(0)
+      .filter(element => element.textContent?.trim() === label)
+    expect(labels.length, `the menu offers ${label}`).toBeGreaterThan(0)
     return labels.at(-1)!
   })
-  rename.click()
+  entry.click()
+}
+
+/** Press Rename in the analysis's menu, and wait for the name to open for editing. */
+async function startRenaming(mounted: NonNullable<typeof panel>) {
+  await pressInMenu(mounted, 'Rename')
   return vi.waitFor(() => {
     const input = mounted.find<HTMLInputElement>('input[aria-label="Name of the analysis"]')
     expect(input.exists(), 'the name is open for editing').toBe(true)
@@ -87,12 +172,78 @@ async function rename(mounted: NonNullable<typeof panel>, name: string) {
 beforeEach(() => {
   updates.length = 0
   writes.answered = Promise.resolve()
+  stored.analyses = [{ id: ANALYSIS.id, name: ANALYSIS.name, state: ANALYSIS.state }]
+  deleteRequests = []
 })
 
 afterEach(() => {
   panel?.unmount()
   panel = undefined
   document.body.innerHTML = ''
+  realtimeListeners.length = 0
+  // Every test starts from a cold cache: an answer still fresh from the
+  // previous test would otherwise be served without reading `stored`.
+  for (const entry of queryCache?.getEntries() ?? [])
+    queryCache!.remove(entry)
+})
+
+/**
+ * #80. Pinia Colada's `refresh` reads again only an entry older than its stale
+ * time, 5 s by default, so a list refreshed right after a write could show the
+ * rows as they were before it. Colada reads the age off `Date.now()`, so with
+ * the clock stood still every entry stays inside its stale time, however slow
+ * the run, and only a read that ignores it can pass.
+ */
+describe('the lists after a write', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('takes a deleted analysis off the list, and off the sidebar\'s count', async () => {
+    panel = await mountPanel()
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain(ANALYSIS.name)
+      expect(shownBy(panel!, 'sidebar-count')).toBe('1')
+    })
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain('No analyses yet')
+      expect(shownBy(panel!, 'sidebar-count')).toBe('0')
+    })
+  })
+
+  it('shows a renamed analysis under its new name, in the list and in its page\'s header', async () => {
+    panel = await mountPanel()
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain(ANALYSIS.name)
+      expect(shownBy(panel!, 'page-header')).toBe(ANALYSIS.name)
+    })
+
+    await rename(panel, 'Integrons, renamed')
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1))
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain('Integrons, renamed')
+      expect(shownBy(panel!, 'page-header')).toBe('Integrons, renamed')
+    })
+  })
+
+  // A realtime change is a write too, made by the sync or by another tab.
+  it('shows a change made elsewhere as soon as Supabase announces it', async () => {
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    stored.analyses[0]!.name = 'Renamed in another tab'
+    changeRowIn('analyses')
+
+    await vi.waitFor(() => expect(listed(panel!)).toContain('Renamed in another tab'))
+  })
 })
 
 /**

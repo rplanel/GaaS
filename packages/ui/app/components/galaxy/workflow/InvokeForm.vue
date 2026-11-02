@@ -9,7 +9,6 @@ import type {
 import type { Database, EncodedGalaxyWorkflowParameter } from 'nuxt-galaxy'
 import type * as z from 'zod'
 import type { Props as WorkflowStepProps } from '../../../components/galaxy/workflow/Step.vue'
-import type { AnalysesListProvide } from '../../../layouts/default.vue'
 import { NuxtErrorBoundary } from '#components'
 import { computed, ref, startAnalysisRefused, startAnalysisSchema, toValue, useGalaxyDecodeParameters, useStartAnalysis } from '#imports'
 
@@ -52,8 +51,7 @@ const invokeWorkflowParameterModel = ref<Record<string, WorkflowToolParameters>>
 const supabase = useSupabaseClient<Database>()
 const requestFetch = useRequestFetch()
 
-const analysesListInjected = inject<AnalysesListProvide>('analysesList')
-const { refreshAnalysesList } = analysesListInjected || {}
+const queryCache = useQueryCache()
 
 /**
  * Rebuilt whenever the workflow arrives, because what it declares is what
@@ -222,12 +220,9 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
   if (!created) {
     return
   }
-  // A missing provide is this application's mistake rather than a refused
-  // submission, so it is left to surface as the programming error it is.
-  if (!refreshAnalysesList) {
-    throw createError('refreshAnalysesList not provided')
-  }
-  refreshAnalysesList()
+  // Every list of analyses nests under `list()`, the sidebar's included.
+  // Invalidate, never refresh (`packages/ui/AGENTS.md`, #80).
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.list() }).catch(() => {})
   router.push(`/analyses/${created.id}`)
 }
 
