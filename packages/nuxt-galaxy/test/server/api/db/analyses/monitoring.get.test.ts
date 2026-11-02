@@ -183,6 +183,7 @@ describe('get /api/db/analyses/monitoring, over a range', () => {
   it.each([
     ['malformed', '?from=yesterday'],
     ['reversed', '?from=2026-09-02&to=2026-09-01'],
+    ['start-less, future-ended', '?to=9999-12-31'],
   ])('rejects a %s range with 400 and asks the database for nothing', async (_label, query) => {
     const handler = (await import('../../../../../src/runtime/server/api/db/analyses/monitoring.get')).default
 
