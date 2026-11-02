@@ -123,21 +123,23 @@ let panelOutputsQueryRuns = 0
  * time. Both keys sit outside the analysis's own, so the page's handler never
  * reaches them, and a run after a change can only be the panel's handler.
  */
+/** Set, the panel's list cannot be read, as when the network fails after a change. */
+const panelListUnreadable = { inputs: false, outputs: false }
+
 mockNuxtImport<typeof analysisInputsViewByIdQuery>('analysisInputsViewByIdQuery', original => options => ({
   ...original(options),
   query: async () => {
     panelInputsQueryRuns++
+    if (panelListUnreadable.inputs)
+      throw new Error('the inputs could not be read')
     return []
   },
 }))
-/** Set, the panel's outputs cannot be read, as when the network fails after a change. */
-let panelOutputsQueryFails = false
-
 mockNuxtImport<typeof analysisOutputsViewByIdQuery>('analysisOutputsViewByIdQuery', original => options => ({
   ...original(options),
   query: async () => {
     panelOutputsQueryRuns++
-    if (panelOutputsQueryFails)
+    if (panelListUnreadable.outputs)
       throw new Error('the outputs could not be read')
     return []
   },
@@ -229,6 +231,13 @@ describe('analysis page realtime channels', () => {
       expect(panelInputsQueryRuns).toBeGreaterThan(panelInputsQueryRunsBefore)
       expect(panelOutputsQueryRuns).toBeGreaterThan(panelOutputsQueryRunsBefore)
     })
+    // Once each, not more: the page's handler alone reads the panel's analysis,
+    // since a second handler naming it would read it twice (!212, R2).
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(pageQueryRuns).toBe(pageQueryRunsBefore + 1)
+    expect(panelAnalysisQueryRuns).toBe(panelAnalysisQueryRunsBefore + 1)
+    expect(panelInputsQueryRuns).toBe(panelInputsQueryRunsBefore + 1)
+    expect(panelOutputsQueryRuns).toBe(panelOutputsQueryRunsBefore + 1)
   })
 
   // A change whose re-read fails leaves the failure as the entry's error,
@@ -255,7 +264,10 @@ describe('analysis page realtime channels', () => {
     expect(rejections).toEqual([])
   })
 
-  it('leaves no unhandled rejection when the history panel\'s outputs cannot be read again after a change', async () => {
+  it.each([
+    ['inputs', '12'],
+    ['outputs', '13'],
+  ] as const)('leaves no unhandled rejection when the history panel\'s %s cannot be read again after a change', async (list, analysisId) => {
     const rejections: unknown[] = []
     const onRejection = (reason: unknown) => {
       rejections.push(reason)
@@ -263,15 +275,16 @@ describe('analysis page realtime channels', () => {
     process.on('unhandledRejection', onRejection)
     onTestFinished(() => {
       process.off('unhandledRejection', onRejection)
-      panelOutputsQueryFails = false
+      panelListUnreadable[list] = false
     })
-    await mountPageWithPanel('12')
-    const panelOutputsQueryRunsBefore = panelOutputsQueryRuns
-    panelOutputsQueryFails = true
+    await mountPageWithPanel(analysisId)
+    const panelListQueryRuns = () => list === 'inputs' ? panelInputsQueryRuns : panelOutputsQueryRuns
+    const panelListQueryRunsBefore = panelListQueryRuns()
+    panelListUnreadable[list] = true
 
     changeRowIn('analysis_outputs')
 
-    await vi.waitFor(() => expect(panelOutputsQueryRuns).toBeGreaterThan(panelOutputsQueryRunsBefore))
+    await vi.waitFor(() => expect(panelListQueryRuns()).toBeGreaterThan(panelListQueryRunsBefore))
     // Node reports a rejection left unhandled once the microtasks have run.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(rejections).toEqual([])
