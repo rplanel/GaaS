@@ -76,12 +76,18 @@ export function parseUsageFilters(query: Record<string, unknown>): UsageFilters 
       })
     }
   }
-  else if (lastDay !== undefined && lastDay.getTime() > new Date().setUTCHours(0, 0, 0, 0)) {
+  else if (lastDay !== undefined && lastDay.getTime() > Date.now()) {
     // An end alone needs no cap only because it may not lie after today. The
     // span then starts at the earliest analysis, which the data bounds, but it
     // ends at `to`: `?to=9999-12-31` asked for a bucket per day from the first
     // analysis to the year 9999 (#197). No analysis starts after today, so an
     // end later than that could only add empty buckets.
+    //
+    // `lastDay` is the first instant of the UTC day `to` names, so it lies
+    // after now exactly when that day comes after today in UTC. Comparing it
+    // with the clock itself keeps time zones out: working out the start of
+    // today instead invites `setHours` for `setUTCHours`, which reads the
+    // machine's zone and which a UTC runner, as CI is, cannot catch.
     throw createError({
       statusCode: 400,
       statusMessage: '`to` must not come after today, in UTC, when no `from` is given',

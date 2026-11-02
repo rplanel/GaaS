@@ -97,9 +97,7 @@ describe('parseUsageFilters', () => {
     // today is a UTC calendar day, so the answer must hold from its first
     // instant to its last. Each edge catches a mistake the other passes: the
     // first, measuring from the last instant of `to`'s day; the last, rounding
-    // the clock to the nearest day rather than down. Reading today in the
-    // machine's zone rather than in UTC gives the same answers on a runner in
-    // UTC, as CI is; run under TZ=Europe/Paris and the first instant fails it
+    // the clock to the nearest day rather than down
     it.each([
       ['first', '2026-08-31T00:00:00.000Z'],
       ['last', '2026-08-31T23:59:59.999Z'],
