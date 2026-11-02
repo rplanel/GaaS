@@ -9,7 +9,7 @@
  * is what the endpoint serves.
  */
 
-import type { EdgeLabel } from '@dagrejs/dagre'
+import type { EdgeLabel, NodeLabel } from '@dagrejs/dagre'
 import type { JobState } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { ConnectionRoute, GraphDirection } from '../../app/utils/workflowGraph'
@@ -579,6 +579,28 @@ describe('workflowGraph, as dagre lays it out', () => {
     expect(keyings()).toEqual(['per connection', 'per pair'])
     // Ordered by anchor both times.
     expect(dagreLayout.mock.calls.map(([, options]) => typeof options?.customOrder)).toEqual(['function', 'function'])
+    expect(edges.filter(edge => edge.data.route !== null).map(edge => edge.id)).toEqual([])
+    expect(nodes.filter(({ position }) => !Number.isFinite(position.x) || !Number.isFinite(position.y))).toEqual([])
+  })
+
+  it('falls back the same way where dagre returns normally with a step it did not place', async () => {
+    // A step at `NaN` is one Vue Flow would silently leave out, so every step
+    // is checked even when dagre does not throw. No dagre has been seen to do
+    // this without throwing, but a later 3.x is what the fallback is kept
+    // for (#133).
+    const { layout: dagreItself } = await vi.importActual<typeof import('@dagrejs/dagre')>('@dagrejs/dagre')
+    const steps = describedSteps(FIXTURES.ccqtlToday)
+
+    dagreLayout.mockClear()
+    dagreLayout.mockImplementationOnce((graph, options) => {
+      const laidOut = dagreItself(graph, options)
+      const step = graph.node('3') as NodeLabel
+      step.y = Number.NaN
+      return laidOut
+    })
+    const { nodes, edges } = workflowGraph(steps)
+
+    expect(keyings()).toEqual(['per connection', 'per pair'])
     expect(edges.filter(edge => edge.data.route !== null).map(edge => edge.id)).toEqual([])
     expect(nodes.filter(({ position }) => !Number.isFinite(position.x) || !Number.isFinite(position.y))).toEqual([])
   })
