@@ -345,28 +345,37 @@ every one of its seven steps moves and the graph grows from 276 px tall to
 396. Dagre is now handed a multigraph whose edges carry the identity Vue Flow
 keys them by.
 
-That graph cannot always be laid out. Dagre 3.1 pairs up the dummy nodes of
-parallel edges while it orders a rank, in a record keyed by one of each pair,
-so a third parallel edge overwrites the second and that dummy drops out of the
-sort. It keeps its old order, which another node of its rank can now hold as
-well, and the layering dagre positions from keeps one node per order, so one
-of the two is never placed and dagre throws. That is read off dagre's own
-source — `lib/order/sort-subgraph.ts` L80-84, `lib/order/index.ts` L112 and
-`lib/util.ts` L162, the same on `master` as in 3.1.1 — and traced on a
-four-node repro. `conditional-repeat-runtime` is enough, with one step feeding
-another three times, and 3.1.1 is the latest release. A level dagre cannot place is therefore laid out from one edge per
-pair, weighted by the connections it stands for. The weights keep every
-connection in the ranking but not the room each would be given, and in
-dagre's own order every recording laid out exactly as before #121. Since #136
-the fallback is ordered by anchor as well, and no recording reaches it.
+That graph could not always be laid out. Dagre 3.1.0 and 3.1.1 paired up the
+dummy nodes of parallel edges while they ordered a rank, in a record keyed by
+one of each pair, so a third parallel edge overwrote the second and that dummy
+dropped out of the sort. It kept its old order, which another node of its rank
+could then hold as well, and the layering dagre positions from keeps one node
+per order, so one of the two was never placed and dagre threw. That was read
+off dagre's own source — `lib/order/sort-subgraph.ts` L80-84,
+`lib/order/index.ts` L112 and `lib/util.ts` L162, the same on `master` as in
+3.1.1 at the time — and traced on a four-node repro, reported as
+dagrejs/dagre#521. `conditional-repeat-runtime` was enough, with one step
+feeding another three times. A level dagre cannot place is therefore laid out
+from one edge per pair, weighted by the connections it stands for. The weights
+keep every connection in the ranking but not the room each would be given, and
+in dagre's own order every recording laid out exactly as before #121. Since
+#136 the fallback is ordered by anchor as well, and no recording reaches it.
 
-The fallback is not rare. A throwaway sweep laid out 20 000 random graphs of 3
+The fallback was not rare. A throwaway sweep laid out 20 000 random graphs of 3
 to 12 steps, in both directions, with a third of their connections in bundles
 of up to four between the same two steps. Stock 3.1.1 threw on 63% of those
 40 000 layouts. With that one branch of dagre corrected, or on 3.0.0, it threw
 on none; 3.0.0 predates the pairing but orders `fan-in` and
-`subworkflow-nested` differently. A dagre release without the bug stops the
-fallback running with no change here.
+`subworkflow-nested` differently.
+
+That correction shipped in dagre 3.1.2, and the catalog pins `^3.1.3` (#133).
+#133's own sweep laid out 20 000 random graphs of 4 to 15 steps, in both
+directions, with one to two bundles per step, each of one to four connections
+between the same two steps. That is another shape, so its rates and the one
+above are not comparable. 3.1.1's own order threw on 91% of those 40 000 layouts, and
+3.1.3's on none. 3.1.3 also lays every recorded level out exactly as 3.1.1
+did. The fallback stays as a safety net: an app on `@gaas/ui` gets
+whatever later 3.x the caret allows, which no test here has run.
 
 #### Sized by its anchors (#122)
 
@@ -439,10 +448,10 @@ own positions, rejected.
   every connection on a level laid out per pair of steps, whose routes are
   shared. A route holding a point that is not finite draws live too, and the
   rest of the layout is kept.
-- **The order is also what stops dagre 3.1.1 throwing.** Numbering each rank
-  afresh is enough. Every recorded level is now laid out per connection,
-  `conditional-repeat-runtime` included, and #121's pair fallback stays only
-  as a safety net for #133 to judge.
+- **The order also stopped dagre 3.1.1 throwing.** Numbering each rank
+  afresh was enough. Every recorded level is laid out per connection,
+  `conditional-repeat-runtime` included. Dagre 3.1.2 fixed the throw itself,
+  and #133 kept #121's pair fallback as a safety net.
 - **The order reads dagre's private layout labels**: `rank`, `order`,
   `dummy` and `edgeObj`. A dagre bump can break it, and the ceilings are what
   would show it.
