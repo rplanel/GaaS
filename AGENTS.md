@@ -210,7 +210,7 @@ pnpm test:watch                              # Watch mode
 ## Section 5: "Don't Touch" Zones and Permission Boundaries
 
 ### Protected Files (DO NOT MODIFY)
-1. **pnpm-workspace.yaml** - Catalog versions, workspace packages list
+1. **pnpm-workspace.yaml** - Catalog versions, workspace packages list, changed only with a ticket that asks for the change
 2. **Root package.json scripts** - Do not add one package's behaviour to them; use --filter. The `release*` scripts are the exception, changed only with a ticket or an ADR (ADR 0006)
 3. **Generated directories** - `.nuxt/`, `dist/`, `.output/` - never commit
 

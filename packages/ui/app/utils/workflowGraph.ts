@@ -626,7 +626,7 @@ function layOut(
  * rank it crosses and one halfway between each two: between adjacent ranks
  * that is the single point halfway, round nothing.
  *
- * None either where any point is not finite. Dagre has been seen to return
+ * None either where any point is not finite. Dagre 3.1.1 was seen to return
  * a `NaN` inside a route while placing every step (see `tryLayOut`), and the
  * layout is kept, so only that connection is drawn as the bezier between
  * its anchors rather than as a path that draws nothing.
@@ -642,34 +642,36 @@ function routeThrough(points: readonly XYPosition[] | undefined): XYPosition[] |
 /**
  * The graph laid out, or `undefined` where dagre could not place every step.
  *
- * Not hypothetical, and not ours. While dagre 3.1 orders a rank
- * (`sortSubgraph`), it pairs the dummy nodes of parallel edges up in a
- * record keyed by one of the two, so a third parallel edge overwrites the
- * second's entry and that dummy drops out of the sort. It keeps the order it
- * had before, which another node of its rank may now hold as well, and the
- * layering dagre positions from keeps one node per order: whichever loses
- * the slot is never placed, and where it is an edge's end dagre throws "Not
+ * Not hypothetical, and not ours. While dagre 3.1.0 and 3.1.1 ordered a rank
+ * (`sortSubgraph`), they paired the dummy nodes of parallel edges up in a
+ * record keyed by one of the two, so a third parallel edge overwrote the
+ * second's entry and that dummy dropped out of the sort. It kept the order it
+ * had before, which another node of its rank could now hold as well, and the
+ * layering dagre positions from keeps one node per order: whichever lost the
+ * slot was never placed, and where it was an edge's end dagre threw "Not
  * possible to find intersection inside of the rectangle".
- * `conditional-repeat-runtime` is enough to set it off — step 1 feeds step 2
+ * `conditional-repeat-runtime` was enough to set it off — step 1 feeds step 2
  * three times and step 3 twice, and both feed step 4.
  *
- * `anchorOrder` numbers each rank afresh before dagre places anything, and
- * that alone stops the throw: over 40 000 random layouts in #123's design
- * spike it threw on none, against 71% for dagre's own order. So this is a
- * safety net now, reached by no recorded level, and whether to remove it is
- * #133's to decide.
+ * Fixed from dagre 3.1.2 (dagrejs/dagre#521). Over #133's 40 000 random
+ * layouts, 3.1.3's own order threw on none, where 3.1.1's threw on 91%, and
+ * every recorded level is laid out exactly as before. On 3.1.1 the numbering
+ * in `anchorOrder` had already stopped the throw, so no recorded level has
+ * reached the fallback since #136. It stays all the same (#133): the
+ * catalog's caret hands an app on this layer any later 3.x, which no test
+ * here has run, and parallel edges are the code dagre has broken once.
  *
- * Where the node left unplaced is not an edge's end, dagre returns normally
- * with a `NaN` inside that edge's route, and that layout is kept: every step
- * is placed, and only that connection is drawn without its route (see
- * `routeThrough`). The steps are checked all the same, because a step at
- * `NaN` is one Vue Flow would silently leave out — though dagre has not been
- * seen to put one there without throwing.
+ * Where the node left unplaced was not an edge's end, dagre 3.1.1 returned
+ * normally with a `NaN` inside that edge's route. Such a layout is kept:
+ * every step is placed, and only that connection is drawn without its route
+ * (see `routeThrough`). The steps are checked all the same, because a step
+ * at `NaN` is one Vue Flow would silently leave out — though dagre has not
+ * been seen to put one there without throwing.
  *
- * Any throw falls back, not only this one: the fallback puts the same steps
- * through the same dagre, so a failure it shares still throws. A dagre that
- * stops losing the dummy needs nothing changed here; the fallback just stops
- * running.
+ * Any throw falls back, not only this one. The fallback puts the same steps
+ * through the same dagre and the same order, with no two edges between the
+ * same steps, so it catches a failure that needs parallel edges, and one it
+ * shares still throws.
  */
 function tryLayOut(graph: Graph, options: LayoutOptions): Graph | undefined {
   try {
@@ -704,9 +706,11 @@ type CustomOrder = NonNullable<LayoutOptions['customOrder']>
  * anchor.
  *
  * Dagre's own order comes first, and then every rank is numbered 0 to n − 1
- * in that order, which dagre 3.1.1 does not guarantee and which is what
- * stops it throwing (see `tryLayOut`). Then the ranks are swept, down and
- * up in turn: each step or dummy is placed at the mean of where the
+ * in that order. Dagre keeps one node per place in a rank and never places
+ * the other, so every node must be handed a place of its own. Dagre 3.1.1
+ * could leave two nodes on one place itself, and the numbering alone stopped
+ * it throwing (see `tryLayOut`). Then the ranks are swept, down and up in
+ * turn: each step or dummy is placed at the mean of where the
  * connections meeting it come from, each counted at its anchor, as an
  * offset of up to half a place either side of its step. Whichever ordering
  * crosses fewest connections counted that way is kept, dagre's included.
