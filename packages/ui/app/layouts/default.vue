@@ -3,7 +3,6 @@ import type { CommandPaletteGroup, CommandPaletteItem, NavigationMenuItem } from
 // import type { PostgresFilterBuilder} from 'postgrest-js'
 // import type { SupabaseTypes } from '#build/types/database'
 import type { Database } from 'nuxt-galaxy'
-import type { ShallowRef } from 'vue'
 import type { OrderedNavigationMenuItem } from '../types/navigation'
 import { useNavigationMenuItems } from '../composables/useNavigationMenuItems'
 // import { SUPABASE_QUERY_KEYS, useSupabaseQuery } from '../composables/useSupabaseQuery'
@@ -33,11 +32,12 @@ const isAdmin = computed(() => {
   return userRoleVal === 'admin'
 })
 
-const { data: analyses, refresh: refreshAnalyses } = useQuery(
+// Read again by the writes that change them, which invalidate their keys (#80).
+const { data: analyses } = useQuery(
   () => analysesListQuery({ supabase }),
 )
 
-const { data: datasetsCount, refresh: refreshDatasetsCount } = useQuery(
+const { data: datasetsCount } = useQuery(
   () => datasetsCountQuery({ supabase }),
 )
 
@@ -123,24 +123,6 @@ const workflowsSearchGroups = computed<CommandPaletteGroup<CommandPaletteItem>>(
 })
 const searchGroups = computed(() => {
   return [analysesSearchGroups.value, workflowsSearchGroups.value]
-})
-
-export interface DatasetsCountProvide {
-  datasetsCount: ShallowRef<number | undefined>
-  refreshDatasetsCount: () => Promise<any>
-}
-export interface AnalysesListProvide {
-  analysesList: Ref<typeof analyses.value>
-  refreshAnalysesList: () => Promise<any>
-}
-
-provide<DatasetsCountProvide>('datasetsCount', {
-  datasetsCount,
-  refreshDatasetsCount,
-})
-provide('analysesList', {
-  analysesList: analyses,
-  refreshAnalysesList: refreshAnalyses,
 })
 </script>
 
