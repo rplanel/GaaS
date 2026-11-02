@@ -130,6 +130,30 @@ const requestFetch = useRequestFetch()
 const { data: workflows } = useQuery(() => galaxyWorkflowsListQuery({ requestFetch }))
 ```
 
+**After a write, refetch or invalidate, never refresh** (#72, #80). A write is
+a POST, PATCH or DELETE, an update through the Supabase client, an upload, or
+a realtime change announcing one. Colada's `refresh()` reads again only an
+entry older than its stale time (`staleTime`, 5 s by default), so right after a
+write it answers from the cache.
+- When other components show the same rows, call
+  `useQueryCache().invalidateQueries({ key })` on the key prefix of every list
+  the write changed. Active entries read again, and the rest are marked stale.
+  Do not hand a `refresh` or `refetch` down with `provide`: the shared key is
+  the link.
+- When the query is the component's own and nothing else shows its rows,
+  `refetch()` is enough.
+- Catch the promise `invalidateQueries` returns
+  (`.catch(() => {})`): it rejects when a read fails. The failure is already
+  the entry's error, which is where `useQuery`'s `refresh` and `refetch` leave
+  it, since both catch.
+- To test one, freeze the clock (`vi.useFakeTimers({ toFake: ['Date'] })`).
+  Colada judges staleness by `Date.now()`, so every entry then stays inside
+  its stale time and only a read that ignores it passes. Give each mock query
+  its real factory's key
+  (`mockNuxtImport<typeof q>('q', original => o => ({ ...original(o), query }))`),
+  and mount a probe beside the component that reads every other key the
+  write must reach (`test/components/AnalysisListPanel.test.ts`).
+
 ## Section 4: Testing Rules
 
 ### Test Commands

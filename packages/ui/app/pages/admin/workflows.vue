@@ -236,7 +236,7 @@ const { data: galaxyInstance } = useQuery(() =>
 
 // every version, retired ones included: the users' list query hides retired
 // versions, and this page is where they are retired and made active again.
-// `refetch`, not `refresh`: refresh honours the stale window, so a publish, a
+// `refetch`, not `refresh`: refresh honours the stale time, so a publish, a
 // retire or a delete within five seconds of the last read would show the
 // list as it was (#72); after a write the list is read again, whatever its age
 const { data: dbWorkflows, refetch: refetchVersions } = useQuery(() => {

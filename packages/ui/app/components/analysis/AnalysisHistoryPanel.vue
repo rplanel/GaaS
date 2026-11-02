@@ -33,6 +33,9 @@ if (error.value) {
   })
 }
 
+// Still `refresh`, which reads nothing while an entry is inside its stale
+// time, and the outputs are never read again: a known gap #188 owns, against
+// `packages/ui/AGENTS.md`'s rule for writes (#80).
 function refresh() {
   _refreshAnalysis()
   _refreshInputs()

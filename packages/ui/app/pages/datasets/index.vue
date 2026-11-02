@@ -3,7 +3,6 @@
 import type { BreadcrumbItem, TableColumn } from '@nuxt/ui'
 
 import type { Database } from 'nuxt-galaxy'
-import type { DatasetsCountProvide } from '../../layouts/default.vue'
 import { h, resolveComponent } from 'vue'
 import * as z from 'zod'
 import { getHumanSize } from '../../utils'
@@ -31,13 +30,11 @@ interface Dataset {
   rawSize?: number | undefined
 }
 
-const datasetCountInjected = inject<DatasetsCountProvide>('datasetsCount')
-
-const { refreshDatasetsCount } = datasetCountInjected || {}
 const supabase = useSupabaseClient<Database>()
+const queryCache = useQueryCache()
 // const user = useSupabaseUser()
 
-const { data, refresh: refreshDatasets } = useQuery(() => uploadedDatasetsViewQuery({ supabase }))
+const { data } = useQuery(() => uploadedDatasetsViewQuery({ supabase }))
 
 const sanitizedDatasets = computed<Dataset[] | undefined>(() => {
   const dataVal = toValue(data)
@@ -60,12 +57,18 @@ const sanitizedDatasets = computed<Dataset[] | undefined>(() => {
   return undefined
 })
 
-async function handleUploadedFile() {
-  refreshDatasets()
-  if (!refreshDatasetsCount) {
-    throw createError('datasetsCount not provided')
-  }
-  refreshDatasetsCount()
+/**
+ * Four readers of the uploaded datasets, each under its own key: this table,
+ * the sidebar's count, the start form's dataset picker (whose key says
+ * `analyses_outputs_view`, though it reads the same view as the table) and the
+ * profile's disk usage. Invalidate, never refresh (`packages/ui/AGENTS.md`,
+ * #80; !211, R6).
+ */
+function handleUploadedFile() {
+  queryCache.invalidateQueries({ key: SUPABASE_UPLOADED_DATASETS_VIEW_QUERY_KEYS.root }).catch(() => {})
+  queryCache.invalidateQueries({ key: SUPABASE_UPLOADED_DATASETS_QUERY_KEYS.root }).catch(() => {})
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS.list() }).catch(() => {})
+  queryCache.invalidateQueries({ key: DISK_USAGE_QUERY_KEYS.root }).catch(() => {})
 }
 
 const columns = ref<TableColumn<Dataset>[]>([

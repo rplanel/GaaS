@@ -38,7 +38,7 @@ const requestFetch = useRequestFetch()
 // plain boolean rather than a getter, because options built by a getter are
 // read reactively already and the type drops the ref forms there.
 //
-// refetch, not refresh: refresh honours the stale window, so pressing the
+// refetch, not refresh: refresh honours the stale time, so pressing the
 // button moments after the page loaded would return the cached numbers.
 const { data: stats, isLoading, error, refetch } = useQuery(() => ({
   ...globalUsageStatisticsQuery({

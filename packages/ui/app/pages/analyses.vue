@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { AnalysesListProvide } from '../layouts/default.vue'
+import type { Database } from 'nuxt-galaxy'
 
 const defaultSize = ref(25)
 // const minMaxPanelSize = { min: 15, max: 50 }
-const analysesListInjected = inject<AnalysesListProvide>('analysesList')
-const { analysesList } = analysesListInjected || {}
+const supabase = useSupabaseClient<Database>()
+// The layout's sidebar reads the same key, so the two share one cache entry,
+// and a write that invalidates the lists reaches both (#80).
+const { data: analysesList } = useQuery(() => analysesListQuery({ supabase }))
 </script>
 
 <template>
