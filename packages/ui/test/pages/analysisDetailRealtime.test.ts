@@ -2,7 +2,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { UApp } from '#components'
 import { SUPABASE_ANALYSES_INPUTS_VIEW_QUERY_KEYS, SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS, SUPABASE_ANALYSES_QUERY_KEYS } from '#imports'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ref } from 'vue'
 import AnalysisDetailPage from '../../app/pages/analyses/[analysisId].vue'
 
@@ -70,11 +70,15 @@ function changeRowIn(table: string) {
 
 /** How many times the page's own analysis query ran: its realtime handler invalidates it. */
 let pageQueryRuns = 0
+/** Set, the page's analysis cannot be read, as when the network fails after a change. */
+let pageQueryFails = false
 
 mockNuxtImport('analysisByIdWithOutputsAndWorkflowsQuery', () => ({ id }: { id: number }) => ({
   key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithOutputsAndWorkflows(id, true, true),
   query: async () => {
     pageQueryRuns++
+    if (pageQueryFails)
+      throw new Error('the analysis could not be read')
     return {
       id,
       name: 'run',
@@ -196,5 +200,29 @@ describe('analysis page realtime channels', () => {
       expect(pageQueryRuns).toBeGreaterThan(pageQueryRunsBefore)
       expect(panelInputsQueryRuns).toBeGreaterThan(panelInputsQueryRunsBefore)
     })
+  })
+
+  // A change whose re-read fails leaves the failure as the entry's error,
+  // never as an unhandled rejection (`packages/ui/AGENTS.md`; !211, R8).
+  it('leaves no unhandled rejection when the analysis cannot be read again after a change', async () => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason)
+    }
+    process.on('unhandledRejection', onRejection)
+    onTestFinished(() => {
+      process.off('unhandledRejection', onRejection)
+      pageQueryFails = false
+    })
+    await mountPageWithPanel('11')
+    const pageQueryRunsBefore = pageQueryRuns
+    pageQueryFails = true
+
+    changeRowIn('jobs')
+
+    await vi.waitFor(() => expect(pageQueryRuns).toBeGreaterThan(pageQueryRunsBefore))
+    // Node reports a rejection left unhandled once the microtasks have run.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(rejections).toEqual([])
   })
 })

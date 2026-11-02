@@ -57,9 +57,10 @@ useSupabaseRealtime(`galaxy:analysis_outputs:${toValue(analysisIdFromRoute)}`, '
 // view it renders can never query for itself, so a `refresh()` here, which
 // reaches one entry, left the view with the outputs it was first handed until
 // a focus change or a navigation (#58). Keys nest under `byId`, so the prefix
-// takes in every entry, and only the active ones are refetched.
+// takes in every entry, and only the active ones are refetched. A failed read
+// is the entry's error (`packages/ui/AGENTS.md`; !211, R8).
 function handleUpdates() {
-  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(toValue(analysisIdFromRoute)) })
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(toValue(analysisIdFromRoute)) }).catch(() => {})
 }
 
 async function syncAnalysis() {
