@@ -26,7 +26,7 @@ const { range, granularity, workflowSelection } = useUsageFilters()
 
 const requestFetch = useRequestFetch()
 
-// refetch, not refresh: refresh honours the stale window, so pressing the
+// refetch, not refresh: refresh honours the stale time, so pressing the
 // button moments after the page loaded would return the cached numbers.
 const { data: stats, isLoading, error, refetch } = useQuery(() =>
   ownUsageStatisticsQuery({
