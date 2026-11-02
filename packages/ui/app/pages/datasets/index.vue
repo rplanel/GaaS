@@ -58,12 +58,17 @@ const sanitizedDatasets = computed<Dataset[] | undefined>(() => {
 })
 
 /**
- * The table and the sidebar's count read the uploaded datasets under two
- * roots. Invalidate, never refresh (`packages/ui/AGENTS.md`, #80).
+ * Four readers of the uploaded datasets, each under its own key: this table,
+ * the sidebar's count, the start form's dataset picker (whose key says
+ * `analyses_outputs_view`, though it reads the same view as the table) and the
+ * profile's disk usage. Invalidate, never refresh (`packages/ui/AGENTS.md`,
+ * #80; !211, R6).
  */
 function handleUploadedFile() {
   queryCache.invalidateQueries({ key: SUPABASE_UPLOADED_DATASETS_VIEW_QUERY_KEYS.root }).catch(() => {})
   queryCache.invalidateQueries({ key: SUPABASE_UPLOADED_DATASETS_QUERY_KEYS.root }).catch(() => {})
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS.list() }).catch(() => {})
+  queryCache.invalidateQueries({ key: DISK_USAGE_QUERY_KEYS.root }).catch(() => {})
 }
 
 const columns = ref<TableColumn<Dataset>[]>([
