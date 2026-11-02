@@ -47,8 +47,8 @@ watch(() => {
 }, { immediate: true, deep: true })
 
 // Display-only refresh: these subscriptions re-fetch displayed rows and must not trigger Galaxy sync.
-// Each hears this analysis's rows alone (#205), and shares its channel with the
-// history panel's on the same table (#170). The analysis's own row carries its
+// Each hears this analysis's rows alone (#205). The `jobs` and `analysis_outputs`
+// channels are the history panel's too (#170). The analysis's own row carries its
 // name, so a rename made elsewhere reaches the header (#203). Nothing listens to
 // `histories`: the sync writes it right after the analysis row.
 useSupabaseRealtime('analyses', handleUpdates, { analysisId: toValue(analysisIdFromRoute) })

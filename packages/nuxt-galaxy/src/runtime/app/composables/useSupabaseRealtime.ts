@@ -34,8 +34,7 @@ type RealtimeTable = keyof typeof analysisColumn
 interface SupabaseRealtimeOptions {
   /**
    * The analysis whose rows to hear: its own row in `analyses`, its rows in
-   * `jobs` and `analysis_outputs`. Left out, every row of the table the user
-   * may see.
+   * `jobs` and `analysis_outputs`. Left out, the whole table.
    */
   analysisId?: number
 }
@@ -53,8 +52,8 @@ interface SupabaseRealtimeOptions {
  * one. Callers with the same table and analysis share one channel: each change
  * runs every handler registered on it, and the channel is removed when its last
  * caller unmounts. The name is built here, from the same id as the filter, so
- * one name always goes with one table and one filter (#189). Supabase keeps a
- * channel's listener as its first caller set it.
+ * one name always goes with one table and one filter (#189): the first caller
+ * sets the channel's listener, and a later one adds only its handler.
  *
  * The id is an analysis id, never a free key, because the filter needs to know
  * which column to match (`analysisColumn`).
@@ -64,10 +63,14 @@ interface SupabaseRealtimeOptions {
  * and a filter on another column drops the event. Those rows are deleted only
  * with their analysis, which a listener on `analyses` does hear (#205).
  *
+ * Without an `analysisId` the listener hears the inserts and updates of the
+ * rows the user may see, and the deletes of every user's rows, primary key
+ * only: Supabase applies no row level security to a delete.
+ *
  * @param table - The `galaxy` table to listen to.
  * @param eventHandler - Called on every insert, update or delete heard.
  * @param options - Which rows of the table to hear.
- * @param options.analysisId - The analysis whose rows to hear; left out, every row the user may see.
+ * @param options.analysisId - The analysis whose rows to hear; left out, the whole table.
  */
 export function useSupabaseRealtime(
   table: RealtimeTable,
