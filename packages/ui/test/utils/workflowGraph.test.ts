@@ -35,7 +35,7 @@ import { crossings, drawnLine, entersStep } from '../drawnLines'
 
 /**
  * Dagre's own layout, watched (#136): which graph a level was laid out from,
- * and a way to make it fail as dagre 3.1 does.
+ * and a way to make it fail as dagre 3.1.1 did.
  *
  * Every call goes through to dagre unless a test says otherwise, so every
  * other test here is laid out exactly as the canvas is.
@@ -354,11 +354,12 @@ describe('workflowGraph', () => {
   })
 
   it.each(RECORDED_LEVELS)('places every step of $name, in either direction', ({ steps }) => {
-    // Handed one edge per connection, dagre 3.1's own order can lose the
+    // Handed one edge per connection, dagre 3.1.1's own order could lose the
     // second of three parallel edges and throw, on a shape as plain as
     // conditional-repeat-runtime's: step 1 feeds step 2 three times and step
-    // 3 twice, and both feed step 4. The order by anchor stops it (#136), and
-    // whichever layout runs, every step is placed.
+    // 3 twice, and both feed step 4. The order by anchor stopped it (#136),
+    // dagre 3.1.2 fixed it (#133), and whichever layout runs, every step is
+    // placed.
     for (const direction of ['LR', 'TB'] as const) {
       const { nodes } = workflowGraph(steps, direction)
 
@@ -417,9 +418,10 @@ function drawing(steps: Record<string, DescribedStep>, direction: GraphDirection
  *
  * Measured at dagre 3.1.1 on #136's layout, ranks ordered by anchor and
  * longer connections drawn through their routes: 62 crossings, and no
- * connection through a step. The canvas before it drew 156 crossings and
- * ran 13 connections through a step, 19 connection–step pairs in all; no
- * level rose. #123's design spike counted the same 62, anchoring each line
+ * connection through a step. Unchanged at 3.1.3 (#133), which lays every
+ * recorded level out exactly as 3.1.1 did. The canvas before it drew 156
+ * crossings and ran 13 connections through a step, 19 connection–step pairs
+ * in all; no level rose. #123's design spike counted the same 62, anchoring each line
  * on the step's side where Vue Flow anchors it 3 px further out, at the
  * handle's outer edge. The 3 px had added two crossings to the old layout,
  * on a pair of connections that ran within 0.02 px of each other; on this
@@ -472,10 +474,28 @@ describe('workflowGraph, as dagre lays it out', () => {
   /** Whether each layout dagre was asked for was of one edge per connection, in the order asked. */
   const keyings = () => dagreLayout.mock.calls.map(([graph]) => (graph.isMultigraph() ? 'per connection' : 'per pair'))
 
+  /**
+   * What dagre itself makes of a level, one edge per connection, with no
+   * order of ours and no fallback (#133): the steps it leaves unplaced, and
+   * the connections whose route holds a point that is not finite. Throws
+   * where dagre throws. Dagre 3.1.1 threw, and left routes that were not.
+   */
+  function laidOutByDagre(steps: Record<string, DescribedStep>, direction: GraphDirection): { unplaced: string[], routesNotFinite: string[] } {
+    const { nodes, edges } = workflowGraph(steps, direction)
+    const graph = dagreGraph(nodes, edges, direction)
+    layout(graph)
+    const finite = ({ x, y }: { x: number, y: number }) => Number.isFinite(x) && Number.isFinite(y)
+    return {
+      unplaced: graph.nodes().filter(id => !finite(graph.node(id))),
+      routesNotFinite: graph.edges().filter(edge => !(graph.edge(edge).points ?? []).every(finite)).map(edge => edge.name!),
+    }
+  }
+
   it.each(RECORDED_LEVELS)('lays $name out from one edge per connection in either direction, never per pair', ({ steps }) => {
-    // #136. Dagre 3.1.1 throws on three parallel connections, and
+    // #136. Dagre 3.1.1 threw on three parallel connections, and
     // conditional-repeat-runtime has them: step 1 feeds step 2 three times.
-    // An order that numbers each rank afresh stops it.
+    // An order that numbers each rank afresh stopped it, before dagre 3.1.2
+    // did (#133).
     for (const direction of ['LR', 'TB'] as const) {
       dagreLayout.mockClear()
       workflowGraph(steps, direction)
@@ -483,12 +503,20 @@ describe('workflowGraph, as dagre lays it out', () => {
     }
   })
 
-  it.each(['LR', 'TB'] as const)('lays out per connection the four steps dagre\'s own order throws on, %s', (direction) => {
-    // The smallest shape that sets dagre 3.1.1 off: one step feeding another
-    // three times and a third once, both feeding a fourth. Numbering each
-    // rank afresh is what stops it, whether or not a sweep then finds an
-    // ordering crossing less. A dagre that stops throwing here fails the
-    // first assertion, which is the day #133 can remove the fallback.
+  it.each(RECORDED_LEVELS)('lays $name out with dagre\'s own order, one edge per connection, in either direction', ({ steps }) => {
+    // #133. Dagre itself, with no order of ours and no fallback: the order by
+    // anchor numbers each rank afresh, which hid dagre 3.1.1 throwing on
+    // conditional-repeat-runtime (dagrejs/dagre#521). The release pinned in
+    // the catalog lays every recorded level out.
+    for (const direction of ['LR', 'TB'] as const) {
+      expect(laidOutByDagre(steps, direction), direction).toEqual({ unplaced: [], routesNotFinite: [] })
+    }
+  })
+
+  it.each(['LR', 'TB'] as const)('lays out per connection the four steps dagre 3.1.1\'s own order threw on, %s', (direction) => {
+    // The smallest shape that set dagre 3.1.1 off (dagrejs/dagre#521): one
+    // step feeding another three times and a third once, both feeding a
+    // fourth. Fixed from 3.1.2, so dagre's own order lays it out too.
     const steps = {
       0: aStep(0, { type: 'data_input', tool_id: null, tool_version: null }),
       1: aStep(1, {
@@ -501,8 +529,7 @@ describe('workflowGraph, as dagre lays it out', () => {
       2: aStep(2, { input_connections: { in: { id: 0, output_name: 'output' } } }),
       3: aStep(3, { input_connections: { x: { id: 1, output_name: 'out_file1' }, y: { id: 2, output_name: 'out_file1' } } }),
     }
-    const { nodes, edges } = workflowGraph(steps, direction)
-    expect(() => layout(dagreGraph(nodes, edges, direction)), 'dagre\'s own order').toThrow('Not possible to find intersection inside of the rectangle')
+    expect(laidOutByDagre(steps, direction), 'dagre\'s own order').toEqual({ unplaced: [], routesNotFinite: [] })
 
     dagreLayout.mockClear()
     workflowGraph(steps, direction)
@@ -510,10 +537,12 @@ describe('workflowGraph, as dagre lays it out', () => {
   })
 
   it('hands dagre every rank numbered 0 to n − 1, whatever dagre\'s own order left', () => {
-    // What stops the throw is the numbering, not the sweeps: dagre 3.1.1 can
-    // leave two nodes of one rank on the same place, and an ordering no
-    // sweep improves on is kept as it came. Here dagre's order leaves every
-    // node on place 0, which counts no crossing at all.
+    // Dagre keeps one node per place in a rank and never places the other,
+    // so the order handed back numbers every node apart. Dagre 3.1.1 could
+    // leave two nodes of one rank on the same place, and the numbering, not
+    // the sweeps, is what stopped it throwing: an ordering no sweep improves
+    // on is kept as it came. Here dagre's order leaves every node on place 0,
+    // which counts no crossing at all.
     workflowGraph(describedSteps(FIXTURES.conditionalRepeatRuntime))
     const customOrder = dagreLayout.mock.calls[0]![1]!.customOrder!
     const graph = new Graph({ multigraph: true })
@@ -535,8 +564,9 @@ describe('workflowGraph, as dagre lays it out', () => {
   })
 
   it('falls back to one edge per pair where dagre cannot lay a level out per connection, and draws every connection of it live', () => {
-    // #121's safety net, kept (#136): a pair's connections share one route,
-    // and drawn through it they would all pinch through its points.
+    // #121's safety net, kept by #136 and again by #133, against a later
+    // dagre 3.x: a pair's connections share one route, and drawn through it
+    // they would all pinch through its points.
     const steps = describedSteps(FIXTURES.ccqtlToday)
     expect(workflowGraph(steps).edges.some(edge => edge.data.route !== null), 'routed, laid out per connection').toBe(true)
 
@@ -554,9 +584,9 @@ describe('workflowGraph, as dagre lays it out', () => {
   })
 
   it('draws a connection whose route is not finite live, and keeps the layout of the others', async () => {
-    // Dagre can place every step and still put a `NaN` inside a route (see
-    // `tryLayOut`). That connection draws the bezier between its anchors
-    // rather than a path that draws nothing, and nothing else moves.
+    // Dagre 3.1.1 could place every step and still put a `NaN` inside a
+    // route (see `tryLayOut`). That connection draws the bezier between its
+    // anchors rather than a path that draws nothing, and nothing else moves.
     const { layout: dagreItself } = await vi.importActual<typeof import('@dagrejs/dagre')>('@dagrejs/dagre')
     const steps = describedSteps(FIXTURES.ccqtlToday)
     const sound = workflowGraph(steps)
