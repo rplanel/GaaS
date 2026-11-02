@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import type { DescribedStep, DescribedWorkflowInput, UnavailableTool } from 'nuxt-galaxy'
 import type { UploadedDatasetDb } from '../../app/components/galaxy/workflow/InvokeForm.vue'
 import { UApp } from '#components'
-import { analysesListQuery, GALAXY_INSTANCE_QUERY_KEYS, useSupabaseClient } from '#imports'
+import { analysesListQuery, analysesListWithWorkflowAndHistoryQuery, GALAXY_INSTANCE_QUERY_KEYS, useSupabaseClient } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 
 import { useQuery, useQueryCache } from '@pinia/colada'
@@ -387,7 +387,7 @@ registerEndpoint('/api/db/analyses', {
 })
 
 /**
- * The sidebar's list of analyses, under the key its real factory gives it,
+ * The two lists of analyses, under the keys their real factories give them,
  * answered from `storedAnalyses`: the `analyses` relation this file serves is
  * the one row an analysis is copied from.
  */
@@ -395,14 +395,24 @@ mockNuxtImport<typeof analysesListQuery>('analysesListQuery', original => option
   ...original(options),
   query: async () => storedAnalyses.map(analysis => ({ ...analysis })),
 }))
+mockNuxtImport<typeof analysesListWithWorkflowAndHistoryQuery>('analysesListWithWorkflowAndHistoryQuery', original => options => ({
+  ...original(options),
+  query: async () => storedAnalyses.map(analysis => ({ ...analysis })) as never,
+}))
 
-/** Stands where the layout counts the analyses in its sidebar, under the same key. */
-const SidebarCount = defineComponent({
-  setup(_props, { slots }) {
-    const { data } = useQuery(() => analysesListQuery({ supabase: useSupabaseClient() }))
+/**
+ * Stands where the other lists of analyses are read: the layout's sidebar
+ * counts them, and the analyses page's list is on screen when "Run again"
+ * starts an analysis from `/analyses/:id/rerun` (!211, R2).
+ */
+const OtherLists = defineComponent({
+  setup() {
+    const supabase = useSupabaseClient()
+    const { data: sidebar } = useQuery(() => analysesListQuery({ supabase }))
+    const { data: list } = useQuery(() => analysesListWithWorkflowAndHistoryQuery({ supabase }))
     return () => h('div', [
-      slots.default?.(),
-      h('p', { 'data-testid': 'sidebar-count' }, data.value === undefined ? '' : String(data.value.length)),
+      h('p', { 'data-testid': 'sidebar-count' }, sidebar.value === undefined ? '' : String(sidebar.value.length)),
+      h('p', { 'data-testid': 'list-count' }, list.value === undefined ? '' : String(list.value.length)),
     ])
   },
 })
@@ -704,23 +714,29 @@ describe('invokeForm component', () => {
   // while that list is inside its stale time (5 s), so the count missed the
   // new analysis. Colada reads the age off `Date.now()`, so with the clock
   // stood still the list stays inside it, however slow the run.
-  it('counts the started analysis in the sidebar', async () => {
+  it('lists the started analysis, and counts it in the sidebar', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     onTestFinished(() => {
       vi.useRealTimers()
     })
     storedAnalyses = [{ id: 3, name: 'Integrons of E. coli' }]
     const form = await mountSuspended({
-      components: { UApp, InvokeForm, SidebarCount },
-      template: '<UApp><SidebarCount><InvokeForm :workflow-id="1" /></SidebarCount></UApp>',
+      components: { UApp, InvokeForm, OtherLists },
+      template: '<UApp><InvokeForm :workflow-id="1" /><OtherLists /></UApp>',
     })
-    const sidebarCount = () => form.find('[data-testid="sidebar-count"]').text()
-    await vi.waitFor(() => expect(sidebarCount()).toBe('1'))
+    const countIn = (list: 'sidebar-count' | 'list-count') => form.find(`[data-testid="${list}"]`).text()
+    await vi.waitFor(() => {
+      expect(countIn('sidebar-count')).toBe('1')
+      expect(countIn('list-count')).toBe('1')
+    })
 
     await submit(form)
 
     await vi.waitFor(() => expect(requestsMade).toBe(1))
-    await vi.waitFor(() => expect(sidebarCount()).toBe('2'))
+    await vi.waitFor(() => {
+      expect(countIn('sidebar-count')).toBe('2')
+      expect(countIn('list-count')).toBe('2')
+    })
   })
 
   // #61. `min(1)` measured the name as typed, so a name of only spaces had a

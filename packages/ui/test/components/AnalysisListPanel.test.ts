@@ -1,10 +1,11 @@
 import type { analysesListWithWorkflowAndHistoryQuery } from '#imports'
-import { UApp } from '#components'
-import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, useQuery, useQueryCache, useSupabaseClient } from '#imports'
+import { UApp, UDashboardGroup } from '#components'
+import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, SUPABASE_ANALYSES_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import AnalysisListPanel from '../../app/components/analysis/AnalysisListPanel.vue'
+import AnalysesPage from '../../app/pages/analyses.vue'
 
 /** The one analysis the list holds, as the list query serves it, reduced to what the panel reads. */
 const ANALYSIS = {
@@ -24,7 +25,11 @@ const { updates, writes, stored, realtimeListeners } = vi.hoisted(() => ({
    * The analyses the database holds. A write changes them, and a list shows
    * the change only once it reads again: every query below answers from here.
    */
-  stored: { analyses: [] as { id: number, name: string, state: string }[] },
+  stored: {
+    analyses: [] as { id: number, name: string, state: string }[],
+    /** Set, the lists cannot be read, as when the network fails after a write. */
+    unreadable: false,
+  },
   /** The table each realtime subscription listens to, and what it runs on a change. */
   realtimeListeners: [] as { table: string, onChange: () => void }[],
 }))
@@ -54,11 +59,19 @@ mockNuxtImport('useSupabaseClient', () => () => ({
  */
 mockNuxtImport<typeof analysesListWithWorkflowAndHistoryQuery>('analysesListWithWorkflowAndHistoryQuery', original => options => ({
   ...original(options),
-  query: async () => stored.analyses.map(analysis => ({ ...ANALYSIS, ...analysis })) as never,
+  query: async () => {
+    if (stored.unreadable)
+      throw new Error('the list could not be read')
+    return stored.analyses.map(analysis => ({ ...ANALYSIS, ...analysis })) as never
+  },
 }))
 mockNuxtImport<typeof analysesListQuery>('analysesListQuery', original => options => ({
   ...original(options),
-  query: async () => stored.analyses.map(({ id, name }) => ({ id, name })),
+  query: async () => {
+    if (stored.unreadable)
+      throw new Error('the list could not be read')
+    return stored.analyses.map(({ id, name }) => ({ id, name }))
+  },
 }))
 mockNuxtImport<typeof analysisByIdWithOutputsAndWorkflowsQuery>('analysisByIdWithOutputsAndWorkflowsQuery', original => options => ({
   ...original(options),
@@ -173,6 +186,7 @@ beforeEach(() => {
   updates.length = 0
   writes.answered = Promise.resolve()
   stored.analyses = [{ id: ANALYSIS.id, name: ANALYSIS.name, state: ANALYSIS.state }]
+  stored.unreadable = false
   deleteRequests = []
 })
 
@@ -243,6 +257,76 @@ describe('the lists after a write', () => {
     changeRowIn('analyses')
 
     await vi.waitFor(() => expect(listed(panel!)).toContain('Renamed in another tab'))
+  })
+
+  // A list that cannot be read again holds the failure as its error, where
+  // `useQuery`'s own `refresh` left it, never as an unhandled rejection
+  // (!211, R4).
+  it('leaves no unhandled rejection when the lists cannot be read again after a delete', async () => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason)
+    }
+    process.on('unhandledRejection', onRejection)
+    onTestFinished(() => {
+      process.off('unhandledRejection', onRejection)
+    })
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(shownBy(panel!, 'sidebar-count')).toBe('1'))
+    stored.unreadable = true
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
+    await vi.waitFor(() => {
+      const statuses = queryCache!.getEntries({ key: SUPABASE_ANALYSES_QUERY_KEYS.list() })
+        .map(entry => entry.state.value.status)
+      expect(statuses, 'both lists tried to read again, and failed').toEqual(['error', 'error'])
+    })
+    // Node reports a rejection left unhandled once the microtasks have run.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(rejections).toEqual([])
+  })
+
+  // The analyses page counts the list beside its title under the sidebar's
+  // key, so the delete that reaches the sidebar reaches the badge too (!211, R3).
+  it('counts a deleted analysis off the analyses page\'s badge', async () => {
+    panel = await mountSuspended({
+      components: { UApp, UDashboardGroup, AnalysesPage, OtherReaders },
+      template: '<UApp><UDashboardGroup><AnalysesPage /></UDashboardGroup><OtherReaders /></UApp>',
+    }, { attachTo: document.body })
+    const badge = () => {
+      const title = panel!.findAll('span').find(span => span.text() === 'Analyses')
+      expect(title, 'the page names its list').toBeDefined()
+      return title!.element.nextElementSibling?.textContent?.trim()
+    }
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain(ANALYSIS.name)
+      expect(badge()).toBe('1')
+    })
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
+    await vi.waitFor(() => expect(badge()).toBe('0'))
+  })
+
+  // The sidebar has no channel of its own: the list's handler is what reads
+  // its count again (!211, R1).
+  it('lists an analysis started elsewhere, and counts it in the sidebar, as soon as Supabase announces it', async () => {
+    panel = await mountPanel()
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain(ANALYSIS.name)
+      expect(shownBy(panel!, 'sidebar-count')).toBe('1')
+    })
+
+    stored.analyses.push({ id: 6, name: 'Started in another tab', state: 'new' })
+    changeRowIn('analyses')
+
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain('Started in another tab')
+      expect(shownBy(panel!, 'sidebar-count')).toBe('2')
+    })
   })
 })
 
