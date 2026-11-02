@@ -12,10 +12,11 @@ const analysisIdParam = ref('7')
 
 mockNuxtImport('useRoute', () => () => ({ params: { analysisId: analysisIdParam.value } }))
 
-/** A table listener a channel registered, and whether the channel has been removed since. */
+/** A table listener a channel registered, the rows it asked for, and whether the channel has been removed since. */
 interface TableListener {
   channelName: string
   table: string
+  filter: string | undefined
   onChange: () => void
   removed: boolean
 }
@@ -27,8 +28,8 @@ const tableListeners: TableListener[] = []
 
 /**
  * The Supabase client, reduced to its realtime half: it records each channel
- * opened and the table each listens to, and removing a channel silences its
- * listeners. The page and its panel hand it to queries that are faked below,
+ * opened, and the table and filter each listens to, and removing a channel
+ * silences its listeners. The page and its panel hand it to queries that are faked below,
  * so nothing else of the client is reached.
  */
 const fakeSupabase = {
@@ -37,8 +38,8 @@ const fakeSupabase = {
     const listeners: TableListener[] = []
     const channel = {
       listeners,
-      on(_event: 'postgres_changes', filter: { table: string }, onChange: () => void) {
-        const listener = { channelName, table: filter.table, onChange, removed: false }
+      on(_event: 'postgres_changes', binding: { table: string, filter?: string }, onChange: () => void) {
+        const listener = { channelName, table: binding.table, filter: binding.filter, onChange, removed: false }
         listeners.push(listener)
         tableListeners.push(listener)
         return channel
@@ -58,9 +59,9 @@ const fakeSupabase = {
 mockNuxtImport('useSupabaseClient', () => () => fakeSupabase as never)
 
 /**
- * What Supabase does with a row change: every channel still listening to the
- * table hears it. The listener takes the whole table, so a channel's name
- * plays no part in which changes reach it.
+ * A change to a row of the open analysis: every channel still listening to
+ * the table hears it. Which rows reach a channel is Supabase's to decide from
+ * the filter, so this fake applies none, and the tests open one analysis only.
  */
 function changeRowIn(table: string) {
   for (const listener of tableListeners) {
@@ -71,6 +72,8 @@ function changeRowIn(table: string) {
 
 /** How many times the page's own analysis query ran: its realtime handler invalidates it. */
 let pageQueryRuns = 0
+/** The analysis's name as stored: a rename made elsewhere changes it. */
+let storedName = 'run'
 /** Set, the page's analysis cannot be read, as when the network fails after a change. */
 let pageQueryFails = false
 
@@ -82,7 +85,7 @@ mockNuxtImport('analysisByIdWithOutputsAndWorkflowsQuery', () => ({ id }: { id: 
       throw new Error('the analysis could not be read')
     return {
       id,
-      name: 'run',
+      name: storedName,
       created_at: '2026-10-22T10:00:00Z',
       workflows: { id: 1, name: 'Satellite Finder', name_key: 'satelliteFinder', version_key: '0.11' },
       analysis_outputs: [],
@@ -186,19 +189,26 @@ afterEach(() => {
   wrapper = undefined
   openedChannels.length = 0
   tableListeners.length = 0
+  storedName = 'run'
 })
 
 describe('analysis page realtime channels', () => {
-  // The page and the history panel it mounts listen to the same three
-  // tables. Under one name per table they share a channel; under two sets of
-  // names the page held six (#170).
-  it('opens one channel per table for the page and its history panel together', async () => {
+  // The page and the history panel it mounts listen to the same tables, so
+  // they share a channel per table; under two sets of names the page held six
+  // (#170). Each listens to the open analysis's rows alone, not to every
+  // analysis of the user's (#205), and nothing listens to `histories`.
+  it('opens one channel per table for the page and its history panel together, each on the open analysis\'s rows', async () => {
     await mountPageWithPanel('7')
 
     expect([...openedChannels].sort()).toEqual([
+      'galaxy:analyses:7',
       'galaxy:analysis_outputs:7',
-      'galaxy:histories:7',
       'galaxy:jobs:7',
+    ])
+    expect(tableListeners.map(({ table, filter }) => [table, filter]).sort()).toEqual([
+      ['analyses', 'id=eq.7'],
+      ['analysis_outputs', 'analysis_id=eq.7'],
+      ['jobs', 'analysis_id=eq.7'],
     ])
 
     wrapper!.unmount()
@@ -207,7 +217,6 @@ describe('analysis page realtime channels', () => {
   })
 
   it.each([
-    ['histories', '8'],
     ['jobs', '9'],
     ['analysis_outputs', '10'],
   ])('reads the page and its history panel\'s lists again on a change to %s, inside their stale time', async (table, analysisId) => {
@@ -238,6 +247,34 @@ describe('analysis page realtime channels', () => {
     expect(panelAnalysisQueryRuns).toBe(panelAnalysisQueryRunsBefore + 1)
     expect(panelInputsQueryRuns).toBe(panelInputsQueryRunsBefore + 1)
     expect(panelOutputsQueryRuns).toBe(panelOutputsQueryRunsBefore + 1)
+  })
+
+  // A rename made in another tab reaches the open page's header without a
+  // refocus (#203). The history panel's lists hold no analysis field, so they
+  // are left alone.
+  it('shows a rename of the open analysis made elsewhere, inside the stale time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    storedName = 'first name'
+    await mountPageWithPanel('14')
+    await vi.waitFor(() => expect(wrapper!.text()).toContain('first name'))
+    const pageQueryRunsBefore = pageQueryRuns
+    const panelAnalysisQueryRunsBefore = panelAnalysisQueryRuns
+    const panelInputsQueryRunsBefore = panelInputsQueryRuns
+    const panelOutputsQueryRunsBefore = panelOutputsQueryRuns
+
+    storedName = 'second name'
+    changeRowIn('analyses')
+
+    await vi.waitFor(() => expect(wrapper!.text()).toContain('second name'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(wrapper!.text()).not.toContain('first name')
+    expect(pageQueryRuns).toBe(pageQueryRunsBefore + 1)
+    expect(panelAnalysisQueryRuns).toBe(panelAnalysisQueryRunsBefore + 1)
+    expect(panelInputsQueryRuns).toBe(panelInputsQueryRunsBefore)
+    expect(panelOutputsQueryRuns).toBe(panelOutputsQueryRunsBefore)
   })
 
   // A change whose re-read fails leaves the failure as the entry's error,

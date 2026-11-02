@@ -12,33 +12,71 @@ interface ChannelData {
 const channels: Record<string, ChannelData> = {}
 
 /**
- * A composable function to manage Supabase realtime subscriptions.
- * It allows subscribing to a specific channel and table, and handles
- * the event when changes occur in the specified table.
+ * The column of each table that names the analysis a row belongs to.
+ *
+ * `histories` is published to realtime but left out: a history row names no
+ * analysis (the analysis names its history), and nothing listens to it. The
+ * sync writes it right after the analysis row on every tick, so a listener on
+ * `analyses` hears the same moment (#205).
+ */
+const analysisColumn = {
+  analyses: 'id',
+  jobs: 'analysis_id',
+  analysis_outputs: 'analysis_id',
+} as const satisfies {
+  [Table in 'analyses' | 'jobs' | 'analysis_outputs']: keyof Database['galaxy']['Tables'][Table]['Row']
+}
+
+/** A table `useSupabaseRealtime` listens to. */
+type RealtimeTable = keyof typeof analysisColumn
+
+/** Which rows of the table to listen to. */
+interface SupabaseRealtimeOptions {
+  /**
+   * The analysis whose rows to hear: its own row in `analyses`, its rows in
+   * `jobs` and `analysis_outputs`. Left out, every row of the table the user
+   * may see.
+   */
+  analysisId?: number
+}
+
+/**
+ * Runs `eventHandler` when a row of a `galaxy` table changes, for as long as
+ * the calling component is mounted.
  *
  * This composable refreshes displayed Supabase rows only and must not trigger
  * Galaxy sync state mutations. The `galaxy:sync-analyses` scheduled task is the
  * sole owner of sync-state changes.
  *
- * Callers that pass the same name share one channel: each change runs every
- * handler registered on it, and the channel is removed when its last caller
- * unmounts. A name is `galaxy:<table>`, the schema and table it listens to,
- * followed by `:<id>` when the caller shows one analysis, as in
- * `galaxy:jobs:42` for analysis 42's jobs (#170). One name always goes with
- * one table, since the channel listens to the table its first caller named.
- * The listener takes the whole table with no row filter, so the id keeps
- * channels apart but does not change which events arrive.
+ * Given an `analysisId`, the listener hears that analysis's rows only. The
+ * channel is named `galaxy:<table>:<analysisId>`, and `galaxy:<table>` without
+ * one. Callers with the same table and analysis share one channel: each change
+ * runs every handler registered on it, and the channel is removed when its last
+ * caller unmounts. The name is built here, from the same id as the filter, so
+ * one name always goes with one table and one filter (#189). Supabase keeps a
+ * channel's listener as its first caller set it.
  *
- * @param channelName - The name of the channel to subscribe to.
- * @param tableName - The name of the table to listen for changes.
- * @param eventHandler - The function to call when an event occurs.
+ * The id is an analysis id, never a free key, because the filter needs to know
+ * which column to match (`analysisColumn`).
+ *
+ * A filtered listener on `jobs` or `analysis_outputs` never hears a delete. Row
+ * level security is on, so Supabase sends a deleted row's primary key alone,
+ * and a filter on another column drops the event. Those rows are deleted only
+ * with their analysis, which a listener on `analyses` does hear (#205).
+ *
+ * @param table - The `galaxy` table to listen to.
+ * @param eventHandler - Called on every insert, update or delete heard.
+ * @param options - Which rows of the table to hear.
+ * @param options.analysisId - The analysis whose rows to hear; left out, every row the user may see.
  */
 export function useSupabaseRealtime(
-  channelName: string,
-  tableName: string,
+  table: RealtimeTable,
   eventHandler: () => void,
+  { analysisId }: SupabaseRealtimeOptions = {},
 ) {
   const supabase = useSupabaseClient<Database>()
+  const channelName = analysisId === undefined ? `galaxy:${table}` : `galaxy:${table}:${analysisId}`
+  const filter = analysisId === undefined ? undefined : `${analysisColumn[table]}=eq.${analysisId}`
 
   function subscribe() {
     // Initialize the channel if it doesn't exist
@@ -53,7 +91,8 @@ export function useSupabaseRealtime(
         message: 'subscribing to Supabase realtime channel',
         tag: 'useSupabaseRealtime',
         channelName,
-        tableName,
+        tableName: table,
+        filter,
       })
       channel
         .on(
@@ -61,7 +100,8 @@ export function useSupabaseRealtime(
           {
             event: '*',
             schema: 'galaxy',
-            table: tableName,
+            table,
+            ...(filter === undefined ? {} : { filter }),
           },
           () => {
             channels[channelName]?.eventHandlers.forEach(handler => handler())
@@ -75,8 +115,6 @@ export function useSupabaseRealtime(
     if (!channelData.eventHandlers.includes(eventHandler)) {
       channelData.eventHandlers.push(eventHandler)
     }
-
-    // Subscribe to the channel only once
   }
 
   function unsubscribe() {

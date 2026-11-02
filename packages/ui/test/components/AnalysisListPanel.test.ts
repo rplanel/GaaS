@@ -78,7 +78,7 @@ mockNuxtImport<typeof analysisByIdWithOutputsAndWorkflowsQuery>('analysisByIdWit
   query: async () => ({ ...stored.analyses.find(analysis => analysis.id === options.id) }) as never,
 }))
 
-mockNuxtImport('useSupabaseRealtime', () => (_channelName: string, table: string, onChange: () => void) => {
+mockNuxtImport('useSupabaseRealtime', () => (table: string, onChange: () => void) => {
   realtimeListeners.push({ table, onChange })
 })
 
