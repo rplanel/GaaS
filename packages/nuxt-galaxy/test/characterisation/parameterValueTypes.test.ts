@@ -46,15 +46,13 @@
  * widened the tool-side walk from `data` parameters to _every_ parameter,
  * which is what would have caught them and why #102's narrower walk did not.
  *
- * **Still out of scope.** Four parameter _kinds_ are walked past rather than
+ * **Still out of scope.** Three parameter _kinds_ are walked past rather than
  * checked. `repeat` and `section` are groups, typed by #101 but carrying no
  * `value` of their own, which is why the walk below goes *through* them to
  * reach what is nested inside without typing the group itself.
  * `data_collection` is absent from `GalaxyToolParameterType` altogether
- * (#114). And `text` has been typed since #113, whose tests drive the widget
- * from its recorded values (`TextToolParameter.test.ts`) and left this walk as
- * it was, so its `value` is not admitted here yet. `UNCHECKED_KINDS` is where
- * that set is pinned, so a recording bringing a fifth announces itself.
+ * (#114). `UNCHECKED_KINDS` is where that set is pinned, so a recording
+ * bringing a fourth announces itself.
  */
 
 import type {
@@ -65,6 +63,7 @@ import type {
   GalaxyIntegerToolParameter,
   GalaxyMultipleSelectToolParameter,
   GalaxySingleSelectToolParameter,
+  GalaxyTextToolParameter,
   WorkflowConditionalParametersValue,
   WorkflowParameterValue,
   WorkflowRepeatInstanceValue,
@@ -117,6 +116,13 @@ function preview(value: unknown): string {
  */
 interface Tally {
   placed: number
+  /**
+   * How many text parameters the walk checked, counted inside the admit so
+   * the suite can pin the seven recorded declarations: `placed` is one
+   * number across every kind, and cannot tell that the text arm called its
+   * admit at all (#129).
+   */
+  textPlaced: number
 }
 
 /**
@@ -314,6 +320,26 @@ function admitNumericParameterValue(
   throw new TypeError(`${where}: an integer or float parameter's declared value is a string, not ${preview(value)}`)
 }
 
+/**
+ * One recorded text parameter's `value`, counted into the walk's tally so
+ * the suite can pin the seven recorded declarations — `placed` is one
+ * number across every kind and cannot tell this admit was called at all.
+ *
+ * A string or `null`, which is what the serializer writes on both releases:
+ * `SimpleTextToolParameter.to_json` at 22.05 (`basic.py:335-341`) writes a
+ * `null` default as `""` unless the parameter is `optional`, and 26.1's bare
+ * `unicodify(value)` (`:278-280`) writes it as `null` — the recordings carry
+ * `""` from `ccqtl-today` and both `null` and `"_#"` from
+ * `conditional-repeat-runtime` (#129).
+ */
+function admitTextParameterValue(where: string, value: unknown, tally: Tally): GalaxyTextToolParameter['value'] {
+  tally.textPlaced += 1
+  if (value === null || typeof value === 'string') {
+    return value
+  }
+  throw new TypeError(`${where}: GalaxyTextToolParameter['value'] does not admit ${preview(value)}`)
+}
+
 // -------------------------------------------------------------- the payloads
 
 /**
@@ -323,7 +349,7 @@ function admitNumericParameterValue(
  */
 function walkStates(states: Found[]): { refused: string[], placed: number } {
   const refused: string[] = []
-  const tally: Tally = { placed: 0 }
+  const tally: Tally = { placed: 0, textPlaced: 0 }
   for (const { where, value: state } of states) {
     if (state === null || state === undefined) {
       // `null` on a subworkflow step, which ran no tool and saved no state.
@@ -443,12 +469,10 @@ function declaredParameters(tool: unknown, prefix = ''): DeclaredParameter[] {
  *
  * Named rather than skipped: asserted as an exact set below, so a recording
  * that brings a *new* unchecked kind fails a test instead of being walked
- * past in silence. `Repeat` and `Section` are groups with no `value` to check,
- * `DataCollectionToolParameter` has no type at all (#114), and
- * `TextToolParameter` has had one since #113 that this walk has not been
- * taught — the header says why.
+ * past in silence. `Repeat` and `Section` are groups with no `value` to
+ * check, and `DataCollectionToolParameter` has no type at all (#114).
  */
-const UNCHECKED_KINDS = ['DataCollectionToolParameter', 'Repeat', 'Section', 'TextToolParameter']
+const UNCHECKED_KINDS = ['DataCollectionToolParameter', 'Repeat', 'Section']
 
 /** A `model_class` whose `value` this walk did not check, or `undefined` when it was checked. */
 type UncheckedKind = string | undefined
@@ -496,6 +520,9 @@ function admitDeclaredValue(where: string, node: Record<string, unknown>, tally:
     case 'FloatToolParameter':
       admitNumericParameterValue(where, value)
       return undefined
+    case 'TextToolParameter':
+      admitTextParameterValue(where, value, tally)
+      return undefined
     default:
       // A kind absent from `UNCHECKED_KINDS` and from the arms above is one
       // nobody has decided about. Counted a moment ago, so undo that: it was
@@ -509,9 +536,10 @@ function admitDeclaredValue(where: string, node: Record<string, unknown>, tally:
 function walkDeclaredValues(fixtures: WorkflowFixture[]): {
   refused: string[]
   placed: number
+  textPlaced: number
   unchecked: string[]
 } {
-  const tally: Tally = { placed: 0 }
+  const tally: Tally = { placed: 0, textPlaced: 0 }
   const refused: string[] = []
   const unchecked = new Set<string>()
   for (const fixture of fixtures) {
@@ -529,7 +557,7 @@ function walkDeclaredValues(fixtures: WorkflowFixture[]): {
       }
     }
   }
-  return { refused, placed: tally.placed, unchecked: [...unchecked].sort() }
+  return { refused, placed: tally.placed, textPlaced: tally.textPlaced, unchecked: [...unchecked].sort() }
 }
 
 // ----------------------------------------------------------------- the suite
@@ -572,15 +600,48 @@ describe('the value of every recorded parameter is one its declared type admits'
   }
 })
 
+describe('a text parameter recorded as `text`', () => {
+  it('is a string or null on both releases, and anything else is refused', () => {
+    // The three shapes the recordings carry, admitted straight from the
+    // admit because no fixture carries a shape to refuse: a number, a list,
+    // an object, a boolean and `undefined` are shapes no release's
+    // serializer writes, so they must throw rather than pass in silence.
+    const fresh = (): Tally => ({ placed: 0, textPlaced: 0 })
+    expect(admitTextParameterValue('one text parameter', '', fresh())).toBe('')
+    expect(admitTextParameterValue('one text parameter', null, fresh())).toBeNull()
+    expect(admitTextParameterValue('one text parameter', '_#', fresh())).toBe('_#')
+    for (const bad of [42, ['a'], {}, true, undefined]) {
+      expect(() => admitTextParameterValue('one text parameter', bad, fresh())).toThrow(TypeError)
+    }
+  })
+
+  it('is checked for all seven recorded declarations, and not fewer', () => {
+    // add_covar, strat_covar and xp_desc in `ccqtl-today`, `identifier` and
+    // three `suffix_pattern` in `conditional-repeat-runtime` (#129). Counted
+    // inside the admit, so an arm that stops calling it answers zero here
+    // and an admit nobody wired into the walk answers seven times too many.
+    const { textPlaced } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
+
+    expect(textPlaced).toBe(7)
+  })
+})
+
 describe('the kinds the recordings carry that this walk does not check', () => {
-  it('are the two groups, the data collection and the text parameter, and no others', () => {
-    // Across every recording at once, where the suite above asks per fixture:
-    // no single one carries all four, so only the union is the whole set. Read
-    // off the recordings rather than listed by hand, so a re-recording
-    // bringing a fifth kind fails here rather than being walked past.
-    // `Section` and `Repeat` carry no `value`, `DataCollectionToolParameter`
-    // is #114's, and `TextToolParameter` is typed since #113 but not admitted
-    // here — see `UNCHECKED_KINDS`.
+  it('are the two groups and the data collection, and no others', () => {
+    // The constant is pinned to the three names it may hold, and the walk's
+    // answer to the constant, so neither can drift past the other: adding a
+    // kind to the constant alone used to pass, because the assertion read
+    // the constant it was meant to police. The walk runs across every
+    // recording at once, where the suite above asks per fixture, because
+    // the union is the whole set: `conditional-repeat-runtime` carries all
+    // three on its own today, but which recording carries what is not
+    // something to rely on, and a kind only one recording brings must still
+    // be pinned. Read off the recordings rather than listed by hand, so a
+    // re-recording bringing a fourth kind fails here rather than being
+    // walked past. `Section` and `Repeat` carry no `value`, and
+    // `DataCollectionToolParameter` is #114's — see `UNCHECKED_KINDS`.
+    expect(UNCHECKED_KINDS).toEqual(['DataCollectionToolParameter', 'Repeat', 'Section'])
+
     const { unchecked } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 
     expect(unchecked).toEqual(UNCHECKED_KINDS)
