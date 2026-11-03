@@ -42,23 +42,32 @@ mockNuxtImport('log', () => ({
   debug: () => {},
 }))
 
-/** Set, the endpoint answers the sync with this error and queues nothing (#208). */
 /**
  * Set, the endpoint answers the sync with this error and queues nothing
  * (#208). `withoutReasonPhrase` answers the status line with no reason
  * phrase, as HTTP/2 does, so the server's words arrive in the JSON body
- * alone (!215, R4).
+ * alone (!215, R4). `noWordsAtAll` answers words nowhere — no JSON body,
+ * as when the network fails or a proxy answers a page.
  */
-let syncRefusal: { statusCode: number, statusMessage: string, withoutReasonPhrase?: boolean } | undefined
+let syncRefusal:
+  | { statusCode: number, statusMessage: string, withoutReasonPhrase?: boolean }
+  | { noWordsAtAll: true }
+  | undefined
 
 /** The id of the analysis each test syncs: one per test, each with its own endpoint registration. */
-const SYNC_IDS = [7, 8, 9, 10, 11]
+const SYNC_IDS = [7, 8, 9, 10, 11, 12]
 
 for (const id of SYNC_IDS) {
   registerEndpoint(`/api/db/analyses/${id}/sync`, {
     method: 'POST',
     handler: (event) => {
-      if (syncRefusal?.withoutReasonPhrase) {
+      if (syncRefusal && 'noWordsAtAll' in syncRefusal) {
+        // No JSON body the words reader can find: only the status, and a
+        // body that is not an object.
+        setResponseStatus(event, 500, '')
+        return 'the server answered a page, not a JSON body'
+      }
+      if (syncRefusal && 'withoutReasonPhrase' in syncRefusal) {
         const { statusCode, statusMessage } = syncRefusal
         setResponseStatus(event, statusCode, '')
         // The body Nitro's error handler writes for a thrown error.
@@ -124,6 +133,9 @@ function collectUnhandled() {
  * that is gone (or an id that is no number), 503 a Galaxy that is down,
  * 500 anything unmapped. The reader is told a sentence for the status,
  * never ofetch's request line, and the log keeps the server's own words.
+ * The last test answers no words at all, as a network failure does: the
+ * log then names the request itself, the fallback the page's comment
+ * promises.
  */
 describe('a sync the analysis page fails to queue', () => {
   let page: Awaited<ReturnType<typeof mountPage>> | undefined
@@ -291,6 +303,40 @@ describe('a sync the analysis page fails to queue', () => {
       statusCode: 503,
       error: 'Galaxy service is unavailable',
     }])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toEqual([])
+  })
+
+  // Answered with no words anywhere: no JSON body, as when the network fails
+  // or a proxy answers a page, so `serverWordsOf` finds nothing and the log
+  // names the request itself, through ofetch's own message — the fallback
+  // the page's comment promises for this case. The reader still gets the
+  // fixed sentence, never the request line.
+  it('logs the request\'s own name for a sync that answers no words, and keeps the fixed sentence', async () => {
+    const unhandled = collectUnhandled()
+    analysisIdParam.value = '12'
+    syncRefusal = { noWordsAtAll: true }
+    page = await mountPage()
+
+    await pressSync(page)
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Sync request failed. Please try again or check the analysis status.')
+    })
+    expect(document.body.textContent).not.toContain('/api/db/analyses')
+    expect(raisedToasts()).toEqual([{
+      title: 'Sync failed',
+      description: 'Sync request failed. Please try again or check the analysis status.',
+      color: 'error',
+    }])
+    // With no body, ofetch's message is the request line, which the log
+    // keeps: it names what was asked of whom, the one thing known.
+    const logged = loggedErrors[0] as { action: string, tag: string, analysisId: number, statusCode: number | undefined, error: unknown }
+    expect(logged.action).toBe('analysis:sync_failed')
+    expect(logged.tag).toBe('analyses/[analysisId]')
+    expect(logged.analysisId).toBe(12)
+    expect(logged.statusCode).toBe(500)
+    expect(logged.error, 'the log names the request, as the page\'s comment promises').toContain('/api/db/analyses/12/sync')
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(unhandled).toEqual([])
   })
