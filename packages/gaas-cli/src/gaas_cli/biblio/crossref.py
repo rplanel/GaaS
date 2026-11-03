@@ -19,4 +19,6 @@ def gen_crossref_record(dois):
         if response.status_code == 200:
             yield response.json()
         else:
-            raise Exception(f"Error fetching data from CrossRef: {response.status_code}")
+            raise Exception(
+                f"Error fetching data from CrossRef: {response.status_code}"
+            )
