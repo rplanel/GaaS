@@ -39,6 +39,33 @@ interface SupabaseRealtimeOptions {
   analysisId?: number
 }
 
+/** The channel a listener joins, and the rows it asks Supabase for. */
+interface ChannelBinding {
+  channelName: string
+  filter: string | undefined
+}
+
+/**
+ * The channel for a table and an analysis, or none when the id names no
+ * analysis: a filter on `NaN`, as `/analyses/abc` hands the page, matches no
+ * row, and Supabase may refuse the channel (!213, R3).
+ */
+function bindingFor(table: RealtimeTable, analysisId: number | undefined): ChannelBinding | undefined {
+  if (analysisId === undefined)
+    return { channelName: `galaxy:${table}`, filter: undefined }
+  if (!Number.isInteger(analysisId) || analysisId <= 0) {
+    log.warn({
+      action: 'realtime:invalid_analysis_id',
+      message: 'no realtime channel for an id that names no analysis',
+      tag: 'useSupabaseRealtime',
+      tableName: table,
+      analysisId: String(analysisId),
+    })
+    return undefined
+  }
+  return { channelName: `galaxy:${table}:${analysisId}`, filter: `${analysisColumn[table]}=eq.${analysisId}` }
+}
+
 /**
  * Runs `eventHandler` when a row of a `galaxy` table changes, for as long as
  * the calling component is mounted.
@@ -56,7 +83,9 @@ interface SupabaseRealtimeOptions {
  * sets the channel's listener, and a later one adds only its handler.
  *
  * The id is an analysis id, never a free key, because the filter needs to know
- * which column to match (`analysisColumn`).
+ * which column to match (`analysisColumn`). An id that is not a positive
+ * integer names no analysis: the listener joins no channel and logs a warning.
+ * A channel Supabase refuses or never answers is logged as an error.
  *
  * A filtered listener on `jobs` or `analysis_outputs` never hears a delete. Row
  * level security is on, so Supabase sends a deleted row's primary key alone,
@@ -78,10 +107,9 @@ export function useSupabaseRealtime(
   { analysisId }: SupabaseRealtimeOptions = {},
 ) {
   const supabase = useSupabaseClient<Database>()
-  const channelName = analysisId === undefined ? `galaxy:${table}` : `galaxy:${table}:${analysisId}`
-  const filter = analysisId === undefined ? undefined : `${analysisColumn[table]}=eq.${analysisId}`
+  const binding = bindingFor(table, analysisId)
 
-  function subscribe() {
+  function subscribe({ channelName, filter }: ChannelBinding) {
     // Initialize the channel if it doesn't exist
     if (!channels[channelName]) {
       const channel = supabase.channel(channelName)
@@ -111,7 +139,21 @@ export function useSupabaseRealtime(
             channels[channelName]?.eventHandlers.forEach(handler => handler())
           },
         )
-        .subscribe()
+        // Supabase answers a channel it cannot open here and nowhere else.
+        .subscribe((status, error) => {
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            log.error({
+              action: 'realtime:subscribe_failed',
+              message: 'Supabase did not open a realtime channel',
+              tag: 'useSupabaseRealtime',
+              channelName,
+              tableName: table,
+              filter,
+              status,
+              error: error?.message,
+            })
+          }
+        })
     }
     const channelData = channels[channelName]
     channelData.count++
@@ -121,7 +163,7 @@ export function useSupabaseRealtime(
     }
   }
 
-  function unsubscribe() {
+  function unsubscribe({ channelName }: ChannelBinding) {
     log.info({
       action: 'realtime:unsubscribe',
       message: 'unsubscribing from Supabase realtime channel',
@@ -140,10 +182,12 @@ export function useSupabaseRealtime(
     }
   }
   onMounted(() => {
-    subscribe()
+    if (binding)
+      subscribe(binding)
   })
 
   onUnmounted(() => {
-    unsubscribe()
+    if (binding)
+      unsubscribe(binding)
   })
 }

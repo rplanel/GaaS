@@ -77,6 +77,50 @@ describe('useSupabaseRealtime', () => {
     await wrapper.unmount()
   })
 
+  // `/analyses/abc` hands the page NaN. A filter on it names no row, and
+  // Supabase may refuse the channel, so none is opened (!213, R3).
+  it.each([[Number.NaN], [0], [-1], [1.5]])('opens no channel for %s, which names no analysis, and warns', async (analysisId) => {
+    const wrapper = await mountSuspended(TestComponent, {
+      props: { table: 'jobs', analysisId, handler: vi.fn() },
+    })
+
+    expect(mockSupabase.channel).not.toHaveBeenCalled()
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'realtime:invalid_analysis_id',
+      tag: 'useSupabaseRealtime',
+      tableName: 'jobs',
+      analysisId: String(analysisId),
+    }))
+
+    await wrapper.unmount()
+    expect(mockSupabase.removeChannel).not.toHaveBeenCalled()
+  })
+
+  // Supabase answers a channel it cannot open through the subscribe callback
+  // alone, so a refusal reached nobody (!213, R3).
+  it.each(['CHANNEL_ERROR', 'TIMED_OUT'])('logs a channel Supabase answers with %s', async (status) => {
+    const wrapper = await mountSuspended(TestComponent, {
+      props: { table: 'jobs', analysisId: 6, handler: vi.fn() },
+    })
+    const channel = mockSupabase.channel.mock.results[0]?.value as MockChannel
+    const onStatus = channel.subscribe.mock.calls[0]?.[0] as (status: string, error?: Error) => void
+
+    onStatus('SUBSCRIBED')
+    expect(log.error).not.toHaveBeenCalled()
+    onStatus(status, new Error('invalid filter'))
+
+    expect(log.error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action: 'realtime:subscribe_failed',
+      tag: 'useSupabaseRealtime',
+      channelName: 'galaxy:jobs:6',
+      filter: 'analysis_id=eq.6',
+      status,
+      error: 'invalid filter',
+    }))
+
+    await wrapper.unmount()
+  })
+
   it('listens to the whole table under the table\'s name when tied to no analysis', async () => {
     const wrapper = await mountSuspended(TestComponent, {
       props: { table: 'analyses', handler: vi.fn() },
