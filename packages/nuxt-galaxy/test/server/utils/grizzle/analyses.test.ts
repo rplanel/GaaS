@@ -6,8 +6,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
 import { analysisMonitoring } from '../../../../src/runtime/server/db/schema/galaxy/analysisMonitoring'
 import {
+  AnalysisNotFoundError,
   deleteAnalysis,
-  DeleteAnalysisError,
   getAllAnalyses,
   GetAnalysisError,
   getHistoryAnalysis,
@@ -442,7 +442,8 @@ describe('deleteAnalysis', () => {
     expect(drizzle.mock.delete).not.toHaveBeenCalledWith(analysisMonitoring)
   })
 
-  it('should fail with DeleteAnalysisError when analysis not found', async () => {
+  // No row of the caller's: the id names no analysis, or another owner's (#206).
+  it('fails with AnalysisNotFoundError when the caller has no analysis of that id', async () => {
     const drizzle = createMockDrizzle()
     drizzle.setResult([]) // no analysis found
 
@@ -455,8 +456,29 @@ describe('deleteAnalysis', () => {
     )
 
     expectFailure(exit, (error) => {
-      expect(error).toBeInstanceOf(DeleteAnalysisError)
-      expect((error as DeleteAnalysisError).message).toContain('Analysis not found')
+      expect(error).toBeInstanceOf(AnalysisNotFoundError)
+      expect((error as AnalysisNotFoundError).message).toBe('Analysis not found')
+    })
+    expect(drizzle.mock.transaction).not.toHaveBeenCalled()
+  })
+
+  // Two deletes of one analysis can both find its row; the later one's
+  // transaction then deletes nothing, and the analysis is gone all the same.
+  it('fails with AnalysisNotFoundError when the delete removes no row', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, { deleteResult: [] })
+
+    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+
+    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxyLayer),
+      Effect.runPromiseExit,
+    )
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(AnalysisNotFoundError)
+      expect((error as AnalysisNotFoundError).message).toBe('Analysis not found')
     })
   })
 

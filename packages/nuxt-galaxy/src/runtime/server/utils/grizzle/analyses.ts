@@ -109,39 +109,49 @@ export function runAnalysis(
 export class DeleteAnalysisError extends Data.TaggedError('DeleteAnalysisError')<{
   readonly message: string
 }> { }
+/**
+ * The caller has no analysis of that id: none exists, or it is another
+ * owner's, which the caller is not told apart. A delete answers it as 404, not
+ * as the failed write `DeleteAnalysisError` names (#206).
+ */
+export class AnalysisNotFoundError extends Data.TaggedError('AnalysisNotFoundError')<{
+  readonly message: string
+}> { }
 export function deleteAnalysis(
   analysisId: number,
   ownerId: string,
 ) {
   return Effect.gen(function* () {
     const useDrizzle = yield* Drizzle
-    const { finalizedRow, deleted } = yield* getHistoryAnalysis(analysisId, ownerId).pipe(
-      Effect.flatMap((historyAnalysis) => {
-        if (historyAnalysis) {
-          return bt.deleteHistoryEffect(historyAnalysis.histories.galaxyId)
-            .pipe(Effect.flatMap(() => Effect.tryPromise({
-              try: () => useDrizzle.transaction(async (tx) => {
-                // First finalize a stranded `pending` monitoring row to
-                // `cancelled` while `analysis_id` is still set (D-08: the
-                // `ON DELETE SET NULL` FK would null it after the delete), then
-                // delete the analysis row — both atomically on this `tx` (D-07).
-                const finalizedRow = await finalizeAnalysisMonitoringEffect(
-                  analysisId,
-                  ownerId,
-                  tx,
-                ).pipe(Effect.runPromise)
-                const deleted = await tx
-                  .delete(analyses)
-                  .where(and(eq(analyses.id, analysisId), eq(analyses.ownerId, ownerId)))
-                  .returning()
-                return { finalizedRow, deleted }
-              }),
-              catch: error => new DeleteAnalysisError({ message: `Error deleting analysis: ${error}` }),
-            })))
-        }
-        return Effect.fail(new DeleteAnalysisError({ message: `Error deleting analysis: Analysis not found` }))
+    const historyAnalysis = yield* getHistoryAnalysis(analysisId, ownerId)
+    if (!historyAnalysis) {
+      return yield* Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' }))
+    }
+    yield* bt.deleteHistoryEffect(historyAnalysis.histories.galaxyId)
+    const { finalizedRow, deleted } = yield* Effect.tryPromise({
+      try: () => useDrizzle.transaction(async (tx) => {
+        // First finalize a stranded `pending` monitoring row to
+        // `cancelled` while `analysis_id` is still set (D-08: the
+        // `ON DELETE SET NULL` FK would null it after the delete), then
+        // delete the analysis row — both atomically on this `tx` (D-07).
+        const finalizedRow = await finalizeAnalysisMonitoringEffect(
+          analysisId,
+          ownerId,
+          tx,
+        ).pipe(Effect.runPromise)
+        const deleted = await tx
+          .delete(analyses)
+          .where(and(eq(analyses.id, analysisId), eq(analyses.ownerId, ownerId)))
+          .returning()
+        return { finalizedRow, deleted }
       }),
-    )
+      catch: error => new DeleteAnalysisError({ message: `Error deleting analysis: ${error}` }),
+    })
+    // Another delete of the same analysis can pass the lookup too, and remove
+    // the row first: then this one deletes nothing, and the analysis is gone.
+    if (deleted.length === 0) {
+      return yield* Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' }))
+    }
     // Emit from the deleteAnalysis Effect scope (under runGalaxyEffect's evlog
     // layers), symmetric with the sync task's 'monitoring outcome updated', only
     // when a row was actually finalised (D-09: a no-op stays silent).

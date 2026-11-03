@@ -41,7 +41,11 @@ export default defineEventHandler(async (event) => {
   )
 
   return Exit.match(result, {
-    onFailure: cause => toHttpError(event, cause, 'delete analysis'),
+    // An analysis deleted elsewhere, or another owner's, is not found (#206).
+    // `DeleteAnalysisError` stays unmapped: a failed write is a logged 500.
+    onFailure: cause => toHttpError(event, cause, 'delete analysis', {
+      statuses: { AnalysisNotFoundError: 404 },
+    }),
     onSuccess: value => value,
   })
 })
