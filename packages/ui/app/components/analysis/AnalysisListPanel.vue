@@ -155,10 +155,9 @@ defineShortcuts({
 /**
  * What a failed delete tells the reader, by the status the endpoint answered
  * (#201). The server's own words are never shown, as `describePublishFailure`
- * does: none this endpoint can send the panel is written for a reader. Its 404
- * answers only an id that is not a number, and an analysis already gone comes
- * back as a 500 "Internal Server Error". Any other status gets the fixed
- * sentence.
+ * does: none this endpoint can send the panel is written for a reader. Any
+ * other status gets the fixed sentence. A 404 is not a failure: the analysis
+ * is gone, and `deleteItem` says so on its own (#206).
  */
 const DELETE_FAILURE_SENTENCES: Partial<Record<number, string>> = {
   401: 'Your session expired. Sign in again to delete it.',
@@ -176,8 +175,19 @@ async function deleteItem(item: SanitizedAnalysis) {
     })
   }
   catch (error) {
-    // The analysis stays listed, and the reader is told why (#201).
     const statusCode = statusCodeOf(error)
+    // The analysis was deleted elsewhere (#206). What the reader asked for is
+    // done, so the lists read again, as after a delete, and nothing failed.
+    if (statusCode === 404) {
+      readListsAgain()
+      toast.add({
+        title: 'Analysis already deleted',
+        description: 'It was deleted elsewhere, so it is no longer listed.',
+        color: 'neutral',
+      })
+      return
+    }
+    // The analysis stays listed, and the reader is told why (#201).
     // The log reads the server's words off the body, never the reason phrase,
     // which HTTP/2 does not carry (`serverRefusal.ts`, #63; !215, R4). With
     // no body, as when the network fails, ofetch's own message names the

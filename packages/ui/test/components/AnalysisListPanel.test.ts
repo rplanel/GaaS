@@ -587,8 +587,9 @@ describe('a write that fails', () => {
     expect(unhandled).toEqual([])
   })
 
-  // The one 4xx the endpoint can answer this panel, whose id is always a
-  // number: its words are a bare "Unauthorized", so the toast says what to do.
+  // The one 4xx refusal the endpoint can answer this panel, whose id is always
+  // a number (a 404 means the analysis is gone, below): its words are a bare
+  // "Unauthorized", so the toast says what to do.
   it('tells the reader a delete refused for an expired session to sign in again, keeps the analysis listed, and throws nothing', async () => {
     const unhandled = collectUnhandled()
     deleteRefusal = { statusCode: 401, statusMessage: 'Unauthorized' }
@@ -637,9 +638,43 @@ describe('a write that fails', () => {
     }])
   })
 
-  // A 500 is what the server answers when it fails, and also when the
-  // analysis is already gone. Its words are the server's fallback, written
-  // for no reader, so the toast says a sentence of its own.
+  // Deleted elsewhere, in another tab, and not yet announced: the endpoint
+  // answers 404 (#206). What the reader asked for is done, so the list reads
+  // again and the toast is a notice, with nothing logged as an error.
+  it('reads the lists again after a delete of an analysis already gone, and says so without an error', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const unhandled = collectUnhandled()
+    panel = await mountPanel()
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain(ANALYSIS.name)
+      expect(shownBy(panel!, 'sidebar-count')).toBe('1')
+    })
+    stored.analyses = []
+    deleteRefusal = { statusCode: 404, statusMessage: 'Analysis not found' }
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
+    await vi.waitFor(() => {
+      expect(listed(panel!)).toContain('No analyses yet')
+      expect(shownBy(panel!, 'sidebar-count')).toBe('0')
+    })
+    expect(raisedToasts()).toEqual([{
+      title: 'Analysis already deleted',
+      description: 'It was deleted elsewhere, so it is no longer listed.',
+      color: 'neutral',
+    }])
+    expect(loggedErrors).toEqual([])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toEqual([])
+  })
+
+  // A 500 is what the server answers when it fails. Its words are the
+  // server's fallback, written for no reader, so the toast says a sentence of
+  // its own.
   it('tells the reader a delete that failed on the server in a sentence of its own, not the server\'s', async () => {
     deleteRefusal = { statusCode: 500, statusMessage: 'Internal Server Error' }
     panel = await mountPanel()
