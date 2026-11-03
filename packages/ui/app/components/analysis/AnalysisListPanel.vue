@@ -152,6 +152,20 @@ defineShortcuts({
   },
 })
 
+/**
+ * What a failed delete tells the reader, by the status the endpoint answered
+ * (#201). The server's own words are never shown, as `describePublishFailure`
+ * does: none this endpoint can send the panel is written for a reader. Its 404
+ * answers only an id that is not a number, and an analysis already gone comes
+ * back as a 500 "Internal Server Error". Any other status gets the fixed
+ * sentence.
+ */
+const DELETE_FAILURE_SENTENCES: Partial<Record<number, string>> = {
+  401: 'Your session expired. Sign in again to delete it.',
+  // The delete removes the analysis's Galaxy history first.
+  503: 'Galaxy is unavailable right now. Try again in a few minutes.',
+}
+
 async function deleteItem(item: SanitizedAnalysis) {
   try {
     await $fetch(`/api/db/analyses/${item.id}`, { method: 'DELETE' })
@@ -162,17 +176,12 @@ async function deleteItem(item: SanitizedAnalysis) {
     })
   }
   catch (error) {
-    // The analysis stays listed, and the reader is told why (#201). Only a
-    // 4xx's words are written for the reader, "Analysis not found" among
-    // them; a 500 carries the server's fallback, "Internal Server Error", so
-    // anything else gets a sentence of its own, as `describePublishFailure`
-    // does.
+    // The analysis stays listed, and the reader is told why (#201).
     const statusCode = statusCodeOf(error)
-    const words = statusCode !== undefined && statusCode >= 400 && statusCode < 500 ? serverWordsOf(error) : undefined
     log.error({ action: 'analysis:delete-failed', tag: 'AnalysisListPanel', analysisId: item.id, statusCode, error: getErrorMessage(error) })
     toast.add({
       title: 'Could not delete the analysis',
-      description: words ?? 'The analysis is still listed. Please try again.',
+      description: (statusCode !== undefined && DELETE_FAILURE_SENTENCES[statusCode]) || 'The analysis is still listed. Please try again.',
       color: 'error',
       icon: 'i-lucide-circle-x',
     })

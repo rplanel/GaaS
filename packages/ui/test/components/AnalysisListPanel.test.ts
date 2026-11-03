@@ -196,6 +196,23 @@ async function rename(mounted: NonNullable<typeof panel>, name: string) {
   await mounted.find('button[aria-label="Save the name"]').trigger('click')
 }
 
+/**
+ * Every rejection left unhandled while the test runs, collected until it
+ * finishes. Node reports one once the microtasks have run, so wait a
+ * macrotask (`setTimeout(0)`) before asserting the list is empty.
+ */
+function collectUnhandled() {
+  const unhandled: unknown[] = []
+  const onRejection = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', onRejection)
+  onTestFinished(() => {
+    process.off('unhandledRejection', onRejection)
+  })
+  return unhandled
+}
+
 beforeEach(() => {
   updates.length = 0
   writes.answered = Promise.resolve()
@@ -290,14 +307,7 @@ describe('the lists after a write', () => {
   // `useQuery`'s own `refresh` left it, never as an unhandled rejection
   // (!211, R4).
   it('leaves no unhandled rejection when the lists cannot be read again after a delete', async () => {
-    const rejections: unknown[] = []
-    const onRejection = (reason: unknown) => {
-      rejections.push(reason)
-    }
-    process.on('unhandledRejection', onRejection)
-    onTestFinished(() => {
-      process.off('unhandledRejection', onRejection)
-    })
+    const rejections = collectUnhandled()
     panel = await mountPanel()
     await vi.waitFor(() => expect(shownBy(panel!, 'sidebar-count')).toBe('1'))
     stored.unreadable = true
@@ -310,7 +320,6 @@ describe('the lists after a write', () => {
         .map(entry => entry.state.value.status)
       expect(statuses, 'both lists tried to read again, and failed').toEqual(['error', 'error'])
     })
-    // Node reports a rejection left unhandled once the microtasks have run.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(rejections).toEqual([])
   })
@@ -511,19 +520,6 @@ describe('renaming an analysis from the list', () => {
  * unhandled error that failed the run.
  */
 describe('a write that fails', () => {
-  /** Every error left unhandled while the test runs, as Vue or Node reports it. */
-  function collectUnhandled() {
-    const unhandled: unknown[] = []
-    const onRejection = (reason: unknown) => {
-      unhandled.push(reason)
-    }
-    process.on('unhandledRejection', onRejection)
-    onTestFinished(() => {
-      process.off('unhandledRejection', onRejection)
-    })
-    return unhandled
-  }
-
   // The name passes the rule, so what refuses it is the database, for a
   // reason editing the name does not fix: it is said in a toast, not under
   // the box, which keeps the typed name for another try.
@@ -546,11 +542,11 @@ describe('a write that fails', () => {
     expect(unhandled).toEqual([])
   })
 
-  // A 4xx the server words itself says something the reader can act on, here
-  // that the analysis is already gone, so its words are the toast's.
-  it('tells the reader a refused delete in the server\'s words, keeps the analysis listed, and throws nothing', async () => {
+  // The one 4xx the endpoint can answer this panel, whose id is always a
+  // number: its words are a bare "Unauthorized", so the toast says what to do.
+  it('tells the reader a delete refused for an expired session to sign in again, keeps the analysis listed, and throws nothing', async () => {
     const unhandled = collectUnhandled()
-    deleteRefusal = { statusCode: 404, statusMessage: 'Analysis not found' }
+    deleteRefusal = { statusCode: 401, statusMessage: 'Unauthorized' }
     panel = await mountPanel()
     await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
 
@@ -559,16 +555,33 @@ describe('a write that fails', () => {
     await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('Could not delete the analysis')
-      expect(document.body.textContent).toContain('Analysis not found')
+      expect(document.body.textContent).toContain('Your session expired. Sign in again to delete it.')
     })
+    expect(document.body.textContent).not.toContain('Unauthorized')
     expect(document.body.textContent).not.toContain('Analysis Deleted')
     expect(listed(panel)).toContain(ANALYSIS.name)
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(unhandled).toEqual([])
   })
 
-  // A 500's words are the reason phrase the server falls back to, written for
-  // no reader, so the toast says a sentence of its own.
+  // The delete removes the analysis's Galaxy history first, so a Galaxy that
+  // is down refuses it, and the reader is told to wait rather than retry now.
+  it('tells the reader a delete refused because Galaxy is down to try again later', async () => {
+    deleteRefusal = { statusCode: 503, statusMessage: 'Galaxy service is unavailable' }
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not delete the analysis')
+      expect(document.body.textContent).toContain('Galaxy is unavailable right now. Try again in a few minutes.')
+    })
+  })
+
+  // A 500 is what the server answers when it fails, and also when the
+  // analysis is already gone. Its words are the server's fallback, written
+  // for no reader, so the toast says a sentence of its own.
   it('tells the reader a delete that failed on the server in a sentence of its own, not the server\'s', async () => {
     deleteRefusal = { statusCode: 500, statusMessage: 'Internal Server Error' }
     panel = await mountPanel()
