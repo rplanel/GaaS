@@ -81,9 +81,11 @@ uv sync --reinstall-package gaas-cli
 uv build
 # Not `hatch build`: it builds the wheel from this directory, without the LICENSE
 
-# Publishing: handled by the root release script (pnpm release), never from here.
-# There is no version to bump by hand: uv-dynamic-versioning derives it from
-# the `gaas-cli-v*` git tags.
+# Publishing: handled by CI, never from here. Push a `gaas-cli-vX.Y.Z` tag
+# and the `publish:gaas-cli` job builds the wheel and publishes it to the
+# project's PyPI package registry. There is no version to bump by hand:
+# uv-dynamic-versioning derives it from the `gaas-cli-v*` git tags.
+# The root `pnpm release` publishes only the npm packages, not this one.
 ```
 
 ## Section 3: Coding Conventions and Patterns
@@ -158,7 +160,8 @@ app = typer.Typer(no_args_is_help=True)
 def import_something(ctx: typer.Context, file: str = typer.Argument(...)):
     """Docstring becomes the help text."""
     verbose = ctx.obj.get("verbose", False)
-    console.print(f"Importing {file}...")
+    if verbose:
+        console.print(f"Importing {file}...")
 
 # In main.py:
 # app.add_typer(<group>.app, name="<group>", help="…")
@@ -278,6 +281,8 @@ def test_gen_crossref_record_mocked():
         )
         records = list(gen_crossref_record(["10.1000/example"]))
         assert records == [{"status": "ok"}]
+        mock_get.assert_called_once()
+        assert "10.1000/example" in mock_get.call_args.args[0]
 ```
 
 ## Section 5: "Don't Touch" Zones and Permission Boundaries
@@ -317,8 +322,9 @@ GAAS_ZOTERO_API_KEY=xxx
 GAAS_ZOTERO_LIBRARY_ID=xxx
 GAAS_ZOTERO_COLLECTION_ID=xxx
 
-# Meilisearch (meili commands take host/key as options)
+# Meilisearch (meili commands read these through Typer's envvar=)
 MEILI_HOST=http://localhost:7700
+MEILI_MASTER_KEY=xxx
 ```
 
 ### Python Path

@@ -48,11 +48,9 @@ packages/gaas-cli/
 
 ## Development setup
 
-```bash
-cd packages/gaas-cli
-uv sync
-uv run gaas --help
-```
+Follow the Development section of `packages/gaas-cli/AGENTS.md` — a single
+`uv sync` from `packages/gaas-cli` installs the dependencies and the CLI,
+editable.
 
 ## Common tasks
 
@@ -186,47 +184,21 @@ Reusable validators are in `src/gaas_cli/schema/utils.py`:
 
 `pytest` and `pytest-cov` are in the `dev` dependency group, so a fresh
 `uv sync` makes the test commands in `packages/gaas-cli/AGENTS.md` work.
-Use `typer.testing.CliRunner` for command tests.
+Use `typer.testing.CliRunner` for command tests, and mock external calls
+with `unittest.mock`, patching a module that exists.
 
-```python
-from typer.testing import CliRunner
-from gaas_cli.main import app
-
-runner = CliRunner()
-
-def test_help():
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
-    assert "meili" in result.output
-```
-
-Mock external calls with `unittest.mock`, patching a module that exists.
-`gaas_cli.biblio.crossref` calls `requests.get`:
-
-```python
-from unittest.mock import MagicMock, patch
-from gaas_cli.biblio.crossref import gen_crossref_record
-
-def test_gen_crossref_record_mocked():
-    with patch("gaas_cli.biblio.crossref.requests.get") as mock_get:
-        mock_get.return_value = MagicMock(
-            status_code=200, json=lambda: {"status": "ok"}
-        )
-        records = list(gen_crossref_record(["10.1000/example"]))
-        assert records == [{"status": "ok"}]
-```
-
-`tests/test_cli.py` holds these two tests; keep it in sync with this section.
+The worked examples — a CliRunner test against `gaas_cli.main.app`, and a
+mocking test that patches `gaas_cli.biblio.crossref.requests.get` — live in
+the Testing section of `packages/gaas-cli/AGENTS.md`, and
+`packages/gaas-cli/tests/test_cli.py` runs them. Keep the three in sync:
+an example that no test exercises is how the last one went stale.
 
 ## Versioning
 
-Versions are derived from git tags matching `gaas-cli-v*`; there is nothing to
-bump by hand. `src/gaas_cli/_version.py` is written at install time and goes
-stale — refresh it with:
-
-```bash
-uv sync --reinstall-package gaas-cli
-```
+Versions are derived from git tags matching `gaas-cli-v*`; there is nothing
+to bump by hand. `src/gaas_cli/_version.py` is written at install time and
+goes stale — the refresh command is in the Build & Release section of
+`packages/gaas-cli/AGENTS.md`.
 
 ## Protected files
 

@@ -126,8 +126,6 @@ def add_doi(
     records = gen_crossref_record(missing_dois)
     crossref_to_zotero(records, key, library_id, collection_id, lib_type, verbose)
 
-    # add dois to zotero collection
-
 
 def crossref_to_zotero(
     records,
