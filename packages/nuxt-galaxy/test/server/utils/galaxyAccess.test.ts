@@ -31,6 +31,22 @@ describe('the level of each galaxy route (#99)', () => {
 })
 
 describe('accessForPath', () => {
+  /**
+   * A `session` route that exists only in this test, so the proofs below
+   * survive the live table's levels changing (#132).
+   *
+   * These cases need a `session` answer: `admin` is also the fail-closed
+   * default, so an `admin` expectation cannot tell a real match from a
+   * fall-through and would pass whether or not the matcher matched. In
+   * `GALAXY_ROUTE_ACCESS` the description route is the only parameterised
+   * route that is not `admin` today; if its level were raised, expectations
+   * pinned to it would be flipped to `admin` with the table and would keep
+   * passing while testing nothing.
+   */
+  const sessionProbe = {
+    '/api/galaxy/probe/:id/nested/:part/description': 'session',
+  } as const
+
   it.each([
     ['/api/galaxy/health', 'open'],
     ['/api/galaxy/instance', 'session'],
@@ -50,22 +66,24 @@ describe('accessForPath', () => {
 
   it('ignores a trailing slash, which Nitro answers from the same handler', () => {
     expect(accessForPath('/api/galaxy/health/')).toBe('open')
-    expect(accessForPath('/api/galaxy/instance/')).toBe('session')
+    expect(accessForPath('/api/galaxy/probe/abc/nested/0/description/', sessionProbe)).toBe('session')
   })
 
   /**
    * An empty middle segment satisfies a parameter in h3's router, so
-   * `/api/galaxy/workflows//revisions/0/description` reaches the description
-   * handler with an empty `workflowId`.
+   * `/api/galaxy/probe//nested/0/description` matches the probe route with
+   * an empty `id`.
    *
-   * The route asserted here is a `session` one deliberately. Every `admin`
-   * route would answer `admin` whether the parameter matched the empty segment
-   * or the path fell through to the fail-closed default, so it could not tell
-   * the two apart; `session` can only come from a real match.
+   * The route asserted is the test's own `session` one for the reason its
+   * comment gives: `session` can only come from a real match.
    */
   it('matches an empty middle segment, as h3 does', () => {
-    expect(accessForPath('/api/galaxy/workflows//revisions/0/description')).toBe('session')
-    expect(accessForPath('/api/galaxy/workflows/abc/revisions//description')).toBe('session')
+    expect(accessForPath('/api/galaxy/probe//nested/0/description', sessionProbe)).toBe('session')
+    expect(accessForPath('/api/galaxy/probe/abc/nested//description', sessionProbe)).toBe('session')
+  })
+
+  it('does not match the probe route with its parameter segment removed, so an empty-segment answer can only be a match', () => {
+    expect(accessForPath('/api/galaxy/probe/nested/0/description', sessionProbe)).toBe('admin')
   })
 
   describe('a path the table does not name', () => {
