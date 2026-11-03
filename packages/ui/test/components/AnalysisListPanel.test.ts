@@ -30,8 +30,8 @@ const { updates, writes, stored, realtimeListeners } = vi.hoisted(() => ({
     /** Set, the lists cannot be read, as when the network fails after a write. */
     unreadable: false,
   },
-  /** The table each realtime subscription listens to, and what it runs on a change. */
-  realtimeListeners: [] as { table: string, onChange: () => void }[],
+  /** The table each realtime subscription listens to, the options it passed, and what it runs on a change. */
+  realtimeListeners: [] as { table: string, options: unknown, onChange: () => void }[],
 }))
 
 mockNuxtImport('useSupabaseClient', () => () => ({
@@ -78,8 +78,8 @@ mockNuxtImport<typeof analysisByIdWithOutputsAndWorkflowsQuery>('analysisByIdWit
   query: async () => ({ ...stored.analyses.find(analysis => analysis.id === options.id) }) as never,
 }))
 
-mockNuxtImport('useSupabaseRealtime', () => (table: string, onChange: () => void) => {
-  realtimeListeners.push({ table, onChange })
+mockNuxtImport('useSupabaseRealtime', () => (table: string, onChange: () => void, options?: unknown) => {
+  realtimeListeners.push({ table, options, onChange })
 })
 
 /** What Supabase does with a row change: every subscription to the table hears it. */
@@ -246,6 +246,14 @@ describe('the lists after a write', () => {
       expect(listed(panel!)).toContain('Integrons, renamed')
       expect(shownBy(panel!, 'page-header')).toBe('Integrons, renamed')
     })
+  })
+
+  // The list shows every analysis of the user's, so it hears the whole table:
+  // tied to one analysis, it would miss a change to any other (!213, R1).
+  it('listens to every analysis, not to one', async () => {
+    panel = await mountPanel()
+
+    expect(realtimeListeners.map(({ table, options }) => [table, options])).toEqual([['analyses', undefined]])
   })
 
   // A realtime change is a write too, made by the sync or by another tab.
