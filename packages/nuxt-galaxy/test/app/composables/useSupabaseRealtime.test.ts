@@ -102,6 +102,8 @@ describe('useSupabaseRealtime', () => {
     expect(mockSupabase.channel).toHaveBeenCalledExactlyOnceWith('galaxy:jobs:1')
     expect(log.info).toHaveBeenCalledWith(
       expect.objectContaining({
+        action: 'realtime:subscribe',
+        tag: 'useSupabaseRealtime',
         message: expect.stringContaining('subscribing'),
         channelName: 'galaxy:jobs:1',
         tableName: 'jobs',
@@ -133,6 +135,8 @@ describe('useSupabaseRealtime', () => {
     expect(mockSupabase.removeChannel).toHaveBeenCalledTimes(1)
     expect(log.info).toHaveBeenCalledWith(
       expect.objectContaining({
+        action: 'realtime:unsubscribe',
+        tag: 'useSupabaseRealtime',
         message: expect.stringContaining('unsubscribing'),
         channelName: 'galaxy:jobs:2',
       }),

@@ -91,6 +91,7 @@ export function useSupabaseRealtime(
         eventHandlers: [],
       }
       log.info({
+        action: 'realtime:subscribe',
         message: 'subscribing to Supabase realtime channel',
         tag: 'useSupabaseRealtime',
         channelName,
@@ -122,6 +123,7 @@ export function useSupabaseRealtime(
 
   function unsubscribe() {
     log.info({
+      action: 'realtime:unsubscribe',
       message: 'unsubscribing from Supabase realtime channel',
       tag: 'useSupabaseRealtime',
       channelName,
