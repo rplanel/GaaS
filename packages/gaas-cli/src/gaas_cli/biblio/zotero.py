@@ -124,11 +124,7 @@ def add_doi(
     # get metedata from crossref to dois not in zotero collection
 
     records = gen_crossref_record(missing_dois)
-    zotero_item = crossref_to_zotero(
-        records, key, library_id, collection_id, lib_type, verbose
-    )
-
-    # add dois to zotero collection
+    crossref_to_zotero(records, key, library_id, collection_id, lib_type, verbose)
 
 
 def crossref_to_zotero(

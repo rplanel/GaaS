@@ -57,6 +57,35 @@ test:packages:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
 
+# The gaas-cli test suite: the pytest commands documented in
+# packages/gaas-cli/AGENTS.md, gated on every MR so the documented testing
+# instructions cannot silently break again (#126, R6).
+test:gaas-cli:
+  stage: test
+  image: ghcr.io/astral-sh/uv:$UV_VERSION-python$PYTHON_VERSION-$BASE_LAYER
+  # A new push supersedes the run it interrupts.
+  interruptible: true
+  variables:
+    UV_CACHE_DIR: .uv-cache
+    UV_PROJECT: packages/gaas-cli
+  cache:
+    - key:
+        files:
+          - packages/gaas-cli/uv.lock
+      paths:
+        - $UV_CACHE_DIR
+  before_script:
+    # git is required by uv-dynamic-versioning (dunamai) to derive the version
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git > /dev/null
+  script:
+    # --locked makes a stale uv.lock fail here instead of at a release
+    - uv sync --locked
+    - uv run pytest
+    - uv cache prune --ci
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
+
 publish:gaas-cli:
   stage: publish
   image: ghcr.io/astral-sh/uv:$UV_VERSION-python$PYTHON_VERSION-$BASE_LAYER
