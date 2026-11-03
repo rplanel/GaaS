@@ -32,7 +32,7 @@ describe('the level of each galaxy route (#99)', () => {
 
 describe('accessForPath', () => {
   /**
-   * A `session` route that exists only in this test, so the proofs below
+   * Two `session` routes that exist only in this test, so the proofs below
    * survive the live table's levels changing (#132).
    *
    * These cases need a `session` answer: `admin` is also the fail-closed
@@ -42,9 +42,22 @@ describe('accessForPath', () => {
    * route that is not `admin` today; if its level were raised, expectations
    * pinned to it would be flipped to `admin` with the table and would keep
    * passing while testing nothing.
+   *
+   * The first route keeps its parameters in the middle, where an empty
+   * segment satisfies one. The second ends in a parameter, where h3's
+   * router matches nothing at all — neither the path with the segment
+   * missing (`/api/galaxy/probe`) nor the one with it left empty by a
+   * stripped trailing slash (`/api/galaxy/probe/` answers 404), as
+   * `packages/nuxt-galaxy/AGENTS.md`'s route-parameter rules record — so
+   * the fail-closed default is the only answer the guard may give for
+   * either. A route whose parameters all sit before a fixed segment could
+   * not prove that: shortening the path misaligns the fixed segments too,
+   * and the length check is never the only thing standing between the path
+   * and a match.
    */
   const sessionProbe = {
     '/api/galaxy/probe/:id/nested/:part/description': 'session',
+    '/api/galaxy/probe/:id': 'session',
   } as const
 
   it.each([
@@ -84,6 +97,32 @@ describe('accessForPath', () => {
 
   it('does not match the probe route with its parameter segment removed, so an empty-segment answer can only be a match', () => {
     expect(accessForPath('/api/galaxy/probe/nested/0/description', sessionProbe)).toBe('admin')
+  })
+
+  /**
+   * h3's router matches a trailing parameter against nothing: the path
+   * with the segment missing answers 404, and so does the one a single
+   * stripped trailing slash leaves behind (`packages/nuxt-galaxy/AGENTS.md`,
+   * route parameters). Either reaching `session` would mean the guard
+   * answers a request the router serves to no handler — the disagreement
+   * `galaxyAccess.ts`'s fail-closed rule forbids.
+   */
+  it('does not match a trailing parameter against a missing final segment, as h3 does not', () => {
+    expect(accessForPath('/api/galaxy/probe', sessionProbe)).toBe('admin')
+    expect(accessForPath('/api/galaxy/probe/', sessionProbe)).toBe('admin')
+  })
+
+  /**
+   * `pathnameOf` strips exactly one trailing slash. Radix3 reads the empty
+   * segment a second slash leaves behind as a real segment, so
+   * `/api/galaxy/probe//` reaches the `:id` route with an empty `id`, while
+   * `…/description//`, one segment too long, answers 404. Stripping every
+   * slash would disagree with the router on both: answering `admin` where
+   * it serves an empty id, and `session` where it serves nothing.
+   */
+  it('strips exactly one trailing slash, so // keeps its empty segment as it does in h3', () => {
+    expect(accessForPath('/api/galaxy/probe//', sessionProbe)).toBe('session')
+    expect(accessForPath('/api/galaxy/probe/abc/nested/0/description//', sessionProbe)).toBe('admin')
   })
 
   describe('a path the table does not name', () => {
