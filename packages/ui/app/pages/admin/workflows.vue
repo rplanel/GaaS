@@ -236,16 +236,32 @@ const { data: galaxyInstance } = useQuery(() =>
 
 // every version, retired ones included: the users' list query hides retired
 // versions, and this page is where they are retired and made active again.
-// `refetch`, not `refresh`: refresh honours the stale time, so a publish, a
-// retire or a delete within five seconds of the last read would show the
-// list as it was (#72); after a write the list is read again, whatever its age
-const { data: dbWorkflows, refetch: refetchVersions } = useQuery(() => {
+const { data: dbWorkflows } = useQuery(() => {
   return adminWorkflowsListQuery({ supabase })
 })
 
+const queryCache = useQueryCache()
+
+/**
+ * Read the versions again after a publish, a retire or a delete. The same
+ * rows are shown outside this page: the default layout's sidebar counts the
+ * users' list and its command palette lists it, and the run form reads one
+ * version's row. So the write invalidates the workflows root, which every one
+ * of those keys and this page's own list sit under (#204), rather than
+ * refetching this page's list alone. Never `refresh`: it honours the stale
+ * time, so a list read less than five seconds before would be shown as it
+ * was (#72). Every mounted one, this page's list among them, is read again
+ * whatever its age. The promise settles once all have been read, or as soon
+ * as one read fails; a failed read is already that entry's error, so the
+ * rejection is dropped.
+ */
+function readVersionsAgain() {
+  return queryCache.invalidateQueries({ key: SUPABASE_WORKFLOWS_QUERY_KEYS.root }).catch(() => {})
+}
+
 /**
  * Retire a version, or make it active again. The switch stays where the row
- * says until the server has said yes and the list has been refetched, so what
+ * says until the server has said yes and the list has been read again, so what
  * the administrator reads is always what the database holds; a refusal is a
  * toast with the server's sentence, and the switch does not move.
  */
@@ -264,7 +280,7 @@ async function setActive(version: WorkflowRow, active: boolean) {
       color: 'success',
       icon: 'i-lucide-circle-check',
     })
-    await refetchVersions()
+    await readVersionsAgain()
   }
   catch (error) {
     // the cause itself is only ever worth a log, at `warn` when the
@@ -384,7 +400,7 @@ function onDeleted(version: WorkflowRow) {
     color: 'success',
     icon: 'i-lucide-circle-check',
   })
-  refetchVersions()
+  readVersionsAgain()
 }
 
 function onPublished(version: WorkflowRow) {
@@ -394,7 +410,7 @@ function onPublished(version: WorkflowRow) {
     color: 'success',
     icon: 'i-lucide-circle-check',
   })
-  refetchVersions()
+  readVersionsAgain()
 }
 
 const pageHeaderProps = computed(() => {
