@@ -50,7 +50,8 @@ watch(() => {
 // Each hears this analysis's rows alone (#205). The `jobs` and `analysis_outputs`
 // channels are the history panel's too (#170). The analysis's own row carries its
 // name, so a rename made elsewhere reaches the header (#203). Nothing listens to
-// `histories`: the sync writes it right after the analysis row.
+// `histories`: the sync writes it last on each tick, after the analysis row and
+// the jobs and outputs these channels hear (!213, R4).
 useSupabaseRealtime('analyses', handleUpdates, { analysisId: analysisIdFromRoute })
 useSupabaseRealtime('jobs', handleUpdates, { analysisId: analysisIdFromRoute })
 useSupabaseRealtime('analysis_outputs', handleUpdates, { analysisId: analysisIdFromRoute })
