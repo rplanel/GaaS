@@ -145,15 +145,26 @@ function publishedVersions() {
 }
 let adminVersions = publishedVersions()
 
+/** What a read of the admin list waits on before it answers; a test holds the read by replacing it. */
+let adminListAnswered: Promise<void> = Promise.resolve()
+/** How many times the admin list has been read. */
+let adminListReads = 0
+
 mockNuxtImport<typeof adminWorkflowsListQuery>('adminWorkflowsListQuery', original => options => ({
   ...original(options),
-  // copies, as the database answers: the PATCH endpoints below flip `active`
-  // on the stored row, which must not show until the list is read again
-  query: async () => adminVersions.map(stored => ({ ...stored })) as never,
+  query: async () => {
+    adminListReads += 1
+    await adminListAnswered
+    // copies, as the database answers: the PATCH endpoints below flip
+    // `active` on the stored row, which must not show until the list is read again
+    return adminVersions.map(stored => ({ ...stored })) as never
+  },
 }))
 
 /** How many times the users' list has been read, so a test can tell a read again from none. */
 let usersListReads = 0
+/** Set, the users' list cannot be read, as when the network fails after a write. */
+let usersListUnreadable = false
 
 /**
  * The users' list and one version's row, as the layout's sidebar and the run
@@ -167,6 +178,8 @@ mockNuxtImport<typeof workflowsListQuery>('workflowsListQuery', original => opti
   ...original(options),
   query: async () => {
     usersListReads += 1
+    if (usersListUnreadable)
+      throw new Error('the users\' list could not be read')
     return adminVersions.filter(candidate => candidate.active).map(stored => ({ ...stored })) as never
   },
 }))
@@ -816,10 +829,27 @@ describe('the users\' readers after a write', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] })
     usersListReads = 0
+    usersListUnreadable = false
+    adminListAnswered = Promise.resolve()
+    adminListReads = 0
   })
   afterEach(() => {
     vi.useRealTimers()
   })
+
+  /** Hold every read of the admin list from now on, until the returned function lets them answer. */
+  function holdAdminListReads() {
+    let release!: () => void
+    adminListAnswered = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return release
+  }
+
+  /** The switch of Satellite Finder 0.10, the version these tests retire. */
+  function retiredSwitch(wrapper: Page) {
+    return controlOf(wrapper, 'Satellite Finder', '0.10', '[role="switch"]')
+  }
 
   it('takes a retired version off the sidebar\'s count', async () => {
     const wrapper = await mountWithOtherReaders()
@@ -832,6 +862,88 @@ describe('the users\' readers after a write', () => {
 
     await vi.waitFor(() => expect(document.body.textContent).toContain('Version retired'))
     await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('3'))
+  })
+
+  // !214, R3. Making a version active again is the switch's other write.
+  it('adds a version made active again back to the sidebar\'s count', async () => {
+    adminVersions[1]!.active = false
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('3')
+    })
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version active again'))
+    await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('4'))
+  })
+
+  // !214, R1. The switch says what the database holds only once the list has
+  // been read again, so until then it stays loading, which disables it: a
+  // second click would send a second request. The list is read once, not once
+  // for the invalidation and again for the switch.
+  it('keeps the switch loading until the versions have been read again, once', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => expect(row(wrapper, 'Satellite Finder')).toBeDefined())
+    expect(adminListReads).toBe(1)
+    const release = holdAdminListReads()
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version retired'))
+    await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('3'))
+    expect(retiredSwitch(wrapper).attributes('disabled')).toBeDefined()
+    release()
+    await vi.waitFor(() => {
+      expect(retiredSwitch(wrapper).attributes('disabled')).toBeUndefined()
+      expect(retiredSwitch(wrapper).attributes('aria-checked')).toBe('false')
+    })
+    expect(adminListReads).toBe(2)
+  })
+
+  // !214, R4. Another reader failing to read again does not free the switch
+  // before this page's list has answered.
+  it('keeps the switch loading until its own list answers, when the sidebar cannot be read again', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+    const release = holdAdminListReads()
+    usersListUnreadable = true
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version retired'))
+    await vi.waitFor(() => expect(usersListReads).toBe(2))
+    // Colada settles the failed read on a later tick than the query's throw
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(retiredSwitch(wrapper).attributes('disabled')).toBeDefined()
+    release()
+    await vi.waitFor(() => {
+      expect(retiredSwitch(wrapper).attributes('disabled')).toBeUndefined()
+      expect(retiredSwitch(wrapper).attributes('aria-checked')).toBe('false')
+    })
+  })
+
+  // !214, R2. The server accepted the retire, so a reader that fails to read
+  // again afterwards does not make it read as refused.
+  it('says a version was retired when the sidebar cannot be read again', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+    usersListUnreadable = true
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(retiredSwitch(wrapper).attributes('aria-checked')).toBe('false'))
+    await vi.waitFor(() => expect(retiredSwitch(wrapper).attributes('disabled')).toBeUndefined())
+    expect(usersListReads).toBe(2)
+    expect(document.body.textContent).toContain('Version retired')
+    expect(document.body.textContent).not.toContain('Version not retired')
   })
 
   it('adds a published version to the sidebar\'s count', async () => {

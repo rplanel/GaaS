@@ -236,7 +236,7 @@ const { data: galaxyInstance } = useQuery(() =>
 
 // every version, retired ones included: the users' list query hides retired
 // versions, and this page is where they are retired and made active again.
-const { data: dbWorkflows } = useQuery(() => {
+const { data: dbWorkflows, refresh: joinVersionsRead } = useQuery(() => {
   return adminWorkflowsListQuery({ supabase })
 })
 
@@ -248,15 +248,22 @@ const queryCache = useQueryCache()
  * users' list and its command palette lists it, and the run form reads one
  * version's row. So the write invalidates the workflows root, which every one
  * of those keys and this page's own list sit under (#204), rather than
- * refetching this page's list alone. Never `refresh`: it honours the stale
- * time, so a list read less than five seconds before would be shown as it
- * was (#72). Every mounted one, this page's list among them, is read again
- * whatever its age. The promise settles once all have been read, or as soon
- * as one read fails; a failed read is already that entry's error, so the
+ * refetching this page's list alone; every mounted one is read again,
+ * whatever its age. A failed read is already that entry's error, so the
  * rejection is dropped.
+ *
+ * The promise settles once this page's own list has answered, whatever the
+ * other reads do (!214, R4): the invalidation is not awaited, since it
+ * rejects on the first failed read, maybe before this list is back. Right
+ * after it this list is stale with a read in flight, and `refresh` then
+ * returns that read rather than starting another. Only there: on an entry
+ * still inside its stale time, `refresh` answers from the cache (#72).
+ * `useQuery`'s `refresh` catches, so a failed read never reaches the write's
+ * own failure handling (!214, R2).
  */
 function readVersionsAgain() {
-  return queryCache.invalidateQueries({ key: SUPABASE_WORKFLOWS_QUERY_KEYS.root }).catch(() => {})
+  queryCache.invalidateQueries({ key: SUPABASE_WORKFLOWS_QUERY_KEYS.root }).catch(() => {})
+  return joinVersionsRead()
 }
 
 /**
