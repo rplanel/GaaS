@@ -1,7 +1,8 @@
 import type { analysesListWithWorkflowAndHistoryQuery } from '#imports'
 import { UApp, UDashboardGroup } from '#components'
-import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, SUPABASE_ANALYSES_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient } from '#imports'
+import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, SUPABASE_ANALYSES_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient, useToast } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { createError } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import AnalysisListPanel from '../../app/components/analysis/AnalysisListPanel.vue'
@@ -19,8 +20,15 @@ const ANALYSIS = {
 const { updates, writes, stored, realtimeListeners } = vi.hoisted(() => ({
   /** Every update the panel sent to the analyses table, in the order it sent them. */
   updates: [] as { table: string, values: unknown, id: unknown }[],
-  /** What a sent update waits on before it answers; a test holds the write by replacing it. */
-  writes: { answered: Promise.resolve() as Promise<void> },
+  /**
+   * What a sent update waits on before it answers; a test holds the write by
+   * replacing it. `refusal`, when set, is the error Supabase answers instead,
+   * and the row is left as it was (#201).
+   */
+  writes: {
+    answered: Promise.resolve() as Promise<void>,
+    refusal: undefined as { message: string, code: string } | undefined,
+  },
   /**
    * The analyses the database holds. A write changes them, and a list shows
    * the change only once it reads again: every query below answers from here.
@@ -42,6 +50,8 @@ mockNuxtImport('useSupabaseClient', () => () => ({
           select: async () => {
             updates.push({ table, values, id })
             await writes.answered
+            if (writes.refusal)
+              return { data: null, error: writes.refusal }
             const row = stored.analyses.find(analysis => analysis.id === id)
             if (row)
               Object.assign(row, values)
@@ -133,11 +143,15 @@ function listed(mounted: NonNullable<typeof panel>) {
 
 /** The ids the delete endpoint was asked for, in order. */
 let deleteRequests: number[] = []
+/** Set, the endpoint answers with this error and deletes nothing (#201). */
+let deleteRefusal: { statusCode: number, statusMessage: string } | undefined
 
 registerEndpoint(`/api/db/analyses/${ANALYSIS.id}`, {
   method: 'DELETE',
   handler: () => {
     deleteRequests.push(ANALYSIS.id)
+    if (deleteRefusal)
+      throw createError(deleteRefusal)
     stored.analyses = stored.analyses.filter(analysis => analysis.id !== ANALYSIS.id)
     return { id: ANALYSIS.id }
   },
@@ -185,14 +199,19 @@ async function rename(mounted: NonNullable<typeof panel>, name: string) {
 beforeEach(() => {
   updates.length = 0
   writes.answered = Promise.resolve()
+  writes.refusal = undefined
   stored.analyses = [{ id: ANALYSIS.id, name: ANALYSIS.name, state: ANALYSIS.state }]
   stored.unreadable = false
   deleteRequests = []
+  deleteRefusal = undefined
 })
 
 afterEach(() => {
   panel?.unmount()
   panel = undefined
+  // A toast is kept in app-wide state, so the next mount's `UApp` would show
+  // this test's again.
+  useToast().clear()
   document.body.innerHTML = ''
   realtimeListeners.length = 0
   // Every test starts from a cold cache: an answer still fresh from the
@@ -483,5 +502,84 @@ describe('renaming an analysis from the list', () => {
       expect(panel!.text()).toContain('Must be at most 256 characters')
     })
     expect(updates).toEqual([])
+  })
+})
+
+/**
+ * #201. Each handler threw `createError` when its write failed: the reader
+ * was told nothing, and under Vitest the throw from a click handler was an
+ * unhandled error that failed the run.
+ */
+describe('a write that fails', () => {
+  /** Every error left unhandled while the test runs, as Vue or Node reports it. */
+  function collectUnhandled() {
+    const unhandled: unknown[] = []
+    const onRejection = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onRejection)
+    onTestFinished(() => {
+      process.off('unhandledRejection', onRejection)
+    })
+    return unhandled
+  }
+
+  // The name passes the rule, so what refuses it is the database, for a
+  // reason editing the name does not fix: it is said in a toast, not under
+  // the box, which keeps the typed name for another try.
+  it('tells the reader a refused rename, keeps the typed name in the box, and throws nothing', async () => {
+    const unhandled = collectUnhandled()
+    writes.refusal = { message: 'JWT expired', code: 'PGRST301' }
+    panel = await mountPanel()
+
+    await rename(panel, 'Integrons, renamed')
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1))
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not rename the analysis')
+    })
+    const input = panel.find<HTMLInputElement>('input[aria-label="Name of the analysis"]')
+    expect(input.exists(), 'the box is still open').toBe(true)
+    expect(input.element.value).toBe('Integrons, renamed')
+    expect(stored.analyses[0]!.name).toBe(ANALYSIS.name)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toEqual([])
+  })
+
+  // A 4xx the server words itself says something the reader can act on, here
+  // that the analysis is already gone, so its words are the toast's.
+  it('tells the reader a refused delete in the server\'s words, keeps the analysis listed, and throws nothing', async () => {
+    const unhandled = collectUnhandled()
+    deleteRefusal = { statusCode: 404, statusMessage: 'Analysis not found' }
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not delete the analysis')
+      expect(document.body.textContent).toContain('Analysis not found')
+    })
+    expect(document.body.textContent).not.toContain('Analysis Deleted')
+    expect(listed(panel)).toContain(ANALYSIS.name)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toEqual([])
+  })
+
+  // A 500's words are the reason phrase the server falls back to, written for
+  // no reader, so the toast says a sentence of its own.
+  it('tells the reader a delete that failed on the server in a sentence of its own, not the server\'s', async () => {
+    deleteRefusal = { statusCode: 500, statusMessage: 'Internal Server Error' }
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not delete the analysis')
+      expect(document.body.textContent).toContain('The analysis is still listed. Please try again.')
+    })
+    expect(document.body.textContent).not.toContain('Internal Server Error')
   })
 })

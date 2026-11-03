@@ -162,12 +162,19 @@ async function deleteItem(item: SanitizedAnalysis) {
     })
   }
   catch (error) {
-    const { errorMessage } = useErrorMessage(error)
-    const { errorStatus } = useErrorStatus(error)
-
-    throw createError({
-      message: toValue(errorMessage),
-      statusCode: toValue(errorStatus),
+    // The analysis stays listed, and the reader is told why (#201). Only a
+    // 4xx's words are written for the reader, "Analysis not found" among
+    // them; a 500 carries the server's fallback, "Internal Server Error", so
+    // anything else gets a sentence of its own, as `describePublishFailure`
+    // does.
+    const statusCode = statusCodeOf(error)
+    const words = statusCode !== undefined && statusCode >= 400 && statusCode < 500 ? serverWordsOf(error) : undefined
+    log.error({ action: 'analysis:delete-failed', tag: 'AnalysisListPanel', analysisId: item.id, statusCode, error: getErrorMessage(error) })
+    toast.add({
+      title: 'Could not delete the analysis',
+      description: words ?? 'The analysis is still listed. Please try again.',
+      color: 'error',
+      icon: 'i-lucide-circle-x',
     })
   }
 }
@@ -192,12 +199,17 @@ async function editAnalysisName(id: number) {
       .eq('id', id)
       .select()
     if (error) {
-      const { errorMessage } = useErrorMessage(error)
-      const { errorStatus } = useErrorStatus(error)
-      throw createError({
-        statusCode: toValue(errorStatus),
-        statusMessage: toValue(errorMessage),
+      // The name passed the rule, so editing it would not help: the refusal is
+      // the session's or the network's, said in a toast rather than under the
+      // box, which keeps the typed name for another try (#201).
+      log.error({ action: 'analysis:rename-failed', tag: 'AnalysisListPanel', analysisId: id, error: error.message })
+      toast.add({
+        title: 'Could not rename the analysis',
+        description: 'The name was not changed. Please try again.',
+        color: 'error',
+        icon: 'i-lucide-circle-x',
       })
+      return
     }
     resetEditAnalysis(id)
     // The analysis's own entries show the name too, its page header among them.
