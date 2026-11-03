@@ -1,11 +1,12 @@
+import type { adminWorkflowsListQuery } from '#imports'
 import type { GalaxyWorkflowsItem } from 'blendtype'
 import type { VersionState } from 'nuxt-galaxy'
 import { UApp } from '#components'
-import { useToast } from '#imports'
+import { SUPABASE_WORKFLOWS_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient, useToast, workflowByIdQuery, workflowsListQuery } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { createError, readBody } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { defineComponent, h, ref } from 'vue'
 import AdminWorkflowsPage from '../../app/pages/admin/workflows.vue'
 
 /**
@@ -127,25 +128,12 @@ function version(id: number, galaxyId: string, nameKey: string, label: string, r
 }
 
 /**
- * The versions published so far: two labels for the Satellite Finder stored
- * workflow, one of which an exact view names, and one for Defense Finder,
- * which its name-level view stands in for.
- */
-mockNuxtImport('workflowsListQuery', () => () => ({
-  key: ['test', 'db', 'workflows'],
-  query: async () => [
-    version(1, 'wf-satellite', 'satelliteFinder', '0.11', 3),
-    version(2, 'wf-satellite', 'satelliteFinder', '0.10', 1),
-    version(3, 'wf-defense', 'defenseFinder', '2.0.0', 0),
-  ],
-}))
-
-/**
  * The versions as the admin page reads them, the users' three plus one for
  * the stored workflow Galaxy hides, retired ones
  * included (#71): fresh for every test, since the PATCH endpoints below flip
- * `active` in place, and keyed per test so that a mount reads its own cache
- * entry rather than the one the previous test's refetch filled.
+ * `active` in place. The list keeps its real key, since a write reaches it
+ * through the workflows root (#204), so the workflows entries are emptied
+ * after every test for a mount to read its own rows.
  */
 function publishedVersions() {
   return [
@@ -156,11 +144,55 @@ function publishedVersions() {
   ]
 }
 let adminVersions = publishedVersions()
-let adminRun = 0
 
-mockNuxtImport('adminWorkflowsListQuery', () => () => ({
-  key: ['test', 'db', 'workflows', 'admin', adminRun],
-  query: async () => adminVersions,
+/** What a read of the admin list waits on before it answers; a test holds the read by replacing it. */
+let adminListAnswered: Promise<void> = Promise.resolve()
+/** How many times the admin list has been read. */
+let adminListReads = 0
+
+mockNuxtImport<typeof adminWorkflowsListQuery>('adminWorkflowsListQuery', original => options => ({
+  ...original(options),
+  query: async () => {
+    adminListReads += 1
+    await adminListAnswered
+    // copies, as the database answers: the PATCH endpoints below flip
+    // `active` on the stored row, which must not show until the list is read again
+    return adminVersions.map(stored => ({ ...stored })) as never
+  },
+}))
+
+/** How many times the users' list has been read, so a test can tell a read again from none. */
+let usersListReads = 0
+/** Set, the users' list cannot be read, as when the network fails after a write. */
+let usersListUnreadable = false
+
+/**
+ * The users' list and one version's row, as the layout's sidebar and the run
+ * form read them. The page itself reads neither. Each keeps the key its real
+ * factory gives it, since the key is what a write has to reach (#204), and
+ * answers from the rows the endpoints below change, as the database would:
+ * the users' list holds the active versions only, and a deleted version's
+ * row is not found, which `.single()` reports as an error.
+ */
+mockNuxtImport<typeof workflowsListQuery>('workflowsListQuery', original => options => ({
+  ...original(options),
+  query: async () => {
+    usersListReads += 1
+    if (usersListUnreadable)
+      throw new Error('the users\' list could not be read')
+    return adminVersions.filter(candidate => candidate.active).map(stored => ({ ...stored })) as never
+  },
+}))
+mockNuxtImport<typeof workflowByIdQuery>('workflowByIdQuery', original => options => ({
+  ...original(options),
+  query: async () => {
+    const stored = adminVersions.find(candidate => candidate.id === options.id)
+    if (!stored)
+      throw new Error(`no workflow ${options.id}`)
+    // the columns the real query selects, and no others
+    const { id, name, galaxy_id, revision, definition } = stored
+    return { id, name, galaxy_id, revision, definition }
+  },
 }))
 
 /** The body of the last publish request that reached the endpoint. */
@@ -175,7 +207,9 @@ registerEndpoint('/api/db/workflows', {
     if (refuseWith) {
       throw createError(refuseWith)
     }
-    return version(4, String(lastBody!.galaxyId), String(lastBody!.name), String(lastBody!.label), 5)
+    const published = version(4, String(lastBody!.galaxyId), String(lastBody!.name), String(lastBody!.label), 5)
+    adminVersions = [...adminVersions, published]
+    return published
   },
 })
 
@@ -262,13 +296,37 @@ beforeEach(() => {
   refuseWith = null
 })
 
-afterEach(() => {
+/** The cache every mount in this file shares, kept to empty the workflows entries between tests. */
+let queryCache: ReturnType<typeof useQueryCache> | undefined
+
+/**
+ * Empty the workflows entries, so the next mount reads its own rows: they keep
+ * their real keys, and an answer still fresh from the previous test would be
+ * served without reading them. Colada refuses to remove an entry still in
+ * use, so this runs once the page is unmounted. The cache is reached from a
+ * throwaway mount, since it needs the app's pinia.
+ */
+async function forgetWorkflowsAnswers() {
+  if (!queryCache) {
+    await mountSuspended(defineComponent({
+      setup() {
+        queryCache = useQueryCache()
+        return () => h('div')
+      },
+    }))
+  }
+  for (const entry of queryCache!.getEntries({ key: [...SUPABASE_WORKFLOWS_QUERY_KEYS.root] }))
+    queryCache!.remove(entry)
+}
+
+afterEach(async () => {
   mounted?.unmount()
   mounted = undefined
   // toasts are app-wide state, so one raised here would be rendered by the
   // next test's mount as if that test had raised it
   useToast().clear()
   document.body.innerHTML = ''
+  await forgetWorkflowsAnswers()
 })
 
 /** The last retire or reactivate request that reached the endpoint: the version's id and the body. */
@@ -295,7 +353,6 @@ for (const id of [1, 2, 3]) {
 
 beforeEach(() => {
   adminVersions = publishedVersions()
-  adminRun += 1
   lastActiveRequest = null
   refuseActiveWith = null
 })
@@ -713,5 +770,235 @@ describe('admin workflows', () => {
       expect(await stateOf(wrapper, 'Satellite Finder', '0.11')).toBe('runnable')
       expect(wrapper.text()).not.toMatch(/health|status|broken|outdated/i)
     })
+  })
+})
+
+/** The version whose row the run form is shown reading. */
+const READ_VERSION_ID = 2
+
+/**
+ * The other readers of the versions this page changes, outside it: the
+ * default layout's sidebar counts the users' list, and the run form reads one
+ * version's row, which it starts an analysis from.
+ */
+const OtherReaders = defineComponent({
+  setup(_props, { slots }) {
+    const supabase = useSupabaseClient()
+    const { data: sidebar } = useQuery(() => workflowsListQuery({ supabase }))
+    const { data: runForm, error: runFormError } = useQuery(() => workflowByIdQuery({ id: READ_VERSION_ID, supabase }))
+    return () => h('div', [
+      slots.default?.(),
+      h('p', { 'data-testid': 'sidebar-count' }, sidebar.value === undefined ? '' : String(sidebar.value.length)),
+      h('p', { 'data-testid': 'run-form-row' }, runFormError.value ? 'not found' : runForm.value ? 'found' : ''),
+    ])
+  },
+})
+
+async function mountWithOtherReaders() {
+  const wrapper = await mountSuspended({
+    components: { UApp, AdminWorkflowsPage, OtherReaders },
+    template: '<UApp><OtherReaders><AdminWorkflowsPage /></OtherReaders></UApp>',
+  }, { attachTo: document.body })
+  mounted = wrapper
+  return wrapper
+}
+
+/** What one of the other readers shows. */
+function shownBy(wrapper: Page, reader: 'sidebar-count' | 'run-form-row') {
+  return wrapper.find(`[data-testid="${reader}"]`).text()
+}
+
+/** A control of that version on that row, found by the label beside it. */
+function controlOf(wrapper: Page, name: string, label: string, control: string) {
+  const entry = rowOf(wrapper, name)
+    .findAll('[data-testid="workflow-version"]')
+    .find(candidate => candidate.find('[data-testid="version-label"]').text() === label)
+  if (!entry)
+    throw new Error(`no version "${label}" is listed for "${name}"`)
+  return entry.find(control)
+}
+
+/**
+ * #204. The users' list and a version's row are shown outside this page, by
+ * the layout it renders in and by the run form, so a write here must reach
+ * their keys too. Colada reads an entry's age off `Date.now()`: with the clock
+ * stood still every entry stays inside its stale time, so only a read the
+ * write asked for can change what they show.
+ */
+describe('the users\' readers after a write', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    usersListReads = 0
+    usersListUnreadable = false
+    adminListAnswered = Promise.resolve()
+    adminListReads = 0
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Hold every read of the admin list from now on, until the returned function lets them answer. */
+  function holdAdminListReads() {
+    let release!: () => void
+    adminListAnswered = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return release
+  }
+
+  /** The switch of Satellite Finder 0.10, the version these tests retire. */
+  function retiredSwitch(wrapper: Page) {
+    return controlOf(wrapper, 'Satellite Finder', '0.10', '[role="switch"]')
+  }
+
+  it('takes a retired version off the sidebar\'s count', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+
+    await controlOf(wrapper, 'Satellite Finder', '0.10', '[role="switch"]').trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version retired'))
+    await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('3'))
+  })
+
+  // !214, R3. Making a version active again is the switch's other write.
+  it('adds a version made active again back to the sidebar\'s count', async () => {
+    adminVersions[1]!.active = false
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('3')
+    })
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version active again'))
+    await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('4'))
+  })
+
+  // !214, R1. The switch says what the database holds only once the list has
+  // been read again, so until then it stays loading, which disables it: a
+  // second click would send a second request. The list is read once, not once
+  // for the invalidation and again for the switch.
+  it('keeps the switch loading until the versions have been read again, once', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => expect(row(wrapper, 'Satellite Finder')).toBeDefined())
+    expect(adminListReads).toBe(1)
+    const release = holdAdminListReads()
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version retired'))
+    await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('3'))
+    expect(retiredSwitch(wrapper).attributes('disabled')).toBeDefined()
+    release()
+    await vi.waitFor(() => {
+      expect(retiredSwitch(wrapper).attributes('disabled')).toBeUndefined()
+      expect(retiredSwitch(wrapper).attributes('aria-checked')).toBe('false')
+    })
+    expect(adminListReads).toBe(2)
+  })
+
+  // !214, R4. Another reader failing to read again does not free the switch
+  // before this page's list has answered.
+  it('keeps the switch loading until its own list answers, when the sidebar cannot be read again', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+    const release = holdAdminListReads()
+    usersListUnreadable = true
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version retired'))
+    await vi.waitFor(() => expect(usersListReads).toBe(2))
+    // Colada settles the failed read on a later tick than the query's throw
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(retiredSwitch(wrapper).attributes('disabled')).toBeDefined()
+    release()
+    await vi.waitFor(() => {
+      expect(retiredSwitch(wrapper).attributes('disabled')).toBeUndefined()
+      expect(retiredSwitch(wrapper).attributes('aria-checked')).toBe('false')
+    })
+  })
+
+  // !214, R2. The server accepted the retire, so a reader that fails to read
+  // again afterwards does not make it read as refused.
+  it('says a version was retired when the sidebar cannot be read again', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+    usersListUnreadable = true
+
+    await retiredSwitch(wrapper).trigger('click')
+
+    await vi.waitFor(() => expect(retiredSwitch(wrapper).attributes('aria-checked')).toBe('false'))
+    await vi.waitFor(() => expect(retiredSwitch(wrapper).attributes('disabled')).toBeUndefined())
+    expect(usersListReads).toBe(2)
+    expect(document.body.textContent).toContain('Version retired')
+    expect(document.body.textContent).not.toContain('Version not retired')
+  })
+
+  it('adds a published version to the sidebar\'s count', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Untagged')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+    await openDialogFor(wrapper, 'Untagged')
+
+    await type(dialogInput('name'), 'crisprFinder')
+    await type(dialogInput('label'), '4.2')
+    await submitDialog()
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version published'))
+    await vi.waitFor(() => expect(shownBy(wrapper, 'sidebar-count')).toBe('5'))
+  })
+
+  it('takes a deleted version off the sidebar\'s count, and the run form no longer finds it', async () => {
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+      expect(shownBy(wrapper, 'run-form-row')).toBe('found')
+    })
+
+    await controlOf(wrapper, 'Satellite Finder', '0.10', '[data-testid="version-delete"]').trigger('click')
+    await vi.waitFor(() => expect(dialog()).not.toBeNull())
+    dialog()!.querySelector<HTMLButtonElement>('[data-testid="delete-confirm"]')!.click()
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version deleted'))
+    await vi.waitFor(() => {
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('3')
+      expect(shownBy(wrapper, 'run-form-row')).toBe('not found')
+    })
+  })
+
+  // The tests above read the users' list again after a write the server
+  // accepted; a write it refused changed nothing, so nothing is read again.
+  it('reads nothing again when the server refuses a retire', async () => {
+    refuseActiveWith = { statusCode: 404, statusMessage: 'No workflow 2 is available' }
+    const wrapper = await mountWithOtherReaders()
+    await vi.waitFor(() => {
+      expect(row(wrapper, 'Satellite Finder')).toBeDefined()
+      expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    })
+    expect(usersListReads).toBe(1)
+
+    await controlOf(wrapper, 'Satellite Finder', '0.10', '[role="switch"]').trigger('click')
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Version not retired'))
+    // Colada settles a read on a later tick than the toast's
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(usersListReads).toBe(1)
+    expect(shownBy(wrapper, 'sidebar-count')).toBe('4')
+    expect(controlOf(wrapper, 'Satellite Finder', '0.10', '[role="switch"]').attributes('aria-checked')).toBe('true')
   })
 })
