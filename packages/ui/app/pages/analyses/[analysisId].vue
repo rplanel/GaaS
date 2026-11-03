@@ -67,6 +67,23 @@ function handleUpdates() {
   queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(toValue(analysisIdFromRoute)) }).catch(() => {})
 }
 
+/**
+ * What a failed sync tells the reader, by the status the endpoint answered
+ * (#208). The server's own words are never shown, as the list's delete does
+ * (#201): ofetch's message is a request line, `<request>: <status> <phrase>`,
+ * and the phrase is missing over HTTP/2, so nothing the endpoint writes for
+ * this reader reaches one. A 401 is a session that expired; a 403 names
+ * another owner; a 404 an analysis that is gone, deleted elsewhere or an id
+ * that is no number; a 503 a Galaxy that is down, which the sync needs. Any
+ * other status gets the fixed sentence at the call.
+ */
+const SYNC_FAILURE_SENTENCES: Partial<Record<number, string>> = {
+  401: 'Your session expired. Sign in again to sync it.',
+  403: 'You are not allowed to sync this analysis.',
+  404: 'The analysis is no longer there. It may have been deleted elsewhere.',
+  503: 'Galaxy is unavailable right now. Try again in a few minutes.',
+}
+
 async function syncAnalysis() {
   isSyncing.value = true
   try {
@@ -79,10 +96,21 @@ async function syncAnalysis() {
     })
   }
   catch (error) {
-    const { errorMessage } = useErrorMessage(error)
+    const statusCode = statusCodeOf(error)
+    // The sync was not queued, and the reader is told why (#208). The log
+    // reads the server's words off the body, never the reason phrase, which
+    // HTTP/2 does not carry (`serverRefusal.ts`, #63; !215, R4). With no
+    // body, as when the network fails, ofetch's own message names the request.
+    log.error({
+      action: 'analysis:sync_failed',
+      tag: 'analyses/[analysisId]',
+      analysisId: analysisIdFromRoute.value,
+      statusCode,
+      error: serverWordsOf(error) ?? String(error),
+    })
     toast.add({
       title: 'Sync failed',
-      description: errorMessage.value || 'Sync request failed. Please try again or check the analysis status.',
+      description: (statusCode !== undefined && SYNC_FAILURE_SENTENCES[statusCode]) || 'Sync request failed. Please try again or check the analysis status.',
       color: 'error',
       icon: 'i-lucide-circle-x',
     })
