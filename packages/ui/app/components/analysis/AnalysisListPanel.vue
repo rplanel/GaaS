@@ -178,7 +178,17 @@ async function deleteItem(item: SanitizedAnalysis) {
   catch (error) {
     // The analysis stays listed, and the reader is told why (#201).
     const statusCode = statusCodeOf(error)
-    log.error({ action: 'analysis:delete-failed', tag: 'AnalysisListPanel', analysisId: item.id, statusCode, error: getErrorMessage(error) })
+    // The log reads the server's words off the body, never the reason phrase,
+    // which HTTP/2 does not carry (`serverRefusal.ts`, #63; !215, R4). With
+    // no body, as when the network fails, ofetch's own message names the
+    // request.
+    log.error({
+      action: 'analysis:delete_failed',
+      tag: 'AnalysisListPanel',
+      analysisId: item.id,
+      statusCode,
+      error: serverWordsOf(error) ?? String(error),
+    })
     toast.add({
       title: 'Could not delete the analysis',
       description: (statusCode !== undefined && DELETE_FAILURE_SENTENCES[statusCode]) || 'The analysis is still listed. Please try again.',
@@ -211,7 +221,7 @@ async function editAnalysisName(id: number) {
       // The name passed the rule, so editing it would not help: the refusal is
       // the session's or the network's, said in a toast rather than under the
       // box, which keeps the typed name for another try (#201).
-      log.error({ action: 'analysis:rename-failed', tag: 'AnalysisListPanel', analysisId: id, error: error.message })
+      log.error({ action: 'analysis:rename_failed', tag: 'AnalysisListPanel', analysisId: id, error: error.message, code: error.code })
       toast.add({
         title: 'Could not rename the analysis',
         description: 'The name was not changed. Please try again.',

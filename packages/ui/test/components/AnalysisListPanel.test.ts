@@ -2,7 +2,7 @@ import type { analysesListWithWorkflowAndHistoryQuery } from '#imports'
 import { UApp, UDashboardGroup } from '#components'
 import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, SUPABASE_ANALYSES_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient, useToast } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { createError } from 'h3'
+import { createError, setResponseStatus } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import AnalysisListPanel from '../../app/components/analysis/AnalysisListPanel.vue'
@@ -17,7 +17,9 @@ const ANALYSIS = {
   workflows: { name: 'Integron Finder', version_key: '2.0', name_key: 'integronFinder' },
 }
 
-const { updates, writes, stored, realtimeListeners } = vi.hoisted(() => ({
+const { updates, writes, stored, realtimeListeners, loggedErrors } = vi.hoisted(() => ({
+  /** What the panel handed `log.error`, in order (#201). */
+  loggedErrors: [] as unknown[],
   /** Every update the panel sent to the analyses table, in the order it sent them. */
   updates: [] as { table: string, values: unknown, id: unknown }[],
   /**
@@ -88,6 +90,16 @@ mockNuxtImport<typeof analysisByIdWithOutputsAndWorkflowsQuery>('analysisByIdWit
   query: async () => ({ ...stored.analyses.find(analysis => analysis.id === options.id) }) as never,
 }))
 
+/** evlog's client `log`, auto-imported, keeping what is logged as an error. */
+mockNuxtImport('log', () => ({
+  error: (event: unknown) => {
+    loggedErrors.push(event)
+  },
+  warn: () => {},
+  info: () => {},
+  debug: () => {},
+}))
+
 mockNuxtImport('useSupabaseRealtime', () => (table: string, onChange: () => void, options?: unknown) => {
   realtimeListeners.push({ table, options, onChange })
 })
@@ -144,12 +156,23 @@ function listed(mounted: NonNullable<typeof panel>) {
 /** The ids the delete endpoint was asked for, in order. */
 let deleteRequests: number[] = []
 /** Set, the endpoint answers with this error and deletes nothing (#201). */
-let deleteRefusal: { statusCode: number, statusMessage: string } | undefined
+/**
+ * Set, the endpoint answers with this error and deletes nothing (#201).
+ * `withoutReasonPhrase` answers the status line with no reason phrase, as
+ * HTTP/2 does, so the server's words arrive in the JSON body alone (!215, R4).
+ */
+let deleteRefusal: { statusCode: number, statusMessage: string, withoutReasonPhrase?: boolean } | undefined
 
 registerEndpoint(`/api/db/analyses/${ANALYSIS.id}`, {
   method: 'DELETE',
-  handler: () => {
+  handler: (event) => {
     deleteRequests.push(ANALYSIS.id)
+    if (deleteRefusal?.withoutReasonPhrase) {
+      const { statusCode, statusMessage } = deleteRefusal
+      setResponseStatus(event, statusCode, '')
+      // The body Nitro's error handler writes for a thrown error.
+      return { error: true, statusCode, statusMessage, message: statusMessage }
+    }
     if (deleteRefusal)
       throw createError(deleteRefusal)
     stored.analyses = stored.analyses.filter(analysis => analysis.id !== ANALYSIS.id)
@@ -221,6 +244,7 @@ beforeEach(() => {
   stored.unreadable = false
   deleteRequests = []
   deleteRefusal = undefined
+  loggedErrors.length = 0
 })
 
 afterEach(() => {
@@ -520,6 +544,14 @@ describe('renaming an analysis from the list', () => {
  * unhandled error that failed the run.
  */
 describe('a write that fails', () => {
+  /**
+   * The toasts raised, as `useToast` holds them. The colour is what marks a
+   * failure apart from a notice, and it is not in the text (!215, R3).
+   */
+  function raisedToasts() {
+    return useToast().toasts.value.map(({ title, description, color }) => ({ title, description, color }))
+  }
+
   // The name passes the rule, so what refuses it is the database, for a
   // reason editing the name does not fix: it is said in a toast, not under
   // the box, which keeps the typed name for another try.
@@ -538,6 +570,19 @@ describe('a write that fails', () => {
     expect(input.exists(), 'the box is still open').toBe(true)
     expect(input.element.value).toBe('Integrons, renamed')
     expect(stored.analyses[0]!.name).toBe(ANALYSIS.name)
+    expect(raisedToasts()).toEqual([{
+      title: 'Could not rename the analysis',
+      description: 'The name was not changed. Please try again.',
+      color: 'error',
+    }])
+    // What Supabase said goes to the log, not to the reader (!215, R2).
+    expect(loggedErrors).toEqual([{
+      action: 'analysis:rename_failed',
+      tag: 'AnalysisListPanel',
+      analysisId: ANALYSIS.id,
+      error: 'JWT expired',
+      code: 'PGRST301',
+    }])
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(unhandled).toEqual([])
   })
@@ -558,7 +603,11 @@ describe('a write that fails', () => {
       expect(document.body.textContent).toContain('Your session expired. Sign in again to delete it.')
     })
     expect(document.body.textContent).not.toContain('Unauthorized')
-    expect(document.body.textContent).not.toContain('Analysis Deleted')
+    expect(raisedToasts()).toEqual([{
+      title: 'Could not delete the analysis',
+      description: 'Your session expired. Sign in again to delete it.',
+      color: 'error',
+    }])
     expect(listed(panel)).toContain(ANALYSIS.name)
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(unhandled).toEqual([])
@@ -566,8 +615,10 @@ describe('a write that fails', () => {
 
   // The delete removes the analysis's Galaxy history first, so a Galaxy that
   // is down refuses it, and the reader is told to wait rather than retry now.
-  it('tells the reader a delete refused because Galaxy is down to try again later', async () => {
-    deleteRefusal = { statusCode: 503, statusMessage: 'Galaxy service is unavailable' }
+  // Answered as HTTP/2 does, with no reason phrase: the log still records the
+  // server's words, which only the body carries (!215, R1 and R4).
+  it('tells the reader a delete refused because Galaxy is down to try again later, and logs the server\'s words', async () => {
+    deleteRefusal = { statusCode: 503, statusMessage: 'Galaxy service is unavailable', withoutReasonPhrase: true }
     panel = await mountPanel()
     await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
 
@@ -577,6 +628,13 @@ describe('a write that fails', () => {
       expect(document.body.textContent).toContain('Could not delete the analysis')
       expect(document.body.textContent).toContain('Galaxy is unavailable right now. Try again in a few minutes.')
     })
+    expect(loggedErrors).toEqual([{
+      action: 'analysis:delete_failed',
+      tag: 'AnalysisListPanel',
+      analysisId: ANALYSIS.id,
+      statusCode: 503,
+      error: 'Galaxy service is unavailable',
+    }])
   })
 
   // A 500 is what the server answers when it fails, and also when the
