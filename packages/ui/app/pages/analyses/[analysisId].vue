@@ -47,10 +47,14 @@ watch(() => {
 }, { immediate: true, deep: true })
 
 // Display-only refresh: these subscriptions re-fetch displayed rows and must not trigger Galaxy sync.
-// The names are the history panel's, so the two share one channel per table (#170).
-useSupabaseRealtime(`galaxy:histories:${toValue(analysisIdFromRoute)}`, 'histories', handleUpdates)
-useSupabaseRealtime(`galaxy:jobs:${toValue(analysisIdFromRoute)}`, 'jobs', handleUpdates)
-useSupabaseRealtime(`galaxy:analysis_outputs:${toValue(analysisIdFromRoute)}`, 'analysis_outputs', handleUpdates)
+// Each hears this analysis's rows alone (#205). The `jobs` and `analysis_outputs`
+// channels are the history panel's too (#170). The analysis's own row carries its
+// name, so a rename made elsewhere reaches the header (#203). Nothing listens to
+// `histories`: the sync writes it last on each tick, after the analysis row and
+// the jobs and outputs these channels hear (!213, R4).
+useSupabaseRealtime('analyses', handleUpdates, { analysisId: analysisIdFromRoute })
+useSupabaseRealtime('jobs', handleUpdates, { analysisId: analysisIdFromRoute })
+useSupabaseRealtime('analysis_outputs', handleUpdates, { analysisId: analysisIdFromRoute })
 
 // Every cache entry under this analysis, not only this page's own: the results
 // page below reads a dedicated entry of the same analysis (ADR 0003) and the

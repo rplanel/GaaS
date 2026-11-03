@@ -44,7 +44,6 @@ mockNuxtImport('useSupabaseClient', () => () => ({} as never))
 
 /** A realtime subscription as the page opened it: the table it listens to and the handler it registered. */
 interface RealtimeSubscription {
-  channelName: string
   tableName: string
   handler: () => void
 }
@@ -56,8 +55,8 @@ interface RealtimeSubscription {
  */
 const realtimeSubscriptions: RealtimeSubscription[] = []
 
-mockNuxtImport('useSupabaseRealtime', () => (channelName: string, tableName: string, handler: () => void) => {
-  realtimeSubscriptions.push({ channelName, tableName, handler })
+mockNuxtImport('useSupabaseRealtime', () => (tableName: string, handler: () => void) => {
+  realtimeSubscriptions.push({ tableName, handler })
 })
 
 /** The workflow row reduced to what the two pages and the view read from it. */
@@ -154,7 +153,7 @@ describe('analysis page around a results view', () => {
 
     const wrapper = await mountPage()
     await vi.waitFor(() => expect(wrapper.text()).toContain('satellite view for analysis 7: 1 output(s)'))
-    expect(realtimeSubscriptions.map(subscription => subscription.tableName).sort()).toEqual(['analysis_outputs', 'histories', 'jobs'])
+    expect(realtimeSubscriptions.map(subscription => subscription.tableName).sort()).toEqual(['analyses', 'analysis_outputs', 'jobs'])
 
     outputCount = 3
     const analysisPageQueryRunsBefore = analysisPageQueryRuns

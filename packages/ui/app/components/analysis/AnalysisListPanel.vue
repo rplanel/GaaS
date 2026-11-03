@@ -30,7 +30,7 @@ function readListsAgain() {
 }
 
 // Display-only refresh: this subscription re-fetches displayed rows and must not trigger Galaxy sync.
-useSupabaseRealtime('galaxy:analyses', 'analyses', readListsAgain)
+useSupabaseRealtime('analyses', readListsAgain)
 
 const items: ArrayOrNested<DropdownMenuItem> = [
   [
