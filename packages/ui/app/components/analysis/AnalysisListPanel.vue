@@ -152,6 +152,20 @@ defineShortcuts({
   },
 })
 
+/**
+ * What a failed delete tells the reader, by the status the endpoint answered
+ * (#201). The server's own words are never shown, as `describePublishFailure`
+ * does: none this endpoint can send the panel is written for a reader. Its 404
+ * answers only an id that is not a number, and an analysis already gone comes
+ * back as a 500 "Internal Server Error". Any other status gets the fixed
+ * sentence.
+ */
+const DELETE_FAILURE_SENTENCES: Partial<Record<number, string>> = {
+  401: 'Your session expired. Sign in again to delete it.',
+  // The delete removes the analysis's Galaxy history first.
+  503: 'Galaxy is unavailable right now. Try again in a few minutes.',
+}
+
 async function deleteItem(item: SanitizedAnalysis) {
   try {
     await $fetch(`/api/db/analyses/${item.id}`, { method: 'DELETE' })
@@ -162,12 +176,24 @@ async function deleteItem(item: SanitizedAnalysis) {
     })
   }
   catch (error) {
-    const { errorMessage } = useErrorMessage(error)
-    const { errorStatus } = useErrorStatus(error)
-
-    throw createError({
-      message: toValue(errorMessage),
-      statusCode: toValue(errorStatus),
+    // The analysis stays listed, and the reader is told why (#201).
+    const statusCode = statusCodeOf(error)
+    // The log reads the server's words off the body, never the reason phrase,
+    // which HTTP/2 does not carry (`serverRefusal.ts`, #63; !215, R4). With
+    // no body, as when the network fails, ofetch's own message names the
+    // request.
+    log.error({
+      action: 'analysis:delete_failed',
+      tag: 'AnalysisListPanel',
+      analysisId: item.id,
+      statusCode,
+      error: serverWordsOf(error) ?? String(error),
+    })
+    toast.add({
+      title: 'Could not delete the analysis',
+      description: (statusCode !== undefined && DELETE_FAILURE_SENTENCES[statusCode]) || 'The analysis is still listed. Please try again.',
+      color: 'error',
+      icon: 'i-lucide-circle-x',
     })
   }
 }
@@ -192,12 +218,17 @@ async function editAnalysisName(id: number) {
       .eq('id', id)
       .select()
     if (error) {
-      const { errorMessage } = useErrorMessage(error)
-      const { errorStatus } = useErrorStatus(error)
-      throw createError({
-        statusCode: toValue(errorStatus),
-        statusMessage: toValue(errorMessage),
+      // The name passed the rule, so editing it would not help: the refusal is
+      // the session's or the network's, said in a toast rather than under the
+      // box, which keeps the typed name for another try (#201).
+      log.error({ action: 'analysis:rename_failed', tag: 'AnalysisListPanel', analysisId: id, error: error.message, code: error.code })
+      toast.add({
+        title: 'Could not rename the analysis',
+        description: 'The name was not changed. Please try again.',
+        color: 'error',
+        icon: 'i-lucide-circle-x',
       })
+      return
     }
     resetEditAnalysis(id)
     // The analysis's own entries show the name too, its page header among them.

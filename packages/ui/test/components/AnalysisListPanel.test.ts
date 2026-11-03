@@ -1,7 +1,8 @@
 import type { analysesListWithWorkflowAndHistoryQuery } from '#imports'
 import { UApp, UDashboardGroup } from '#components'
-import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, SUPABASE_ANALYSES_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient } from '#imports'
+import { analysesListQuery, analysisByIdWithOutputsAndWorkflowsQuery, SUPABASE_ANALYSES_QUERY_KEYS, useQuery, useQueryCache, useSupabaseClient, useToast } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
+import { createError, setResponseStatus } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import AnalysisListPanel from '../../app/components/analysis/AnalysisListPanel.vue'
@@ -16,11 +17,20 @@ const ANALYSIS = {
   workflows: { name: 'Integron Finder', version_key: '2.0', name_key: 'integronFinder' },
 }
 
-const { updates, writes, stored, realtimeListeners } = vi.hoisted(() => ({
+const { updates, writes, stored, realtimeListeners, loggedErrors } = vi.hoisted(() => ({
+  /** What the panel handed `log.error`, in order (#201). */
+  loggedErrors: [] as unknown[],
   /** Every update the panel sent to the analyses table, in the order it sent them. */
   updates: [] as { table: string, values: unknown, id: unknown }[],
-  /** What a sent update waits on before it answers; a test holds the write by replacing it. */
-  writes: { answered: Promise.resolve() as Promise<void> },
+  /**
+   * What a sent update waits on before it answers; a test holds the write by
+   * replacing it. `refusal`, when set, is the error Supabase answers instead,
+   * and the row is left as it was (#201).
+   */
+  writes: {
+    answered: Promise.resolve() as Promise<void>,
+    refusal: undefined as { message: string, code: string } | undefined,
+  },
   /**
    * The analyses the database holds. A write changes them, and a list shows
    * the change only once it reads again: every query below answers from here.
@@ -42,6 +52,8 @@ mockNuxtImport('useSupabaseClient', () => () => ({
           select: async () => {
             updates.push({ table, values, id })
             await writes.answered
+            if (writes.refusal)
+              return { data: null, error: writes.refusal }
             const row = stored.analyses.find(analysis => analysis.id === id)
             if (row)
               Object.assign(row, values)
@@ -76,6 +88,16 @@ mockNuxtImport<typeof analysesListQuery>('analysesListQuery', original => option
 mockNuxtImport<typeof analysisByIdWithOutputsAndWorkflowsQuery>('analysisByIdWithOutputsAndWorkflowsQuery', original => options => ({
   ...original(options),
   query: async () => ({ ...stored.analyses.find(analysis => analysis.id === options.id) }) as never,
+}))
+
+/** evlog's client `log`, auto-imported, keeping what is logged as an error. */
+mockNuxtImport('log', () => ({
+  error: (event: unknown) => {
+    loggedErrors.push(event)
+  },
+  warn: () => {},
+  info: () => {},
+  debug: () => {},
 }))
 
 mockNuxtImport('useSupabaseRealtime', () => (table: string, onChange: () => void, options?: unknown) => {
@@ -133,11 +155,26 @@ function listed(mounted: NonNullable<typeof panel>) {
 
 /** The ids the delete endpoint was asked for, in order. */
 let deleteRequests: number[] = []
+/** Set, the endpoint answers with this error and deletes nothing (#201). */
+/**
+ * Set, the endpoint answers with this error and deletes nothing (#201).
+ * `withoutReasonPhrase` answers the status line with no reason phrase, as
+ * HTTP/2 does, so the server's words arrive in the JSON body alone (!215, R4).
+ */
+let deleteRefusal: { statusCode: number, statusMessage: string, withoutReasonPhrase?: boolean } | undefined
 
 registerEndpoint(`/api/db/analyses/${ANALYSIS.id}`, {
   method: 'DELETE',
-  handler: () => {
+  handler: (event) => {
     deleteRequests.push(ANALYSIS.id)
+    if (deleteRefusal?.withoutReasonPhrase) {
+      const { statusCode, statusMessage } = deleteRefusal
+      setResponseStatus(event, statusCode, '')
+      // The body Nitro's error handler writes for a thrown error.
+      return { error: true, statusCode, statusMessage, message: statusMessage }
+    }
+    if (deleteRefusal)
+      throw createError(deleteRefusal)
     stored.analyses = stored.analyses.filter(analysis => analysis.id !== ANALYSIS.id)
     return { id: ANALYSIS.id }
   },
@@ -182,17 +219,40 @@ async function rename(mounted: NonNullable<typeof panel>, name: string) {
   await mounted.find('button[aria-label="Save the name"]').trigger('click')
 }
 
+/**
+ * Every rejection left unhandled while the test runs, collected until it
+ * finishes. Node reports one once the microtasks have run, so wait a
+ * macrotask (`setTimeout(0)`) before asserting the list is empty.
+ */
+function collectUnhandled() {
+  const unhandled: unknown[] = []
+  const onRejection = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', onRejection)
+  onTestFinished(() => {
+    process.off('unhandledRejection', onRejection)
+  })
+  return unhandled
+}
+
 beforeEach(() => {
   updates.length = 0
   writes.answered = Promise.resolve()
+  writes.refusal = undefined
   stored.analyses = [{ id: ANALYSIS.id, name: ANALYSIS.name, state: ANALYSIS.state }]
   stored.unreadable = false
   deleteRequests = []
+  deleteRefusal = undefined
+  loggedErrors.length = 0
 })
 
 afterEach(() => {
   panel?.unmount()
   panel = undefined
+  // A toast is kept in app-wide state, so the next mount's `UApp` would show
+  // this test's again.
+  useToast().clear()
   document.body.innerHTML = ''
   realtimeListeners.length = 0
   // Every test starts from a cold cache: an answer still fresh from the
@@ -271,14 +331,7 @@ describe('the lists after a write', () => {
   // `useQuery`'s own `refresh` left it, never as an unhandled rejection
   // (!211, R4).
   it('leaves no unhandled rejection when the lists cannot be read again after a delete', async () => {
-    const rejections: unknown[] = []
-    const onRejection = (reason: unknown) => {
-      rejections.push(reason)
-    }
-    process.on('unhandledRejection', onRejection)
-    onTestFinished(() => {
-      process.off('unhandledRejection', onRejection)
-    })
+    const rejections = collectUnhandled()
     panel = await mountPanel()
     await vi.waitFor(() => expect(shownBy(panel!, 'sidebar-count')).toBe('1'))
     stored.unreadable = true
@@ -291,7 +344,6 @@ describe('the lists after a write', () => {
         .map(entry => entry.state.value.status)
       expect(statuses, 'both lists tried to read again, and failed').toEqual(['error', 'error'])
     })
-    // Node reports a rejection left unhandled once the microtasks have run.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(rejections).toEqual([])
   })
@@ -483,5 +535,122 @@ describe('renaming an analysis from the list', () => {
       expect(panel!.text()).toContain('Must be at most 256 characters')
     })
     expect(updates).toEqual([])
+  })
+})
+
+/**
+ * #201. Each handler threw `createError` when its write failed: the reader
+ * was told nothing, and under Vitest the throw from a click handler was an
+ * unhandled error that failed the run.
+ */
+describe('a write that fails', () => {
+  /**
+   * The toasts raised, as `useToast` holds them. The colour is what marks a
+   * failure apart from a notice, and it is not in the text (!215, R3).
+   */
+  function raisedToasts() {
+    return useToast().toasts.value.map(({ title, description, color }) => ({ title, description, color }))
+  }
+
+  // The name passes the rule, so what refuses it is the database, for a
+  // reason editing the name does not fix: it is said in a toast, not under
+  // the box, which keeps the typed name for another try.
+  it('tells the reader a refused rename, keeps the typed name in the box, and throws nothing', async () => {
+    const unhandled = collectUnhandled()
+    writes.refusal = { message: 'JWT expired', code: 'PGRST301' }
+    panel = await mountPanel()
+
+    await rename(panel, 'Integrons, renamed')
+
+    await vi.waitFor(() => expect(updates).toHaveLength(1))
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not rename the analysis')
+    })
+    const input = panel.find<HTMLInputElement>('input[aria-label="Name of the analysis"]')
+    expect(input.exists(), 'the box is still open').toBe(true)
+    expect(input.element.value).toBe('Integrons, renamed')
+    expect(stored.analyses[0]!.name).toBe(ANALYSIS.name)
+    expect(raisedToasts()).toEqual([{
+      title: 'Could not rename the analysis',
+      description: 'The name was not changed. Please try again.',
+      color: 'error',
+    }])
+    // What Supabase said goes to the log, not to the reader (!215, R2).
+    expect(loggedErrors).toEqual([{
+      action: 'analysis:rename_failed',
+      tag: 'AnalysisListPanel',
+      analysisId: ANALYSIS.id,
+      error: 'JWT expired',
+      code: 'PGRST301',
+    }])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toEqual([])
+  })
+
+  // The one 4xx the endpoint can answer this panel, whose id is always a
+  // number: its words are a bare "Unauthorized", so the toast says what to do.
+  it('tells the reader a delete refused for an expired session to sign in again, keeps the analysis listed, and throws nothing', async () => {
+    const unhandled = collectUnhandled()
+    deleteRefusal = { statusCode: 401, statusMessage: 'Unauthorized' }
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => expect(deleteRequests).toEqual([ANALYSIS.id]))
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not delete the analysis')
+      expect(document.body.textContent).toContain('Your session expired. Sign in again to delete it.')
+    })
+    expect(document.body.textContent).not.toContain('Unauthorized')
+    expect(raisedToasts()).toEqual([{
+      title: 'Could not delete the analysis',
+      description: 'Your session expired. Sign in again to delete it.',
+      color: 'error',
+    }])
+    expect(listed(panel)).toContain(ANALYSIS.name)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(unhandled).toEqual([])
+  })
+
+  // The delete removes the analysis's Galaxy history first, so a Galaxy that
+  // is down refuses it, and the reader is told to wait rather than retry now.
+  // Answered as HTTP/2 does, with no reason phrase: the log still records the
+  // server's words, which only the body carries (!215, R1 and R4).
+  it('tells the reader a delete refused because Galaxy is down to try again later, and logs the server\'s words', async () => {
+    deleteRefusal = { statusCode: 503, statusMessage: 'Galaxy service is unavailable', withoutReasonPhrase: true }
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not delete the analysis')
+      expect(document.body.textContent).toContain('Galaxy is unavailable right now. Try again in a few minutes.')
+    })
+    expect(loggedErrors).toEqual([{
+      action: 'analysis:delete_failed',
+      tag: 'AnalysisListPanel',
+      analysisId: ANALYSIS.id,
+      statusCode: 503,
+      error: 'Galaxy service is unavailable',
+    }])
+  })
+
+  // A 500 is what the server answers when it fails, and also when the
+  // analysis is already gone. Its words are the server's fallback, written
+  // for no reader, so the toast says a sentence of its own.
+  it('tells the reader a delete that failed on the server in a sentence of its own, not the server\'s', async () => {
+    deleteRefusal = { statusCode: 500, statusMessage: 'Internal Server Error' }
+    panel = await mountPanel()
+    await vi.waitFor(() => expect(listed(panel!)).toContain(ANALYSIS.name))
+
+    await pressInMenu(panel, 'Delete')
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Could not delete the analysis')
+      expect(document.body.textContent).toContain('The analysis is still listed. Please try again.')
+    })
+    expect(document.body.textContent).not.toContain('Internal Server Error')
   })
 })
