@@ -24,6 +24,20 @@ class GalaxyServiceUnavailable extends Error {
   }
 }
 
+class AnalysisNotFoundError extends Error {
+  readonly _tag = 'AnalysisNotFoundError'
+  constructor(opts: { message: string }) {
+    super(opts.message)
+  }
+}
+
+class DeleteAnalysisError extends Error {
+  readonly _tag = 'DeleteAnalysisError'
+  constructor(opts: { message: string }) {
+    super(opts.message)
+  }
+}
+
 // Define mock service classes at top-level (before vi.mock hoisting)
 class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
   static readonly Live = Layer.succeed(MockDrizzle, {})
@@ -201,6 +215,46 @@ describe('delete /api/db/analyses/:analysisId', () => {
 
     // Restore
     deleteAnalysisSpy.mockReturnValue(Effect.succeed(mockDeleteResult))
+  })
+
+  // The analysis was deleted elsewhere, or is another owner's (#206). The
+  // caller's mistake, not the server's, so nothing is logged as an error.
+  it('answers 404 when the caller has no analysis of that id, and logs no error', async () => {
+    const requestLog = createMockRequestLogger()
+    vi.mocked(useLogger).mockReturnValue(requestLog)
+
+    const analysesMock = await import('../../../../src/runtime/server/utils/grizzle/analyses')
+    const deleteAnalysisSpy = analysesMock.deleteAnalysis as ReturnType<typeof vi.fn>
+    deleteAnalysisSpy.mockReturnValueOnce(
+      Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' })),
+    )
+
+    const handler = (await import('../../../../src/runtime/server/api/db/analyses/[analysisId].delete')).default
+
+    await expect(handler({ path: '/api/db/analyses/1', method: 'DELETE' } as any)).rejects.toMatchObject({
+      statusCode: 404,
+      statusMessage: 'Analysis not found',
+    })
+    expect(requestLog.error).not.toHaveBeenCalled()
+  })
+
+  it('still answers a logged 500 when the delete itself fails', async () => {
+    const requestLog = createMockRequestLogger()
+    vi.mocked(useLogger).mockReturnValue(requestLog)
+
+    const analysesMock = await import('../../../../src/runtime/server/utils/grizzle/analyses')
+    const deleteAnalysisSpy = analysesMock.deleteAnalysis as ReturnType<typeof vi.fn>
+    deleteAnalysisSpy.mockReturnValueOnce(
+      Effect.fail(new DeleteAnalysisError({ message: 'Error deleting analysis: connection reset' })),
+    )
+
+    const handler = (await import('../../../../src/runtime/server/api/db/analyses/[analysisId].delete')).default
+
+    await expect(handler({ path: '/api/db/analyses/1', method: 'DELETE' } as any)).rejects.toMatchObject({
+      statusCode: 500,
+      statusMessage: 'Internal Server Error',
+    })
+    expect(requestLog.error).toHaveBeenCalledWith('delete analysis handler failed', expect.objectContaining({ cause: expect.stringContaining('connection reset') }))
   })
 
   it('should log cause and return 500 on unexpected errors', async () => {

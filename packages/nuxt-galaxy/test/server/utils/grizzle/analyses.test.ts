@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
 import { analysisMonitoring } from '../../../../src/runtime/server/db/schema/galaxy/analysisMonitoring'
 import {
+  AnalysisNotFoundError,
   deleteAnalysis,
   DeleteAnalysisError,
   getAllAnalyses,
@@ -442,7 +443,8 @@ describe('deleteAnalysis', () => {
     expect(drizzle.mock.delete).not.toHaveBeenCalledWith(analysisMonitoring)
   })
 
-  it('should fail with DeleteAnalysisError when analysis not found', async () => {
+  // No row of the caller's: the id names no analysis, or another owner's (#206).
+  it('fails with AnalysisNotFoundError when the caller has no analysis of that id', async () => {
     const drizzle = createMockDrizzle()
     drizzle.setResult([]) // no analysis found
 
@@ -455,8 +457,72 @@ describe('deleteAnalysis', () => {
     )
 
     expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(AnalysisNotFoundError)
+      expect((error as AnalysisNotFoundError).message).toBe('Analysis not found')
+    })
+    expect(drizzle.mock.transaction).not.toHaveBeenCalled()
+  })
+
+  // The server reaches the database without row level security, so the
+  // lookup's owner filter is all that keeps a caller from purging another
+  // owner's Galaxy history; the 404 alone cannot tell (#206, decision 2; !216, R2).
+  it('looks the analysis up by its id and the caller as its owner', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
+
+    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+
+    await deleteAnalysis(1, 'owner-uuid-1').pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxyLayer),
+      Effect.runPromise,
+    )
+
+    const lookup = drizzle.mock.select.mock.results[0]?.value
+    expect(lookup.where).toHaveBeenCalledWith(and(
+      eq(analyses.id, 1),
+      eq(analyses.ownerId, 'owner-uuid-1'),
+    ))
+  })
+
+  // A failed write is the server's fault, unlike an analysis already gone:
+  // it keeps its own tag, which the handler answers as a logged 500 (!216, R1).
+  it('fails with DeleteAnalysisError when the transaction fails', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
+    drizzle.mock.transaction.mockImplementation(() => Promise.reject(new Error('connection reset')))
+
+    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+
+    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxyLayer),
+      Effect.runPromiseExit,
+    )
+
+    expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(DeleteAnalysisError)
-      expect((error as DeleteAnalysisError).message).toContain('Analysis not found')
+      expect((error as DeleteAnalysisError).message).toContain('connection reset')
+    })
+  })
+
+  // Two deletes of one analysis can both find its row; the later one's
+  // transaction then deletes nothing, and the analysis is gone all the same.
+  it('fails with AnalysisNotFoundError when the delete removes no row', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, { deleteResult: [] })
+
+    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+
+    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxyLayer),
+      Effect.runPromiseExit,
+    )
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(AnalysisNotFoundError)
+      expect((error as AnalysisNotFoundError).message).toBe('Analysis not found')
     })
   })
 
