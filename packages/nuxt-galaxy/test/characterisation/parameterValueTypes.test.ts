@@ -46,15 +46,13 @@
  * widened the tool-side walk from `data` parameters to _every_ parameter,
  * which is what would have caught them and why #102's narrower walk did not.
  *
- * **Still out of scope.** Four parameter _kinds_ are walked past rather than
+ * **Still out of scope.** Three parameter _kinds_ are walked past rather than
  * checked. `repeat` and `section` are groups, typed by #101 but carrying no
  * `value` of their own, which is why the walk below goes *through* them to
  * reach what is nested inside without typing the group itself.
  * `data_collection` is absent from `GalaxyToolParameterType` altogether
- * (#114). And `text` has been typed since #113, whose tests drive the widget
- * from its recorded values (`TextToolParameter.test.ts`) and left this walk as
- * it was, so its `value` is not admitted here yet. `UNCHECKED_KINDS` is where
- * that set is pinned, so a recording bringing a fifth announces itself.
+ * (#114). `UNCHECKED_KINDS` is where that set is pinned, so a recording
+ * bringing a fourth announces itself.
  */
 
 import type {
@@ -65,6 +63,7 @@ import type {
   GalaxyIntegerToolParameter,
   GalaxyMultipleSelectToolParameter,
   GalaxySingleSelectToolParameter,
+  GalaxyTextToolParameter,
   WorkflowConditionalParametersValue,
   WorkflowParameterValue,
   WorkflowRepeatInstanceValue,
@@ -314,6 +313,23 @@ function admitNumericParameterValue(
   throw new TypeError(`${where}: an integer or float parameter's declared value is a string, not ${preview(value)}`)
 }
 
+/**
+ * One recorded text parameter's `value`.
+ *
+ * A string or `null`, which is what the serializer writes on both releases:
+ * `SimpleTextToolParameter.to_json` at 22.05 (`basic.py:335-341`) writes a
+ * `null` default as `""` unless the parameter is `optional`, and 26.1's bare
+ * `unicodify(value)` (`:278-280`) writes it as `null` — the recordings carry
+ * `""` from `ccqtl-today` and both `null` and `"_#"` from
+ * `conditional-repeat-runtime` (#129).
+ */
+function admitTextParameterValue(where: string, value: unknown): GalaxyTextToolParameter['value'] {
+  if (value === null || typeof value === 'string') {
+    return value
+  }
+  throw new TypeError(`${where}: GalaxyTextToolParameter['value'] does not admit ${preview(value)}`)
+}
+
 // -------------------------------------------------------------- the payloads
 
 /**
@@ -443,12 +459,10 @@ function declaredParameters(tool: unknown, prefix = ''): DeclaredParameter[] {
  *
  * Named rather than skipped: asserted as an exact set below, so a recording
  * that brings a *new* unchecked kind fails a test instead of being walked
- * past in silence. `Repeat` and `Section` are groups with no `value` to check,
- * `DataCollectionToolParameter` has no type at all (#114), and
- * `TextToolParameter` has had one since #113 that this walk has not been
- * taught — the header says why.
+ * past in silence. `Repeat` and `Section` are groups with no `value` to
+ * check, and `DataCollectionToolParameter` has no type at all (#114).
  */
-const UNCHECKED_KINDS = ['DataCollectionToolParameter', 'Repeat', 'Section', 'TextToolParameter']
+const UNCHECKED_KINDS = ['DataCollectionToolParameter', 'Repeat', 'Section']
 
 /** A `model_class` whose `value` this walk did not check, or `undefined` when it was checked. */
 type UncheckedKind = string | undefined
@@ -495,6 +509,9 @@ function admitDeclaredValue(where: string, node: Record<string, unknown>, tally:
     case 'IntegerToolParameter':
     case 'FloatToolParameter':
       admitNumericParameterValue(where, value)
+      return undefined
+    case 'TextToolParameter':
+      admitTextParameterValue(where, value)
       return undefined
     default:
       // A kind absent from `UNCHECKED_KINDS` and from the arms above is one
@@ -573,14 +590,13 @@ describe('the value of every recorded parameter is one its declared type admits'
 })
 
 describe('the kinds the recordings carry that this walk does not check', () => {
-  it('are the two groups, the data collection and the text parameter, and no others', () => {
+  it('are the two groups and the data collection, and no others', () => {
     // Across every recording at once, where the suite above asks per fixture:
-    // no single one carries all four, so only the union is the whole set. Read
+    // no single one carries all three, so only the union is the whole set. Read
     // off the recordings rather than listed by hand, so a re-recording
-    // bringing a fifth kind fails here rather than being walked past.
-    // `Section` and `Repeat` carry no `value`, `DataCollectionToolParameter`
-    // is #114's, and `TextToolParameter` is typed since #113 but not admitted
-    // here — see `UNCHECKED_KINDS`.
+    // bringing a fourth kind fails here rather than being walked past.
+    // `Section` and `Repeat` carry no `value`, and
+    // `DataCollectionToolParameter` is #114's — see `UNCHECKED_KINDS`.
     const { unchecked } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 
     expect(unchecked).toEqual(UNCHECKED_KINDS)
