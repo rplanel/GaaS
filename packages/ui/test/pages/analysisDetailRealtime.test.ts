@@ -5,6 +5,7 @@ import { SUPABASE_ANALYSES_QUERY_KEYS } from '#imports'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ref } from 'vue'
+import AnalysisHistoryPanel from '../../app/components/analysis/AnalysisHistoryPanel.vue'
 import AnalysisDetailPage from '../../app/pages/analyses/[analysisId].vue'
 
 /** The analysis the page is opened on; each test picks its own id so none meets another's cache entry. */
@@ -247,6 +248,29 @@ describe('analysis page realtime channels', () => {
     expect(panelAnalysisQueryRuns).toBe(panelAnalysisQueryRunsBefore + 1)
     expect(panelInputsQueryRuns).toBe(panelInputsQueryRunsBefore + 1)
     expect(panelOutputsQueryRuns).toBe(panelOutputsQueryRunsBefore + 1)
+  })
+
+  // An app on the layer may hand the panel another analysis without a remount:
+  // its lists follow the prop, and so must its channels (!213, R2).
+  it('moves the history panel\'s channels to the analysis its prop changes to', async () => {
+    const panelAnalysisId = ref(21)
+    wrapper = await mountSuspended({
+      components: { UApp, AnalysisHistoryPanel },
+      setup: () => ({ panelAnalysisId }),
+      template: '<UApp><AnalysisHistoryPanel :analysis-id="panelAnalysisId" /></UApp>',
+    }, {
+      global: { stubs: { GalaxyAnalysisIoDatasetsList: true, GalaxyAnalysisJobs: true } },
+    })
+    await vi.waitFor(() => expect(openedChannels).toContain('galaxy:jobs:21'))
+
+    panelAnalysisId.value = 22
+
+    await vi.waitFor(() => expect(openedChannels).toContain('galaxy:jobs:22'))
+    const listening = tableListeners.filter(listener => !listener.removed)
+    expect(listening.map(({ channelName, filter }) => [channelName, filter]).sort()).toEqual([
+      ['galaxy:analysis_outputs:22', 'analysis_id=eq.22'],
+      ['galaxy:jobs:22', 'analysis_id=eq.22'],
+    ])
   })
 
   // A rename made in another tab reaches the open page's header without a

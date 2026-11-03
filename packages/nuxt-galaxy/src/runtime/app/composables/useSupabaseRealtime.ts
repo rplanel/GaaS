@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js'
+import type { MaybeRefOrGetter } from 'vue'
 import type { Database } from '../../types/database'
-import { onMounted, onUnmounted, useSupabaseClient } from '#imports'
+import { onMounted, onUnmounted, toValue, useSupabaseClient, watch } from '#imports'
 import { log } from 'evlog/client'
 
 interface ChannelData {
@@ -35,8 +36,12 @@ interface SupabaseRealtimeOptions {
   /**
    * The analysis whose rows to hear: its own row in `analyses`, its rows in
    * `jobs` and `analysis_outputs`. Left out, the whole table.
+   *
+   * A ref or a getter is followed: when its value changes while the caller is
+   * mounted, the listener leaves its channel for the new analysis's, and while
+   * its value is `undefined` it hears nothing (!213, R2).
    */
-  analysisId?: number
+  analysisId?: MaybeRefOrGetter<number | undefined>
 }
 
 /** The channel a listener joins, and the rows it asks Supabase for. */
@@ -46,13 +51,16 @@ interface ChannelBinding {
 }
 
 /**
- * The channel for a table and an analysis, or none when the id names no
- * analysis: a filter on `NaN`, as `/analyses/abc` hands the page, matches no
- * row, and Supabase may refuse the channel (!213, R3).
+ * The channel for a table and an analysis, or none: when the caller is tied to
+ * an analysis not known yet, or to an id that names no analysis. A filter on
+ * `NaN`, as `/analyses/abc` hands the page, matches no row, and Supabase may
+ * refuse the channel (!213, R3).
  */
-function bindingFor(table: RealtimeTable, analysisId: number | undefined): ChannelBinding | undefined {
-  if (analysisId === undefined)
+function bindingFor(table: RealtimeTable, analysisId: number | undefined, tied: boolean): ChannelBinding | undefined {
+  if (!tied)
     return { channelName: `galaxy:${table}`, filter: undefined }
+  if (analysisId === undefined)
+    return undefined
   if (!Number.isInteger(analysisId) || analysisId <= 0) {
     log.warn({
       action: 'realtime:invalid_analysis_id',
@@ -99,7 +107,7 @@ function bindingFor(table: RealtimeTable, analysisId: number | undefined): Chann
  * @param table - The `galaxy` table to listen to.
  * @param eventHandler - Called on every insert, update or delete heard.
  * @param options - Which rows of the table to hear.
- * @param options.analysisId - The analysis whose rows to hear; left out, the whole table.
+ * @param options.analysisId - The analysis whose rows to hear, as a number, a ref or a getter; left out, the whole table.
  */
 export function useSupabaseRealtime(
   table: RealtimeTable,
@@ -107,7 +115,22 @@ export function useSupabaseRealtime(
   { analysisId }: SupabaseRealtimeOptions = {},
 ) {
   const supabase = useSupabaseClient<Database>()
-  const binding = bindingFor(table, analysisId)
+  const tied = analysisId !== undefined
+  /** The channel this caller has joined, if any. */
+  let joined: ChannelBinding | undefined
+  let mounted = false
+
+  /** Joins the channel the analysis id names now, leaving the one joined before. */
+  function follow() {
+    const next = bindingFor(table, toValue(analysisId), tied)
+    if (next?.channelName === joined?.channelName)
+      return
+    if (joined)
+      unsubscribe(joined)
+    joined = next
+    if (joined)
+      subscribe(joined)
+  }
 
   function subscribe({ channelName, filter }: ChannelBinding) {
     // Initialize the channel if it doesn't exist
@@ -181,13 +204,22 @@ export function useSupabaseRealtime(
       delete channels[channelName]
     }
   }
+  if (tied) {
+    watch(() => toValue(analysisId), () => {
+      if (mounted)
+        follow()
+    })
+  }
+
   onMounted(() => {
-    if (binding)
-      subscribe(binding)
+    mounted = true
+    follow()
   })
 
   onUnmounted(() => {
-    if (binding)
-      unsubscribe(binding)
+    mounted = false
+    if (joined)
+      unsubscribe(joined)
+    joined = undefined
   })
 }

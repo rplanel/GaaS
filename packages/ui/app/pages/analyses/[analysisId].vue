@@ -51,9 +51,9 @@ watch(() => {
 // channels are the history panel's too (#170). The analysis's own row carries its
 // name, so a rename made elsewhere reaches the header (#203). Nothing listens to
 // `histories`: the sync writes it right after the analysis row.
-useSupabaseRealtime('analyses', handleUpdates, { analysisId: toValue(analysisIdFromRoute) })
-useSupabaseRealtime('jobs', handleUpdates, { analysisId: toValue(analysisIdFromRoute) })
-useSupabaseRealtime('analysis_outputs', handleUpdates, { analysisId: toValue(analysisIdFromRoute) })
+useSupabaseRealtime('analyses', handleUpdates, { analysisId: analysisIdFromRoute })
+useSupabaseRealtime('jobs', handleUpdates, { analysisId: analysisIdFromRoute })
+useSupabaseRealtime('analysis_outputs', handleUpdates, { analysisId: analysisIdFromRoute })
 
 // Every cache entry under this analysis, not only this page's own: the results
 // page below reads a dedicated entry of the same analysis (ADR 0003) and the

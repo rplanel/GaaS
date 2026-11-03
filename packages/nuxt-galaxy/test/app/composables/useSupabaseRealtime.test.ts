@@ -49,6 +49,23 @@ const TestComponent = defineComponent({
   },
 })
 
+/** Hands the composable the analysis id as a getter, so the id can change while mounted. */
+const FollowingComponent = defineComponent({
+  props: {
+    table: { type: String, required: true },
+    analysisId: { type: Number, required: false },
+    handler: { type: Function, required: true },
+  },
+  setup(props) {
+    useSupabaseRealtime(
+      props.table as Parameters<typeof useSupabaseRealtime>[0],
+      props.handler as () => void,
+      { analysisId: () => props.analysisId },
+    )
+    return () => h('div')
+  },
+})
+
 /** What the channel opened by the `index`th `channel(...)` call was asked to listen to. */
 function bindingOf(index: number) {
   const channel = mockSupabase.channel.mock.results[index]?.value as MockChannel
@@ -118,6 +135,42 @@ describe('useSupabaseRealtime', () => {
       error: 'invalid filter',
     }))
 
+    await wrapper.unmount()
+  })
+
+  // A component whose analysis id changes without a remount kept hearing the
+  // first analysis's rows (!213, R2).
+  it('follows an analysis id that changes while mounted', async () => {
+    const handler = vi.fn()
+    const wrapper = await mountSuspended(FollowingComponent, {
+      props: { table: 'jobs', analysisId: 21, handler },
+    })
+
+    await wrapper.setProps({ analysisId: 22 })
+
+    expect(mockSupabase.channel.mock.calls).toEqual([['galaxy:jobs:21'], ['galaxy:jobs:22']])
+    expect(bindingOf(1)).toMatchObject({ filter: 'analysis_id=eq.22' })
+    expect(mockSupabase.removeChannel).toHaveBeenCalledExactlyOnceWith(mockSupabase.channel.mock.results[0]?.value)
+    const channel = mockSupabase.channel.mock.results[1]?.value as MockChannel
+    channel._triggerEvent()
+    expect(handler).toHaveBeenCalledTimes(1)
+
+    await wrapper.unmount()
+    expect(mockSupabase.removeChannel).toHaveBeenCalledTimes(2)
+  })
+
+  // An id given but not known yet is not the whole table.
+  it('hears nothing while the analysis id it is given is still undefined', async () => {
+    const wrapper = await mountSuspended(FollowingComponent, {
+      props: { table: 'jobs', handler: vi.fn() },
+    })
+
+    expect(mockSupabase.channel).not.toHaveBeenCalled()
+    expect(log.warn).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ analysisId: 23 })
+
+    expect(mockSupabase.channel).toHaveBeenCalledExactlyOnceWith('galaxy:jobs:23')
     await wrapper.unmount()
   })
 

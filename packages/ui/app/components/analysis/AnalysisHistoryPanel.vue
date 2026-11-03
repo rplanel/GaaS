@@ -78,9 +78,10 @@ const workflowRevision = computed(() => {
 })
 
 // Display-only refresh: these subscriptions re-fetch displayed rows and must not trigger Galaxy sync.
-// Each hears this analysis's rows alone (#205).
-useSupabaseRealtime('jobs', refetchLists, { analysisId: props.analysisId })
-useSupabaseRealtime('analysis_outputs', refetchLists, { analysisId: props.analysisId })
+// Each hears this analysis's rows alone (#205), and follows the prop as the
+// lists above do (!213, R2).
+useSupabaseRealtime('jobs', refetchLists, { analysisId: () => props.analysisId })
+useSupabaseRealtime('analysis_outputs', refetchLists, { analysisId: () => props.analysisId })
 
 // One request for the revision and every tool it pins (#87), shared through
 // Pinia Colada: the invoke form for the same revision reuses this answer
