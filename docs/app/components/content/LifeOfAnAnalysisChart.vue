@@ -118,6 +118,8 @@ const stepNodes: Node<StepData>[] = [
   step('galaxy-datasets', 'galaxy', 'Uploaded datasets', { x: columnX(7) + 80, y: 50 }),
   step('galaxy-invocation', 'galaxy', 'Invocation', { x: columnX(8) + 80, y: 50 }),
   step('galaxy-jobs', 'galaxy', 'Jobs', { x: columnX(12) + 40, y: 90 }),
+  // Above the job rows arrow, which runs under it to Realtime
+  step('galaxy-outputs', 'galaxy', 'Output datasets', { x: columnX(15) - 80, y: 30 }),
 
   // Sync task: two triggers into the same lane, then the steps in the order
   // `syncAnalysisEffect` (`utils/grizzle/sync/analysis.ts`) runs them
@@ -126,9 +128,11 @@ const stepNodes: Node<StepData>[] = [
   step('take-lock', 'sync', 'Take the sync lock', { x: columnX(11), y: ROW_MIDDLE }),
   step('read-invocation', 'sync', 'Read invocation and jobs', { x: columnX(12), y: ROW_MIDDLE }),
   step('set-outcome', 'sync', 'Set the analysis state; once it ends, the outcome on the monitoring record', { x: columnX(13), y: ROW_MIDDLE }),
-  step('update-jobs', 'sync', 'Update changed jobs', { x: columnX(14), y: ROW_MIDDLE }),
-  step('copy-outputs', 'sync', 'Copy output datasets to storage', { x: columnX(15), y: ROW_MIDDLE }),
-  step('release-lock', 'sync', 'Release the lock', { x: columnX(16), y: ROW_MIDDLE })
+  // For each step of the invocation: its changed jobs, then its outputs
+  step('update-jobs', 'sync', 'For each step: update its changed jobs', { x: columnX(14), y: ROW_MIDDLE }),
+  step('copy-outputs', 'sync', 'Copy its output datasets to storage', { x: columnX(15), y: ROW_MIDDLE }),
+  step('write-history', 'sync', 'Write the history row last', { x: columnX(16), y: ROW_MIDDLE }),
+  step('release-lock', 'sync', 'Release the lock', { x: columnX(17), y: ROW_MIDDLE })
 ]
 
 // Lanes first: a child node must come after its parent.
@@ -136,8 +140,10 @@ const nodes: Node[] = [...laneNodes, ...stepNodes]
 
 // `sourceHandle` and `targetHandle` are ids from `stepHandles` below, or
 // from a node's own `bottomHandles`.
-function edge(source: string, sourceHandle: string, target: string, targetHandle: string, label?: string): Edge {
-  return { id: `${source}->${target}`, source, sourceHandle, target, targetHandle, label }
+function edge(source: string, sourceHandle: string, target: string, targetHandle: string, label?: string, type?: string): Edge {
+  // Only an edge that names its type gets one; `type: undefined` would beat
+  // the smoothstep default and draw it as a curve.
+  return { id: `${source}->${target}`, source, sourceHandle, target, targetHandle, label, ...(type ? { type } : {}) }
 }
 
 function chain(...ids: string[]): Edge[] {
@@ -169,19 +175,24 @@ const edges: Edge[] = [
   edge('page', 'sync-request', 'sync-request', 't2'),
   edge('sync-request', 'r', 'take-lock', 'l'),
   edge('schedule', 'r', 'take-lock', 'l'),
-  ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-jobs', 'copy-outputs', 'release-lock'),
+  ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-jobs', 'copy-outputs', 'write-history', 'release-lock'),
+  edge('copy-outputs', 'b1', 'update-jobs', 'b3', 'next step'),
   edge('read-invocation', 't1', 'galaxy-invocation', 'b2', 'read'),
   edge('read-invocation', 't3', 'galaxy-jobs', 'b2', 'read'),
   edge('set-outcome', 't2', 'analysis-row', 'b3', 'state, outcome'),
-  edge('update-jobs', 't2', 'realtime', 'b1', 'job rows'),
-  edge('copy-outputs', 't1', 'galaxy-jobs', 'b3', 'download'),
-  edge('copy-outputs', 't2', 'output-datasets', 'b2'),
+  edge('update-jobs', 't1', 'galaxy-jobs', 'r', 'read changed'),
+  edge('update-jobs', 't2', 'realtime', 'b1'),
+  edge('copy-outputs', 't1', 'galaxy-outputs', 'b3', 'download'),
+  edge('copy-outputs', 't3', 'output-datasets', 'b3'),
+  // Every straight route back to the history row runs along another arrow,
+  // so this one curves.
+  edge('write-history', 't2', 'history-row', 'b2', undefined, 'default'),
   edge('output-datasets', 'r', 'realtime', 't3', 'output rows'),
   edge('analysis-row', 'b2', 'realtime', 'l', 'analysis row'),
 
   edge('realtime', 't2', 'page', 'realtime', 'pushes changed rows'),
-  edge('page', 'r', 'results', 'l', 'once it succeeds'),
-  edge('output-datasets', 't2', 'results', 'b2', 'read by the view')
+  edge('page', 'r', 'results', 'l', 'linked from the analyses list'),
+  edge('output-datasets', 't2', 'results', 'b2', 'read by a results view')
 ]
 
 const defaultEdgeOptions: DefaultEdgeOptions = {
