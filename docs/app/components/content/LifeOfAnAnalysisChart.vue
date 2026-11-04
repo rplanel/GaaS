@@ -6,9 +6,14 @@
  * import `@gaas/ui`'s graph components.
  *
  * The numbered list beside it on the page tells the same story, and the two
- * change together. The order of the GaaS server lane, and the status on each
- * refusal, follow
- * `packages/nuxt-galaxy/src/runtime/server/api/db/analyses.post.ts`.
+ * change together. The order of the GaaS server lane follows
+ * `packages/nuxt-galaxy/src/runtime/server/api/db/analyses.post.ts`. The
+ * status on each refusal is that handler's `statuses` map, except the 401,
+ * which `utils/httpError.ts` gives every handler.
+ *
+ * The two failure nodes sit in the Browser lane because that is where the
+ * caller learns of the failure. The clean-up behind History discarded is the
+ * server's, and the page says so.
  */
 import type { DefaultEdgeOptions, Edge, Node } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
@@ -19,8 +24,9 @@ import '@vue-flow/controls/dist/style.css'
 
 interface StepData {
   label: string
-  // Where on the bottom edge, in pixels from the left, extra handles sit.
-  // Only the wide analysis page node needs them.
+  // Where on the bottom edge, in pixels from the left, extra handles sit:
+  // the wide analysis page node's, and one per column on each failure node
+  // (`spanningNode`), where the failure arrows end.
   bottomHandles?: { id: string, left: number }[]
   // Where a failure path ends; drawn in the error colour, as its edges are
   failure?: boolean
@@ -211,17 +217,19 @@ const edges: Edge[] = [
   edge('record', 'r', 'page', 'l', 'analysis id'),
 
   // Refused before anything outlives the request, each with the status the
-  // caller gets. A history row that cannot be written takes its Galaxy
-  // history back out before the step fails, so creating the history refuses
-  // too.
+  // caller gets for the refusal the endpoint maps. Creating the history
+  // refuses with 503 when Galaxy answers with no history; a row that cannot
+  // be written also fails the step, with 500, after its Galaxy history is
+  // removed.
   failureEdge('check-user', 1, 'refused', '401'),
   failureEdge('check-galaxy', 2, 'refused', '503'),
   failureEdge('resolve-workflow', 3, 'refused', '404'),
   failureEdge('refuse-retired', 4, 'refused', '409'),
   failureEdge('check-datamap', 5, 'refused', '400'),
   failureEdge('create-history', 6, 'refused', '503'),
-  // Any failure once the history exists takes the history and its row back
-  // out
+  // A failure once the history exists takes the history and its row back
+  // out, unless an analysis row already references it, or the database
+  // cannot say whether one does (`discardPreparedHistoryEffect`)
   failureEdge('upload-inputs', 7, 'discarded'),
   failureEdge('invoke', 8, 'discarded'),
   failureEdge('record', 9, 'discarded'),
