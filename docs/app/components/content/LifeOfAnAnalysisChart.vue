@@ -14,15 +14,24 @@
  * The two failure nodes sit in the Browser lane because that is where the
  * caller learns of the failure. The clean-up behind History discarded is the
  * server's, and the page says so.
+ *
+ * Clicking a node, or pressing Enter or Space on it, opens a panel with what
+ * the step does and the docs page that covers it
+ * (`utils/lifeOfAnAnalysisExplanations.ts`).
  */
-import type { DefaultEdgeOptions, Edge, Node } from '@vue-flow/core'
+import type { DefaultEdgeOptions, Edge, Node, NodeMouseEvent } from '@vue-flow/core'
+import type { LifeOfAnAnalysisStepId } from '~/utils/lifeOfAnAnalysisExplanations'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
-import { ConnectionMode, Handle, MarkerType, Position, VueFlow } from '@vue-flow/core'
+import { ConnectionMode, Handle, MarkerType, Panel, Position, useVueFlow, VueFlow } from '@vue-flow/core'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { lifeOfAnAnalysisExplanations } from '~/utils/lifeOfAnAnalysisExplanations'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/controls/dist/style.css'
 
 interface StepData {
+  // The node's id, typed, which names its explanation
+  stepId: LifeOfAnAnalysisStepId
   label: string
   // Where on the bottom edge, in pixels from the left, extra handles sit:
   // the wide analysis page node's, and one per column on each failure node
@@ -63,7 +72,7 @@ const lanes = [
 type LaneId = typeof lanes[number]['id']
 
 function step(
-  id: string,
+  id: LifeOfAnAnalysisStepId,
   lane: LaneId,
   label: string,
   position: { x: number, y: number },
@@ -74,7 +83,7 @@ function step(
     type: 'step',
     parentNode: `lane-${lane}`,
     position,
-    data: { label, bottomHandles: extra.bottomHandles, failure: extra.failure },
+    data: { stepId: id, label, bottomHandles: extra.bottomHandles, failure: extra.failure },
     style: { width: `${extra.width ?? NODE_WIDTH}px`, height: `${NODE_HEIGHT}px` }
   }
 }
@@ -94,7 +103,7 @@ const ANALYSIS_PAGE_WIDTH = columnX(16) - columnX(10) + NODE_WIDTH
  * with a bottom handle `c<n>` above the middle of each column, so every
  * failing step's arrow runs straight up to it.
  */
-function spanningNode(id: string, label: string, from: number, to: number): Node<StepData> {
+function spanningNode(id: LifeOfAnAnalysisStepId, label: string, from: number, to: number): Node<StepData> {
   const columns = Array.from({ length: to - from + 1 }, (_, index) => from + index)
   return step(id, 'browser', label, { x: columnX(from), y: ROW_TOP }, {
     width: columnX(to) - columnX(from) + NODE_WIDTH,
@@ -292,12 +301,82 @@ const stepHandles = [
 // At this zoom every lane fits the frame's 560 px height and the labels stay
 // readable; the controls' frame button fits the whole chart in view.
 const OPENING_ZOOM = 0.75
+
+const FLOW_ID = 'life-of-an-analysis'
+const { findNode, getViewport, setCenter, dimensions } = useVueFlow(FLOW_ID)
+
+const openStepId = ref<LifeOfAnAnalysisStepId>()
+const openStep = computed(() => {
+  const id = openStepId.value
+  const node = id && findNode<StepData>(id)
+  return id && node ? { id, label: node.data.label, ...lifeOfAnAnalysisExplanations[id] } : undefined
+})
+const panel = useTemplateRef<HTMLElement>('panel')
+// The node button that opened the panel, which gets the focus back on close
+let opener: HTMLElement | undefined
+
+/**
+ * vue-flow gives a node pointer events only while something listens to its
+ * clicks, so the listener is here rather than on the node's button. Enter or
+ * Space on the button clicks it, and the click reaches this listener too.
+ */
+async function openExplanation({ node, event }: NodeMouseEvent) {
+  if (node.type !== 'step') {
+    return
+  }
+  openStepId.value = (node.data as StepData).stepId
+  opener = (event.target as HTMLElement | null)?.closest<HTMLElement>('.step-button') ?? undefined
+  await nextTick()
+  panel.value?.focus({ preventScroll: true })
+}
+
+function closeExplanation() {
+  openStepId.value = undefined
+  opener?.focus({ preventScroll: true })
+  opener = undefined
+}
+
+/**
+ * Brings a node that gets the keyboard focus into view. The browser scrolls
+ * the frame to show a focused element, but vue-flow places nodes by a
+ * transform and does not pan to a focused one itself (1.48.2), so the scroll
+ * is undone and the viewport pans instead, keeping its zoom.
+ */
+function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
+  const frame = (event.target as HTMLElement).closest<HTMLElement>('.life-of-an-analysis')
+  requestAnimationFrame(() => {
+    frame?.querySelectorAll<HTMLElement>('*').forEach((element) => {
+      if (element.scrollLeft || element.scrollTop) {
+        element.scrollLeft = 0
+        element.scrollTop = 0
+      }
+    })
+  })
+  const node = findNode(id)
+  if (!node) {
+    return
+  }
+  const { x, y, zoom } = getViewport()
+  const left = node.computedPosition.x * zoom + x
+  const top = node.computedPosition.y * zoom + y
+  const right = left + node.dimensions.width * zoom
+  const bottom = top + node.dimensions.height * zoom
+  if (left >= 0 && top >= 0 && right <= dimensions.value.width && bottom <= dimensions.value.height) {
+    return
+  }
+  setCenter(
+    node.computedPosition.x + node.dimensions.width / 2,
+    node.computedPosition.y + node.dimensions.height / 2,
+    { zoom, duration: 200 }
+  )
+}
 </script>
 
 <template>
   <div class="life-of-an-analysis not-prose">
     <ClientOnly>
       <VueFlow
+        :id="FLOW_ID"
         :nodes="nodes"
         :edges="edges"
         :default-edge-options="defaultEdgeOptions"
@@ -308,10 +387,14 @@ const OPENING_ZOOM = 0.75
         :nodes-draggable="false"
         :nodes-connectable="false"
         :elements-selectable="false"
+        :nodes-focusable="false"
+        :edges-focusable="false"
+        :disable-keyboard-a11y="true"
         :edges-updatable="false"
         :zoom-on-scroll="false"
         :zoom-on-double-click="false"
         :delete-key-code="null"
+        @node-click="openExplanation"
       >
         <template #node-lane="{ data }">
           <div
@@ -325,9 +408,19 @@ const OPENING_ZOOM = 0.75
         <template #node-step="{ data }">
           <div
             class="step"
-            :class="{ failure: data.failure }"
+            :class="{ failure: data.failure, open: openStepId === data.stepId }"
           >
-            {{ data.label }}
+            <!-- Each step is one tab stop: vue-flow's own node focus is off,
+                 since Enter on it only selects -->
+            <button
+              type="button"
+              class="step-button"
+              :aria-expanded="openStepId === data.stepId"
+              aria-controls="life-of-an-analysis-explanation"
+              @focus="revealStep(data.stepId, $event)"
+            >
+              {{ data.label }}
+            </button>
             <Handle
               v-for="handle in stepHandles"
               :id="handle.id"
@@ -348,6 +441,42 @@ const OPENING_ZOOM = 0.75
             />
           </div>
         </template>
+
+        <Panel
+          v-if="openStep"
+          position="bottom-left"
+        >
+          <section
+            id="life-of-an-analysis-explanation"
+            ref="panel"
+            class="explanation"
+            role="dialog"
+            aria-labelledby="life-of-an-analysis-explanation-title"
+            tabindex="-1"
+            @keydown.esc.stop="closeExplanation"
+          >
+            <div class="explanation-header">
+              <h3 id="life-of-an-analysis-explanation-title">
+                {{ openStep.label }}
+              </h3>
+              <UButton
+                icon="i-lucide-x"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                aria-label="Close"
+                @click="closeExplanation"
+              />
+            </div>
+            <p>{{ openStep.text }}</p>
+            <ULink
+              :to="openStep.to"
+              class="explanation-link"
+            >
+              {{ openStep.page }}
+            </ULink>
+          </section>
+        </Panel>
 
         <Background
           :gap="16"
@@ -400,19 +529,82 @@ const OPENING_ZOOM = 0.75
 }
 
 .step {
+  position: relative;
   width: 100%;
   height: 100%;
-  padding: 6px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
   font-size: 12px;
   line-height: 1.3;
   color: var(--ui-text-highlighted);
   background: var(--ui-bg);
   border: 1px solid var(--ui-border-accented);
   border-radius: calc(var(--ui-radius) * 1.5);
+}
+
+.step:hover,
+.step.open {
+  border-color: var(--ui-primary);
+}
+
+/* Fills the node, so a click anywhere on it opens the explanation */
+.step-button {
+  position: absolute;
+  inset: 0;
+  padding: 6px 10px;
+  font: inherit;
+  color: inherit;
+  text-align: center;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.step-button:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+}
+
+.explanation {
+  width: 320px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ui-text);
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-border-accented);
+  border-radius: var(--ui-radius);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+}
+
+.explanation:focus-visible {
+  outline: 2px solid var(--ui-primary);
+}
+
+.explanation-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.explanation-header h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ui-text-highlighted);
+}
+
+.explanation p {
+  margin: 0 0 8px;
+}
+
+.explanation-link {
+  font-weight: 500;
+  color: var(--ui-primary);
 }
 
 .step.failure {
