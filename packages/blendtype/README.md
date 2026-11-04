@@ -364,8 +364,6 @@ All API operations follow this pattern:
 3. **Error Mapping**: Map caught errors to custom tagged errors
 4. **Dual Export**: Both `*Effect()` and `*()` Promise versions
 
-See [AGENTS.md](./AGENTS.md) for complete architectural documentation.
-
 ## Testing
 
 The test suite uses Vitest with Effect-TS patterns for comprehensive coverage:
@@ -513,7 +511,6 @@ Please use [GitHub Issues](https://github.com/rplanel/gaas/issues) to report bug
 
 - [Effect-TS Documentation](https://effect.website/)
 - [Galaxy REST API Documentation](https://galaxyproject.org/develop/api/)
-- [Package Architecture Guide](./AGENTS.md)
 - [TUS Protocol](https://tus.io/)
 
 ## License
