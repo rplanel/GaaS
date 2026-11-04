@@ -337,12 +337,17 @@ function closeExplanation() {
 }
 
 /**
- * Brings a node that gets the keyboard focus into view. The browser scrolls
+ * Brings a node that gets the keyboard focus into view; Escape there closes
+ * its panel, as it does inside the panel. The browser scrolls
  * the frame to show a focused element, but vue-flow places nodes by a
  * transform and does not pan to a focused one itself (1.48.2), so the scroll
  * is undone and the viewport pans instead, keeping its zoom.
  */
 function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
+  // A click focuses the button too; only the keyboard's focus pans
+  if (!(event.target as HTMLElement).matches(':focus-visible')) {
+    return
+  }
   const frame = (event.target as HTMLElement).closest<HTMLElement>('.life-of-an-analysis')
   requestAnimationFrame(() => {
     frame?.querySelectorAll<HTMLElement>('*').forEach((element) => {
@@ -418,6 +423,7 @@ function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
               :aria-expanded="openStepId === data.stepId"
               aria-controls="life-of-an-analysis-explanation"
               @focus="revealStep(data.stepId, $event)"
+              @keydown.esc="openStepId === data.stepId && closeExplanation()"
             >
               {{ data.label }}
             </button>
@@ -473,7 +479,7 @@ function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
               :to="openStep.to"
               class="explanation-link"
             >
-              {{ openStep.page }}
+              {{ openStep.linkText }}
             </ULink>
           </section>
         </Panel>
