@@ -1,10 +1,8 @@
 import * as bt from 'blendtype'
-import { Effect, Exit } from 'effect'
+import { Effect } from 'effect'
 import { createError, defineEventHandler, getRouterParam } from 'h3'
-import { runGalaxyEffect } from '../../../../utils/evlog-effect'
-import { useGalaxyLayer } from '../../../../utils/galaxy'
+import { answerGalaxyProxy } from '../../../../utils/galaxyProxy'
 import { GalaxyHasNoSuchThing, galaxyHasNoSuchThing } from '../../../../utils/grizzle/galaxyHasNoSuchThing'
-import { toHttpError } from '../../../../utils/httpError'
 
 /**
  * The revisions of a stored workflow, as Galaxy indexes them (ADR 0004, #73).
@@ -29,19 +27,16 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Workflow not found' })
   }
 
-  const result = await runGalaxyEffect(event, bt.getWorkflowRevisionsEffect(workflowId).pipe(
-    Effect.catchIf(galaxyHasNoSuchThing, () => Effect.fail(new GalaxyHasNoSuchThing({
-      message: `Galaxy holds no stored workflow ${workflowId}`,
-    }))),
-    bt.toGalaxyServiceUnavailable,
-    Effect.provide(useGalaxyLayer()),
-    Effect.exit,
-  ))
-
-  return Exit.match(result, {
-    onFailure: cause => toHttpError(event, cause, 'galaxy workflow revisions', {
+  return answerGalaxyProxy(
+    event,
+    'galaxy workflow revisions',
+    bt.getWorkflowRevisionsEffect(workflowId).pipe(
+      Effect.catchIf(galaxyHasNoSuchThing, () => Effect.fail(new GalaxyHasNoSuchThing({
+        message: `Galaxy holds no stored workflow ${workflowId}`,
+      }))),
+    ),
+    {
       statuses: { GalaxyHasNoSuchThing: 404 },
-    }),
-    onSuccess: value => value,
-  })
+    },
+  )
 })

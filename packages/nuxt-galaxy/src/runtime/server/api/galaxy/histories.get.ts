@@ -1,10 +1,8 @@
-import { getHistoryEffect, toGalaxyServiceUnavailable } from 'blendtype'
-import { Data, Effect, Exit } from 'effect'
+import { getHistoryEffect } from 'blendtype'
+import { Data, Effect } from 'effect'
 import { defineEventHandler } from 'h3'
-import { runGalaxyEffect } from '../../utils/evlog-effect'
-import { useGalaxyLayer } from '../../utils/galaxy'
+import { answerGalaxyProxy } from '../../utils/galaxyProxy'
 import { ServerSupabaseClient } from '../../utils/grizzle/supabase'
-import { toHttpError } from '../../utils/httpError'
 
 /**
  * The listing could not be read from the database.
@@ -43,15 +41,10 @@ export default defineEventHandler(async (event) => {
     return yield* Effect.all(effects)
   })
 
-  const result = await runGalaxyEffect(event, program.pipe(
-    toGalaxyServiceUnavailable,
+  return answerGalaxyProxy(event, 'galaxy histories', program.pipe(
+    // the histories listing comes from this application's own database, not
+    // from Galaxy, so the client that reads it is provided here rather than
+    // left to the envelope
     Effect.provide(ServerSupabaseClient.Live),
-    Effect.provide(useGalaxyLayer()),
-    Effect.exit,
   ))
-
-  return Exit.match(result, {
-    onFailure: cause => toHttpError(event, cause, 'galaxy histories'),
-    onSuccess: value => value,
-  })
 })

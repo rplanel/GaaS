@@ -150,17 +150,6 @@ const toolsSummary = computed(() => {
   return `All ${check.checked} tool${check.checked === 1 ? '' : 's'} are installed at their pinned version.`
 })
 
-/** When a revision was saved, in the words the admin page uses for a stored workflow's create time. */
-function savedAt(updateTime: string) {
-  return new Date(updateTime).toLocaleString('en-US', {
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-}
-
 const revisionItems = computed<RadioGroupItem[]>(() => (revisions.value ?? []).map((revision) => {
   const label = publishedLabel.value.get(revision.version)
   const facts = [

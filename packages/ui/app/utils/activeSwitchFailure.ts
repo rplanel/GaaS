@@ -1,4 +1,4 @@
-import { serverWordsOf, statusCodeOf } from '#imports'
+import { describeVersionActionFailure } from './versionActionFailure'
 
 /**
  * What an administrator is told when retiring a version, or making it active
@@ -22,30 +22,21 @@ function attempt(active: boolean) {
  *
  * Every refusal the endpoint answers with a sentence names something the
  * administrator can read as is: a version that no longer exists (404), a body
- * the switch could not have sent (400). So every 4xx that comes with words is
- * shown as the server wrote them, and only the statuses whose message would
- * mislead, a bare "Unauthorized" or a database "Permission denied", get their
- * own wording. The words are read from the JSON body alone, through
- * `serverWordsOf`, which says why the reason phrase is never read (#63).
+ * the switch could not have sent (400). The permission is one and the same
+ * for both directions of the switch — retiring — so the 403 names that
+ * whichever way the switch was flipped.
+ *
+ * The rest of the refusal is read through the shared reader
+ * (`describeVersionActionFailure`, #78), which says why the statuses whose
+ * words would mislead get their own wording and why the HTTP reason phrase
+ * is never read (#63).
  */
 export function describeActiveSwitchFailure(error: unknown, active: boolean): ActiveSwitchFailure {
   const { title, act } = attempt(active)
-  const statusCode = statusCodeOf(error)
-  if (statusCode === 401) {
-    return {
-      title: 'Your session expired',
-      description: `Sign in again to ${act}.`,
-    }
-  }
-  if (statusCode === 403) {
-    return {
-      title: 'You are not allowed to retire versions',
-      description: 'Ask an administrator for the permission.',
-    }
-  }
-  const words = serverWordsOf(error)
-  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500 && words !== undefined) {
-    return { title, description: words }
-  }
-  return { title, description: 'Something went wrong on our side. Please try again.' }
+  return describeVersionActionFailure(error, {
+    act,
+    permission: 'retire versions',
+    refusedTitle: title,
+    unexplained: { title, description: 'Something went wrong on our side. Please try again.' },
+  })
 }

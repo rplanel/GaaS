@@ -1,12 +1,10 @@
 import type { RevisionToolCheck } from '../../../../../../utils/grizzle/workflowTools'
 import * as bt from 'blendtype'
-import { Effect, Exit } from 'effect'
+import { Effect } from 'effect'
 import { createError, defineEventHandler, getRouterParam } from 'h3'
-import { runGalaxyEffect } from '../../../../../../utils/evlog-effect'
-import { useGalaxyLayer } from '../../../../../../utils/galaxy'
+import { answerGalaxyProxy } from '../../../../../../utils/galaxyProxy'
 import { GalaxyHasNoSuchThing, galaxyHasNoSuchThing } from '../../../../../../utils/grizzle/galaxyHasNoSuchThing'
 import { missingToolsEffect, pinnedTools } from '../../../../../../utils/grizzle/workflowTools'
-import { toHttpError } from '../../../../../../utils/httpError'
 import { requestedRevisionParam } from '../../../../../../utils/revisionParam'
 
 /**
@@ -36,7 +34,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Workflow not found' })
   }
 
-  const program = Effect.gen(function* () {
+  return answerGalaxyProxy(event, 'galaxy revision tools', Effect.gen(function* () {
     const definition = yield* bt.exportWorkflowEffect(workflowId, 'export', revision).pipe(
       Effect.catchIf(galaxyHasNoSuchThing, () => Effect.fail(new GalaxyHasNoSuchThing({
         message: `Galaxy holds no revision ${bt.galaxyRevisionNumber(revision)} of stored workflow ${workflowId}`,
@@ -45,21 +43,10 @@ export default defineEventHandler(async (event) => {
     const missing = yield* missingToolsEffect(definition)
     const check: RevisionToolCheck = { missing, checked: pinnedTools(definition).length }
     return check
-  })
-
-  const result = await runGalaxyEffect(event, program.pipe(
-    bt.toGalaxyServiceUnavailable,
-    Effect.provide(useGalaxyLayer()),
-    Effect.exit,
-  ))
-
-  return Exit.match(result, {
+  }), {
     // Only the export is read this way. A tool lookup that answered 404 is
     // a missing tool, which the check reports, and anything else from one is
     // a fault to log, not a revision to report as absent.
-    onFailure: cause => toHttpError(event, cause, 'galaxy revision tools', {
-      statuses: { GalaxyHasNoSuchThing: 404 },
-    }),
-    onSuccess: value => value,
+    statuses: { GalaxyHasNoSuchThing: 404 },
   })
 })

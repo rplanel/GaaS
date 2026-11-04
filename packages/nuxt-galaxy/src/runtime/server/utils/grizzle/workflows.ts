@@ -172,6 +172,51 @@ export function getWorkflowEffect(workflowId: number) {
 }
 
 /**
+ * The prelude every version action opens with: who is calling, and the
+ * Supabase client that acts as them. A caller with no claims is refused the
+ * way every sibling endpoint refuses one, 401, and the client is built from
+ * the caller's own session, since it is the database, not this server, that
+ * decides who may publish, retire or delete a version (ADR 0004).
+ */
+function versionActionPrelude(event: H3Event<EventHandlerRequest>) {
+  return Effect.gen(function* () {
+    const createServerSupabaseClaims = yield* ServerSupabaseClaims
+    const supabaseClaims = yield* createServerSupabaseClaims(event)
+    if (!supabaseClaims) {
+      // without this the generator falls off the end and returns undefined,
+      // which resolves as a success -- so the endpoint answered a caller with
+      // no session 200 and an empty body, where every sibling answers 401
+      return yield* Effect.fail(new GetSupabaseUserError({ message: 'Unauthorized' }))
+    }
+    const createServerSupabaseClient = yield* ServerSupabaseClient
+    const supabaseClient = yield* createServerSupabaseClient(event)
+    return { claims: supabaseClaims, client: supabaseClient }
+  })
+}
+
+/**
+ * The database's own answer to a write made through the caller's session:
+ * SQLSTATE `42501` is the policy refusing this caller — a refusal, answered
+ * `ForbiddenError` — and any other code is this server's fault, so the act's
+ * own fault class, with the same words every act gives it. An act that reads
+ * a code of its own (the publish's unique constraint, the delete's foreign
+ * key) decides it before this, since it has a sentence of its own.
+ *
+ * The fault is a type parameter rather than the union of the three acts'
+ * classes, so each act's error union stays its own: a `statuses` key naming
+ * another act's fault stays a compile error, as `toHttpError` promises.
+ */
+function writeRefusal<F>(
+  error: { readonly code?: string | null, readonly message: string },
+  fault: (message: string) => F,
+): ForbiddenError | F {
+  if (error.code === '42501') {
+    return new ForbiddenError({ message: 'Permission denied' })
+  }
+  return fault(`supabase error: ${error.message}\ncode : ${error.code}`)
+}
+
+/**
  * Retire a version, or make a retired one active again (ADR 0004). `active`
  * means startable by users and nothing else: the users' list hides a retired
  * version, analysis start refuses it, and everything it already has, its
@@ -193,13 +238,7 @@ export function setVersionActive(
   event: H3Event<EventHandlerRequest>,
 ) {
   return Effect.gen(function* () {
-    const createServerSupabaseClaims = yield* ServerSupabaseClaims
-    const supabaseClaims = yield* createServerSupabaseClaims(event)
-    if (!supabaseClaims) {
-      return yield* Effect.fail(new GetSupabaseUserError({ message: 'Unauthorized' }))
-    }
-    const createServerSupabaseClient = yield* ServerSupabaseClient
-    const supabaseClient = yield* createServerSupabaseClient(event)
+    const { client: supabaseClient } = yield* versionActionPrelude(event)
 
     yield* getWorkflowEffect(workflowId)
 
@@ -211,10 +250,7 @@ export function setVersionActive(
       .select(),
     )
     if (error) {
-      if (error.code === '42501') {
-        return yield* Effect.fail(new ForbiddenError({ message: 'Permission denied' }))
-      }
-      return yield* Effect.fail(new UpdateWorkflowError({ message: `supabase error: ${error.message}\ncode : ${error.code}` }))
+      return yield* Effect.fail(writeRefusal(error, message => new UpdateWorkflowError({ message })))
     }
     const row = data[0]
     if (!row) {
@@ -245,13 +281,7 @@ export function deleteVersion(
   event: H3Event<EventHandlerRequest>,
 ) {
   return Effect.gen(function* () {
-    const createServerSupabaseClaims = yield* ServerSupabaseClaims
-    const supabaseClaims = yield* createServerSupabaseClaims(event)
-    if (!supabaseClaims) {
-      return yield* Effect.fail(new GetSupabaseUserError({ message: 'Unauthorized' }))
-    }
-    const createServerSupabaseClient = yield* ServerSupabaseClient
-    const supabaseClient = yield* createServerSupabaseClient(event)
+    const { client: supabaseClient } = yield* versionActionPrelude(event)
 
     const version = yield* getWorkflowEffect(workflowId)
 
@@ -263,15 +293,12 @@ export function deleteVersion(
       .select(),
     )
     if (error) {
-      if (error.code === '42501') {
-        return yield* Effect.fail(new ForbiddenError({ message: 'Permission denied' }))
-      }
       if (error.code === '23503') {
         return yield* Effect.fail(new WorkflowReferencedError({
           message: `Version "${version.versionKey}" of "${version.nameKey}" has analyses and cannot be deleted; retire it instead.`,
         }))
       }
-      return yield* Effect.fail(new DeleteWorkflowError({ message: `supabase error: ${error.message}\ncode : ${error.code}` }))
+      return yield* Effect.fail(writeRefusal(error, message => new DeleteWorkflowError({ message })))
     }
     const row = data[0]
     if (!row) {
@@ -304,16 +331,7 @@ export function publishVersion(
   event: H3Event<EventHandlerRequest>,
 ) {
   return Effect.gen(function* () {
-    const createServerSupabaseClaims = yield* ServerSupabaseClaims
-    const supabaseClaims = yield* createServerSupabaseClaims(event)
-    const createServerSupabaseClient = yield* ServerSupabaseClient
-    const supabaseClient = yield* createServerSupabaseClient(event)
-    if (!supabaseClaims) {
-      // without this the generator falls off the end and returns undefined,
-      // which resolves as a success -- so the endpoint answered a caller with
-      // no session 200 and an empty body, where every sibling answers 401
-      return yield* Effect.fail(new GetSupabaseUserError({ message: 'Unauthorized' }))
-    }
+    const { claims: supabaseClaims, client: supabaseClient } = yield* versionActionPrelude(event)
 
     const galaxyWorkflow = yield* bt.exportWorkflowEffect(galaxyId, 'export', revision).pipe(
       // a 400 or 404 from Galaxy here is "no such thing": an index past the
@@ -438,12 +456,6 @@ export function publishVersion(
       .single(),
     )
     if (error) {
-      // an RLS refusal is the database saying this caller may not publish: a
-      // refusal, not a fault, which is why it leaves here as a 403 rather
-      // than a 500
-      if (error.code === '42501') {
-        return yield* Effect.fail(new ForbiddenError({ message: 'Permission denied' }))
-      }
       // either unique can be the one that fired, the revision's or the
       // name-and-label's, and the second may belong to another stored
       // workflow sharing the name, so the sentence names neither
@@ -452,7 +464,7 @@ export function publishVersion(
           message: 'Another version was published meanwhile. Reload the page and try again.',
         }))
       }
-      return yield* Effect.fail(new InsertWorkflowError({ message: `supabase error: ${error.message}\ncode : ${error.code}` }))
+      return yield* Effect.fail(writeRefusal(error, message => new InsertWorkflowError({ message })))
     }
     return data
   })

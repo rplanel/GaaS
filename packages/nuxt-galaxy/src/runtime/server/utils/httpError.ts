@@ -11,7 +11,7 @@ import { createError } from 'h3'
  * unions — `Empty` from `Cause`/`FiberRefsPatch`, by way of the config layer —
  * and carry no message, so it is read off rather than required.
  */
-interface TaggedFailure {
+export interface TaggedFailure {
   readonly _tag: string
 }
 
@@ -50,6 +50,15 @@ const SHARED_STATUSES = {
  * but just as much not a handler's to decide.
  */
 type SharedTag = 'GetSupabaseUserError' | keyof typeof SHARED_STATUSES
+
+/**
+ * The `statuses` a handler may hand `toHttpError`, and the shared helper that
+ * folds a Galaxy proxy's exit the same way, for its error union `E`: every
+ * tag the union can fail with but the shared ones, which no endpoint may
+ * remap. Defined here, against the table above, so that the helper's copy
+ * cannot disagree with `toHttpError`'s own.
+ */
+export type HandlerStatuses<E extends TaggedFailure> = Partial<Record<Exclude<E['_tag'], SharedTag>, number>>
 
 /**
  * The failure a status may be answered from, if there is one.
@@ -106,7 +115,7 @@ export function toHttpError<E extends TaggedFailure>(
   cause: Cause.Cause<E>,
   handler: string,
   options: {
-    readonly statuses?: Partial<Record<Exclude<E['_tag'], SharedTag>, number>>
+    readonly statuses?: HandlerStatuses<E>
     readonly context?: Record<string, unknown>
   } = {},
 ): never {
