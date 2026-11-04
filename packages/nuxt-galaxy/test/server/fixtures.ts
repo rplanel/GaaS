@@ -730,7 +730,12 @@ function parseOrCondition(condition: string): OrCondition {
     // operator refuses by name, like a new table.
     case 'eq': return { column, satisfies: value => value === expected }
     case 'is': return { column, satisfies: value => (expected === null ? value === null || value === undefined : value === expected) }
-    case 'lte': return { column, satisfies: value => value != null && compareValues(value, expected) <= 0 }
+    case 'lte': {
+      // A numeric literal compares numerically, as Postgres would; anything
+      // else — an ISO timestamp — compares as a string.
+      const bound = /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : expected
+      return { column, satisfies: value => value != null && compareValues(value, bound) <= 0 }
+    }
     default:
       throw new Error(`the stateful Supabase double cannot read the or-condition \`${condition}\``)
   }
@@ -829,11 +834,12 @@ export function createStatefulSupabase(
               const b = rowValue(right, column)
               if (a === b)
                 return 0
-              // Nulls last, as Postgres puts them under an ascending sort
+              // Nulls last under an ascending sort, first under a descending
+              // one, as Postgres puts them by default
               if (a === null || a === undefined)
-                return 1
+                return ascending ? 1 : -1
               if (b === null || b === undefined)
-                return -1
+                return ascending ? -1 : 1
               const comparison = compareValues(a, b)
               return ascending ? comparison : -comparison
             })
