@@ -13,7 +13,8 @@
     "postinstall": "nuxt prepare",
     "lint": "eslint .",
     "typecheck": "nuxt typecheck",
-    "cleandep": "rm -rf node_modules dist .output .data pnpm-lock.yaml"
+    "cleandep": "rm -rf node_modules dist .output .data pnpm-lock.yaml",
+    "test": "vitest run"
   },
   "dependencies": {
     "@iconify-json/lucide": "catalog:",
@@ -31,9 +32,12 @@
   },
   "devDependencies": {
     "@nuxt/eslint": "catalog:nuxt",
+    "@vue/test-utils": "catalog:testing",
     "embla-carousel": "catalog:",
     "eslint": "catalog:",
+    "happy-dom": "catalog:testing",
     "typescript": "catalog:",
+    "vitest": "catalog:testing",
     "vue-tsc": "catalog:"
   }
 }
