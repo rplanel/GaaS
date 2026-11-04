@@ -8,6 +8,7 @@ import { createError, readBody } from 'h3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import AdminWorkflowsPage from '../../app/pages/admin/workflows.vue'
+import { savedAt } from '../../app/utils/savedAt'
 
 /**
  * The registry the build would have generated from
@@ -428,6 +429,17 @@ describe('admin workflows', () => {
     expect(rowOf(wrapper, 'Hidden Finder').find('[data-testid="publish-version"]').exists()).toBe(true)
     expect(row(wrapper, 'Trim And QC')).toBeUndefined()
     expect(wrapper.findAll('[data-testid="workflow-hidden"]')).toHaveLength(1)
+  })
+
+  it('renders the Create time through the shared savedAt wording', async () => {
+    // the formatter exists once (#78), but nothing asserted this page used
+    // it: rendering String(createTime) instead passed every test (MR !227,
+    // R4). The fourth column, as the page orders them: name, versions,
+    // number of steps, create time.
+    const wrapper = await mountPage()
+    await vi.waitFor(() => expect(row(wrapper, 'Cas Finder')).toBeDefined())
+
+    expect(rowOf(wrapper, 'Cas Finder').findAll('td').at(3)?.text()).toBe(savedAt(new Date('2026-09-01T10:00:00Z')))
   })
 
   it('lists each published version on its row with its results view reading', async () => {

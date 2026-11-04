@@ -55,4 +55,14 @@ describe('describeActiveSwitchFailure', () => {
       description: 'Something went wrong on our side. Please try again.',
     })
   })
+
+  it('reads a 503 as the fault being on our side: retiring reaches no Galaxy, so it has no 503 words of its own', () => {
+    // the shared reader keeps the Galaxy-unavailable copy to publishing, the
+    // one act that reaches Galaxy; a retire that dropped that guard would
+    // read as nothing at all (MR !227, R3)
+    expect(describeActiveSwitchFailure(fetchError(503, 'Galaxy is unavailable'), false)).toEqual({
+      title: 'Version not retired',
+      description: 'Something went wrong on our side. Please try again.',
+    })
+  })
 })
