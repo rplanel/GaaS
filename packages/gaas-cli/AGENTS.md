@@ -36,6 +36,7 @@ runner = CliRunner()
 def test_help():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
+    assert "biblio" in result.output
     assert "meili" in result.output
 ```
 

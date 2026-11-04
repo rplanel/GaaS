@@ -14,10 +14,10 @@ Export a new module from `src/index.ts`, which is the package's whole public sur
 ## Runtime and logging
 
 - No runtime import of a Node built-in. A type-only import, such as `import type { Buffer } from 'node:buffer'` in `histories.ts`, is erased and fine.
-- Log through `blendTypeLog` (`src/logger.ts`), which reaches the host's `BlendTypeLogger`. `Effect.log*` and `Console` go around the host's logger. Five `Console.log` calls in `histories.ts` predate the tag and have not been migrated.
+- Log through `blendTypeLog` (`src/logger.ts`), which reaches the host's `BlendTypeLogger`. `Effect.log*` and `Console` go around the host's logger. The `Console.log` calls left in `histories.ts` predate the tag; migrate one when you touch it.
+
+`README.md`'s `<!-- automd -->` blocks are generated: `pnpm lint:fix` rewrites them.
 
 ## Tests
 
-Tests provide a mock `GalaxyFetch` layer and never reach a real Galaxy. `test/fixtures.ts` holds the mock data and layers to reuse. One file, from this directory: `pnpm vitest run test/tools.test.ts`. `pnpm test` here also runs lint and typecheck before the suite, with coverage.
-
-`README.md`'s `<!-- automd -->` blocks are generated: `pnpm lint:fix` rewrites them.
+Build a test's `GalaxyFetch` from the mock data and layers in `test/fixtures.ts`. One file, from this directory: `pnpm vitest run test/tools.test.ts`. `pnpm test` here also runs lint and typecheck before the suite, with coverage.

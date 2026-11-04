@@ -74,8 +74,8 @@ Hand the whole cause over. A handler that needs to read the failure reads it wit
 | `SUPABASE_SECRET_KEY` | `@nuxtjs/supabase`, then the service-role client (`runtime/server/utils/grizzle/supabase.ts`) | none |
 
 - The module reads its four when the app is built and in development. A built server keeps those values and takes a new one under its `NUXT_` name: `NUXT_PUBLIC_GALAXY_URL`, `NUXT_GALAXY_API_KEY`, `NUXT_GALAXY_EMAIL`, `NUXT_GALAXY_DRIZZLE_DATABASE_URL`. Each has a default, so an unset variable is never empty: the build's "Missing galaxy …" warning fires only when the app's config sets one to `''`, and a forgotten `GALAXY_API_KEY` shows up as Galaxy refusing `fakekey`.
-- The service-role client takes the secret key from `@nuxtjs/supabase`'s config, then falls back to `SUPABASE_SERVICE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NUXT_SUPABASE_SERVICE_KEY` and `NUXT_SUPABASE_SERVICE_ROLE_KEY`.
-- Each tool reads the `.env` of its own directory. The bins and drizzle-kit read `packages/nuxt-galaxy/.env` when run from here; `pnpm dev` (`nuxi dev playground`) reads `playground/.env` unless given `--dotenv ../.env`. The tracked example is the root app's `playground/.env.example`.
+- The service-role client takes the secret key from `@nuxtjs/supabase`'s config, then falls back to `NUXT_SUPABASE_SECRET_KEY`, `SUPABASE_SERVICE_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `NUXT_SUPABASE_SERVICE_KEY` and `NUXT_SUPABASE_SERVICE_ROLE_KEY`, and last to the config's `serviceKey`.
+- Each tool reads the `.env` of its own directory. The bins and drizzle-kit read `packages/nuxt-galaxy/.env` when run from here; `pnpm dev` (`nuxi dev playground`) reads `packages/nuxt-galaxy/playground/.env` unless given `--dotenv ../.env`. Neither directory has a tracked example: the one `.env.example` naming these variables is the root app's, `/playground/.env.example` at the repository root. `packages/nuxt-galaxy/playground/.env.test` holds only the tests' fake settings.
 
 ## Tests
 
@@ -113,7 +113,7 @@ What a parameter's widget decides, as against how it looks, is in `runtime/app/u
 Where the two UIs differ, on purpose:
 
 - `ParameterWidget.vue` shows `undefined` as it shows `null`; a text widget shows no text for a non-string; a multiple select reads a saved string as a list of one.
-- A number is written as the string typed, as Galaxy's own form sends it; `@gaas/ui` writes a number. An emptied box is sent as `''`, which Galaxy refuses for a number not declared optional (Rémi's choice on !193); `@gaas/ui`'s integer widget leaves the parameter out (#187).
+- A number is written as the string typed, as Galaxy's own form sends it; `@gaas/ui` writes a number. An emptied box is sent as `''`, which Galaxy refuses for a number not declared optional (chosen on !193); `@gaas/ui`'s integer widget leaves the parameter out (#187).
 - A repeat is headed by its title, or by its name when the tool gave none. Galaxy's form shows the title alone, so an untitled repeat reads "1: null" there at 26.1.
 
 ## Keep the Life of an analysis page true
