@@ -105,6 +105,11 @@ describe('CI and release:check run the same gates', () => {
     assert.deepEqual(ciSteps, ['pnpm install --frozen-lockfile', ...releaseSteps])
   })
 
+  it('checks the generated docs right after generating them', () => {
+    // docs:check reads docs/.output, which only docs:generate writes (#220)
+    assert.match(rootScripts['release:check']!, /&& pnpm run docs:generate && pnpm run docs:check$/)
+  })
+
   it('the docs build fails on a route that answers an error', () => {
     assert.match(read('docs/nuxt.config.ts'), /^\s*failOnError: true\s*$/m)
   })

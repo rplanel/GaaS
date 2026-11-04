@@ -1,0 +1,90 @@
+/**
+ * The generated Life of an analysis page and the links its chart opens
+ * (#220). Run after `generate`, which writes `.output/public`: the root
+ * `docs:check` script, which `test:packages` and `release:check` run right
+ * after `docs:generate`.
+ *
+ * The chart draws only in the browser, so the prerendered page carries what
+ * a reader without it gets: the fallback sentence and the numbered list. The
+ * explanations' links render only in the browser too, so `generate`'s crawler
+ * never follows them; this checks each against the pages it wrote.
+ */
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import { lifeOfAnAnalysisExplanations } from '../app/utils/lifeOfAnAnalysisExplanations.ts'
+
+const DOCS = join(import.meta.dirname, '..')
+const PUBLIC = join(DOCS, '.output', 'public')
+
+assert.ok(existsSync(PUBLIC), `${PUBLIC} is missing: run \`pnpm docs:generate\` first`)
+
+/** A route's prerendered HTML; Docus writes `/a/b` as a flat `a/b.html`. */
+function route(path: string): string {
+  const file = join(PUBLIC, `${path.replace(/^\//, '')}.html`)
+  assert.ok(existsSync(file), `${path} was not prerendered (${file})`)
+  return readFileSync(file, 'utf8')
+}
+
+function text(html: string): string {
+  return html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+}
+
+const page = route('/concepts/life-of-an-analysis')
+
+describe('the prerendered Life of an analysis page', () => {
+  it('is titled Life of an analysis', () => {
+    assert.match(page, /<title>Life of an analysis - /)
+    assert.equal(text(page.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? ''), 'Life of an analysis')
+  })
+
+  it('says the chart draws in the browser, in the component\'s words', () => {
+    const component = readFileSync(join(DOCS, 'app/components/content/LifeOfAnAnalysisChart.vue'), 'utf8')
+    const fallback = component.match(/<p class="fallback">([\s\S]*?)<\/p>/)?.[1]
+    assert.ok(fallback, 'the chart\'s <ClientOnly> fallback paragraph')
+    assert.ok(text(page).includes(text(fallback)), `the page says "${text(fallback)}"`)
+  })
+
+  it('holds the whole numbered list', () => {
+    const source = readFileSync(join(DOCS, 'content/2.concepts/2.life-of-an-analysis.md'), 'utf8')
+    const items = source.match(/^\d+\. /gm)?.length ?? 0
+    assert.ok(items > 0, 'the page source has a numbered list')
+    const list = page.slice(page.indexOf('id="the-same-steps-in-order"')).match(/<ol[^>]*>([\s\S]*?)<\/ol>/)?.[1]
+    assert.ok(list, 'an <ol> after "The same steps, in order"')
+    assert.equal(list.match(/<li[\s>]/g)?.length, items)
+  })
+})
+
+describe('the sync contract links back', () => {
+  it('in its prose, not only in the navigation', () => {
+    // Docus's navigation and prev/next links carry data-slot; a prose link does not
+    const links = route('/concepts/sync-contract').match(/<a href="\/concepts\/life-of-an-analysis"[^>]*>/g) ?? []
+    assert.ok(links.some(link => !link.includes('data-slot=')), 'a prose link to /concepts/life-of-an-analysis')
+  })
+})
+
+describe('every explanation links to a prerendered page and heading', () => {
+  const targets = [...new Set(Object.values(lifeOfAnAnalysisExplanations).map(explanation => explanation.to))]
+
+  for (const target of targets) {
+    it(target, () => {
+      assert.match(target, /^\/[^#]*(?:#[\w-]+)?$/, 'a route of this site, with an optional anchor')
+      const [path, anchor] = target.split('#') as [string, string | undefined]
+      const html = route(path)
+      if (anchor) {
+        assert.match(html, new RegExp(`<h[1-6][^>]*\\bid="${anchor}"`), `a heading with id "${anchor}" on ${path}`)
+      }
+    })
+  }
+
+  it('reaches the start endpoint\'s Order of the Checks, which five later sections repeat', () => {
+    // A heading repeated on one page gets -1, -2… from its second use, so the
+    // bare anchor is the first one; it must stay under Starting an Analysis
+    const server = route('/packages/nuxt-galaxy/server')
+    const start = server.indexOf('id="starting-an-analysis"')
+    const checks = server.indexOf('id="order-of-the-checks"')
+    const nextSection = server.slice(start + 1).search(/<h2[^>]*\bid="/) + start + 1
+    assert.ok(start > -1 && checks > start && checks < nextSection, 'order-of-the-checks sits inside Starting an Analysis')
+  })
+})

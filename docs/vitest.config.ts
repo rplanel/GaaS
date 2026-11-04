@@ -5,6 +5,8 @@ import { defineVitestConfig } from '@nuxt/test-utils/config'
 // and booting Docus costs every other file several seconds.
 export default defineVitestConfig({
   test: {
+    // scripts/generated.test.mts is node:test, run after generate (docs:check)
+    include: ['test/**/*.test.ts'],
     // As in packages/ui: the forks pool's IPC fails here (errno -122)
     pool: 'threads',
     hookTimeout: 60000

@@ -11,6 +11,9 @@ The documentation site: Docus over Nuxt Content. Docus supplies the pages, layou
 
 The root guide names the checks. Reading their results:
 
+- `pnpm --filter @gaas/docs test` runs vitest on `test/`. `lifeOfAnAnalysis.test.ts` checks the Life of an analysis chart and page against each other and against the code they describe (`packages/nuxt-galaxy/AGENTS.md` says which code). `LifeOfAnAnalysisChart.test.ts` mounts the chart in the Nuxt environment, which boots Docus and takes about 30 s. The chart's nodes and edges are in `app/utils/lifeOfAnAnalysisChart.ts` so that tests can read them.
+- `pnpm docs:check` runs `scripts/generated.test.mts` on `.output/public`, so it needs a `generate` first, and fails without one. It checks the prerendered Life of an analysis page and every link in the chart's explanations, which render only in the browser, where `generate`'s crawler never sees them.
+- Review keeps one behaviour: a keyboard focus pans the chart to its node and a click does not (`:focus-visible`), which needs a real browser's layout.
 - Docus writes a route as a flat `.output/public/<route>.html`, not `<route>/index.html`.
 - `generate` fails with "Exiting due to prerender errors" when any route answers an error (`failOnError` in `nuxt.config.ts`). Without it, a run that answered 500 everywhere exited 0.
 - A run that answers 500 on every route has most likely picked up h3 2.x. `nuxt-og-image`, which Docus pulls in, imports `h3` without declaring it, so it gets whichever h3 the workspace root hoists, and an install over a reused `node_modules` can hoist 2.x. Declaring h3 in this package does not help (#81). Remove every `node_modules` and run `pnpm install --frozen-lockfile` before believing such a result.

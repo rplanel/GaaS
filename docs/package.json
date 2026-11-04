@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "typecheck": "nuxt typecheck",
     "cleandep": "rm -rf node_modules dist .output .data pnpm-lock.yaml",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:generated": "node --test scripts/generated.test.mts"
   },
   "dependencies": {
     "@iconify-json/lucide": "catalog:",
