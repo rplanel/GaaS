@@ -14,7 +14,7 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 ## Dependencies
 
 - Declare a dependency with `catalog:` (or a named catalog such as `catalog:nuxt`) and a workspace package with `workspace:*`.
-- Install with `pnpm install --frozen-lockfile`. Never let the lockfile re-resolve: a plain `pnpm install` or `--lockfile-only` re-resolves far beyond the package you touched, and the workspace's `trustPolicy: no-downgrade` can refuse an unrelated package on the way. To add or bump a dependency, edit `pnpm-lock.yaml` by hand (copy the entry from an importer that already has it), then confirm with `pnpm install --frozen-lockfile` in a tree whose `node_modules` you removed first.
+- Install with `pnpm install --frozen-lockfile`. Never let the lockfile re-resolve: a plain `pnpm install` or `--lockfile-only` re-resolves far beyond the package you touched, and the workspace's `trustPolicy: no-downgrade` can refuse an unrelated package on the way. To add or bump a dependency, edit `pnpm-lock.yaml` by hand: copy the importer entry from an importer that already locks that version, or, for a version nothing locks yet, edit the catalog entry, the importers' `version:` lines, the `packages:` entry (integrity from `npm view <pkg>@<version> dist.integrity`) and its `snapshots:` entry. Then confirm with `pnpm install --frozen-lockfile` in a tree whose `node_modules` you removed first.
 - Change `pnpm-workspace.yaml` only when a ticket asks for it.
 
 ## Before you call work done
@@ -30,7 +30,7 @@ No merge request job checks three areas. When you change one, run its check your
 
 - **`docs/`**: `pnpm --filter @gaas/docs lint` and `pnpm --filter @gaas/docs generate`. `generate` exits 0 even when it prerenders nothing, so read its `Prerendered N routes` line (`docs/AGENTS.md` explains why). The `deploy:docs` job generates the site only after a merge to `main`, where a failure blocks the deploy.
 - **`playground/`**: its typecheck. Run `pnpm --filter gaas-playground exec nuxt prepare`, then `pnpm --filter gaas-playground exec vue-tsc --noEmit`. It already fails on `main`, so take the error count on `main` first and compare.
-- **Root `scripts/`**: their tests run under Node's own runner, through `pnpm release:check` (which also runs the whole `test:packages` sequence) or alone with `node --test 'scripts/*/*.test.mts'`.
+- **Root `scripts/`**: their tests run under Node's own runner, through `pnpm release:check` (which also runs every `test:packages` step after the install) or alone with `node --test 'scripts/*/*.test.mts'`.
 
 Run one build or gate run per checkout at a time. Two builds race on `packages/blendtype/dist`, and the loser's tests fail with `Failed to resolve entry for package "blendtype"`. Give parallel work its own git worktree.
 
@@ -38,7 +38,7 @@ Run one build or gate run per checkout at a time. Two builds race on `packages/b
 
 - Write Conventional Commits (`fix(ui): …`, `feat(nuxt-galaxy): …`, scoped by package). They feed `CHANGELOG.md` at release.
 - GitLab closes an issue when a closing word (`close`, `fix`, `resolve`, `implement`, in any form) comes just before its `#N` in any commit of a merge request. Name an issue a commit does not close with "see #N" or "part of #N".
-- In a breaking commit, put a `Closes #N` line between the `BREAKING CHANGE:` paragraph and any trailer. Without it the changelog prints the trailer as part of the breaking note.
+- In a breaking commit, put the issue reference line (`Part of #N`, or `Closes #N` when the commit closes it) between the `BREAKING CHANGE:` paragraph and any trailer. Any `#N` line ends the note; without one the changelog prints the trailer as part of the breaking note.
 - The pre-commit hook (simple-git-hooks, then lint-staged, which runs `eslint --fix` on staged files per package) stays on. A path marked with `git add -N` makes it fail with `git apply --index null`; `git reset` those paths before you commit.
 
 <!-- evlog:start -->

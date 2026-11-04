@@ -9,7 +9,7 @@ GaaS is in beta: release with `pnpm release:beta` unless the maintainer asks for
 `pnpm release` and `pnpm release:beta` run, in order:
 
 1. `release:check`: the CI gates (build, dev:prepare, lint, typecheck, test) plus the root `scripts/` tests.
-2. `commit-and-tag-version` (configured in `.versionrc.json`): bumps every `package.json` and `codemeta.json`, writes `CHANGELOG.md` from the Conventional Commits since the last tag, commits `chore(release): X` and tags `vX`. The bump comes from the commits; below 1.0 a breaking change is a minor bump. `release:beta` always bumps at patch level: 0.0.4-beta.3 → 0.0.4-beta.4, 0.0.4 → 0.0.5-beta.0.
+2. `commit-and-tag-version` (configured in `.versionrc.json`): bumps the files `.versionrc.json` lists under `bumpFiles` (the root, the three packages and `codemeta.json`; a new package is bumped only once it is listed there), writes `CHANGELOG.md` from the Conventional Commits since the last tag, commits `chore(release): X` and tags `vX`. The bump comes from the commits; below 1.0 a breaking change is a minor bump. `release:beta` always bumps at patch level: 0.0.4-beta.3 → 0.0.4-beta.4, 0.0.4 → 0.0.5-beta.0.
 3. `release:push`: pushes `main` and the release tag alone, atomically, to GitLab, then to the GitHub mirror only if GitLab accepted.
 4. `release:await`: watches the mirror's publish run for that version, and fails if it fails.
 
