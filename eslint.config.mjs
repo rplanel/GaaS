@@ -8,6 +8,9 @@ export default antfu({
     // Agent worktrees are whole checkouts, kept out of git by
     // .git/info/exclude, which the gitignore-based ignores do not read.
     '.claude/worktrees/**',
+    // CI keeps the pnpm store inside the checkout (`store-dir .pnpm-store` in
+    // .gitlab-ci.yml), and its index files are JSON (!226 R1).
+    '.pnpm-store/**',
     'packages/nuxt-galaxy/src/runtime/types/database.ts',
   ],
 }, {
