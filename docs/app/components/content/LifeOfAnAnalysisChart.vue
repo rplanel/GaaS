@@ -36,11 +36,11 @@ const ROW_TOP = 22
 const ROW_MIDDLE = 66
 const ROW_BOTTOM = 110
 
-function x(column: number) {
+function columnX(column: number) {
   return LABEL_WIDTH + column * COLUMN
 }
 
-const LANE_WIDTH = x(18) + NODE_WIDTH + 30
+const LANE_WIDTH = columnX(18) + NODE_WIDTH + 30
 
 const lanes = [
   { id: 'browser', label: 'Browser', y: 0, height: 100 },
@@ -77,68 +77,65 @@ const laneNodes: Node<LaneData>[] = lanes.map((lane, index) => ({
   style: { width: `${LANE_WIDTH}px`, height: `${lane.height}px` }
 }))
 
-const ANALYSIS_PAGE_WIDTH = x(16) - x(10) + NODE_WIDTH
+const ANALYSIS_PAGE_WIDTH = columnX(16) - columnX(10) + NODE_WIDTH
 
 const stepNodes: Node<StepData>[] = [
   // Browser
-  step('form', 'browser', 'Start form submitted', { x: x(0), y: ROW_TOP }),
-  step('page', 'browser', 'Analysis page, which receives the analysis id', { x: x(10), y: ROW_TOP }, {
+  step('form', 'browser', 'Start form submitted', { x: columnX(0), y: ROW_TOP }),
+  step('page', 'browser', 'Analysis page, which receives the analysis id', { x: columnX(10), y: ROW_TOP }, {
     width: ANALYSIS_PAGE_WIDTH,
     bottomHandles: [
       { id: 'sync-request', left: NODE_WIDTH / 2 },
-      { id: 'realtime', left: x(16) - x(10) + NODE_WIDTH / 2 }
+      { id: 'realtime', left: columnX(16) - columnX(10) + NODE_WIDTH / 2 }
     ]
   }),
-  step('results', 'browser', 'Results view, chosen by rung: exact, name-level, app-wide, else generic', { x: x(18), y: ROW_TOP }),
+  step('results', 'browser', 'Results view, chosen by rung: exact, name-level, app-wide, else generic', { x: columnX(18), y: ROW_TOP }),
 
   // GaaS server, in the order the start endpoint runs them
-  step('check-user', 'server', 'Check user', { x: x(1), y: ROW_TOP }),
-  step('check-galaxy', 'server', 'Check Galaxy is up', { x: x(2), y: ROW_TOP }),
-  step('resolve-workflow', 'server', 'Resolve workflow', { x: x(3), y: ROW_TOP }),
-  step('refuse-retired', 'server', 'Refuse a retired version', { x: x(4), y: ROW_TOP }),
-  step('check-datamap', 'server', 'Check the datamap', { x: x(5), y: ROW_TOP }),
-  step('create-history', 'server', 'Create history', { x: x(6), y: ROW_TOP }),
-  step('upload-inputs', 'server', 'Upload input datasets', { x: x(7), y: ROW_TOP }),
-  step('invoke', 'server', 'Invoke the pinned revision', { x: x(8), y: ROW_TOP }),
-  step('record', 'server', 'Record the analysis, its monitoring record and its inputs', { x: x(9), y: ROW_TOP }),
+  step('check-user', 'server', 'Check user', { x: columnX(1), y: ROW_TOP }),
+  step('check-galaxy', 'server', 'Check Galaxy is up', { x: columnX(2), y: ROW_TOP }),
+  step('resolve-workflow', 'server', 'Resolve workflow', { x: columnX(3), y: ROW_TOP }),
+  step('refuse-retired', 'server', 'Refuse a retired version', { x: columnX(4), y: ROW_TOP }),
+  step('check-datamap', 'server', 'Check the datamap', { x: columnX(5), y: ROW_TOP }),
+  step('create-history', 'server', 'Create history', { x: columnX(6), y: ROW_TOP }),
+  step('upload-inputs', 'server', 'Upload input datasets', { x: columnX(7), y: ROW_TOP }),
+  step('invoke', 'server', 'Invoke the pinned revision', { x: columnX(8), y: ROW_TOP }),
+  step('record', 'server', 'Record the analysis, its monitoring record and its inputs', { x: columnX(9), y: ROW_TOP }),
 
   // Supabase. A node sits half a node left of the server step that writes
   // it, so the arrow down from the step clears its neighbours.
-  step('history-row', 'supabase', 'History row', { x: x(6) - 80, y: ROW_TOP }),
-  step('input-datasets', 'supabase', 'Datasets in storage, where inputs come from', { x: x(7) - 80, y: ROW_TOP }),
-  step('analysis-row', 'supabase', 'Analysis row and monitoring record', { x: x(9) - 80, y: ROW_TOP }),
-  step('output-datasets', 'supabase', 'Output datasets in storage', { x: x(14), y: ROW_TOP }),
-  step('realtime', 'supabase', 'Realtime pushes changed analysis and job rows', { x: x(16), y: ROW_BOTTOM }),
+  step('history-row', 'supabase', 'History row', { x: columnX(6) - 80, y: ROW_TOP }),
+  step('input-datasets', 'supabase', 'Datasets in storage, where inputs come from', { x: columnX(7) - 80, y: ROW_TOP }),
+  step('analysis-row', 'supabase', 'Analysis row and monitoring record', { x: columnX(9) - 80, y: ROW_TOP }),
+  step('output-datasets', 'supabase', 'Output datasets in storage', { x: columnX(15), y: ROW_TOP }),
+  step('realtime', 'supabase', 'Realtime pushes changed analysis, job and output rows', { x: columnX(16), y: ROW_BOTTOM }),
 
   // Galaxy. Each node sits half a node right of the server step that makes
   // it, for the same reason. The nodes sit low in their lane so that the
-  // outcome arrow, from the sync task up to the monitoring record, passes
-  // above them instead of along the invocation's arrow to its jobs.
-  step('galaxy-history', 'galaxy', 'History', { x: x(6) + 80, y: 50 }),
-  step('galaxy-datasets', 'galaxy', 'Uploaded datasets', { x: x(7) + 80, y: 50 }),
-  step('galaxy-invocation', 'galaxy', 'Invocation', { x: x(8) + 80, y: 50 }),
-  step('galaxy-jobs', 'galaxy', 'Jobs', { x: x(12) + 40, y: 90 }),
+  // state arrow, from the sync task up to the analysis row, passes above them
+  // instead of along the invocation's arrow to its jobs.
+  step('galaxy-history', 'galaxy', 'History', { x: columnX(6) + 80, y: 50 }),
+  step('galaxy-datasets', 'galaxy', 'Uploaded datasets', { x: columnX(7) + 80, y: 50 }),
+  step('galaxy-invocation', 'galaxy', 'Invocation', { x: columnX(8) + 80, y: 50 }),
+  step('galaxy-jobs', 'galaxy', 'Jobs', { x: columnX(12) + 40, y: 90 }),
 
-  // Sync task: two triggers into the same lane
-  step('sync-request', 'sync', 'Sync request from the analysis page', { x: x(10), y: ROW_TOP }),
-  step('schedule', 'sync', 'Schedule, every 30 s', { x: x(10), y: ROW_BOTTOM }),
-  step('take-lock', 'sync', 'Take the sync lock', { x: x(11), y: ROW_MIDDLE }),
-  step('read-invocation', 'sync', 'Read invocation and jobs', { x: x(12), y: ROW_MIDDLE }),
-  step('update-jobs', 'sync', 'Update changed jobs', { x: x(13), y: ROW_MIDDLE }),
-  step('copy-outputs', 'sync', 'Copy output datasets to storage', { x: x(14), y: ROW_MIDDLE }),
-  step('set-outcome', 'sync', 'Set the outcome on the monitoring record', { x: x(15), y: ROW_MIDDLE }),
-  step('release-lock', 'sync', 'Release the lock', { x: x(16), y: ROW_MIDDLE })
+  // Sync task: two triggers into the same lane, then the steps in the order
+  // `syncAnalysisEffect` (`utils/grizzle/sync/analysis.ts`) runs them
+  step('sync-request', 'sync', 'Sync request from the analysis page', { x: columnX(10), y: ROW_TOP }),
+  step('schedule', 'sync', 'Schedule, every 30 s', { x: columnX(10), y: ROW_BOTTOM }),
+  step('take-lock', 'sync', 'Take the sync lock', { x: columnX(11), y: ROW_MIDDLE }),
+  step('read-invocation', 'sync', 'Read invocation and jobs', { x: columnX(12), y: ROW_MIDDLE }),
+  step('set-outcome', 'sync', 'Set the analysis state; once it ends, the outcome on the monitoring record', { x: columnX(13), y: ROW_MIDDLE }),
+  step('update-jobs', 'sync', 'Update changed jobs', { x: columnX(14), y: ROW_MIDDLE }),
+  step('copy-outputs', 'sync', 'Copy output datasets to storage', { x: columnX(15), y: ROW_MIDDLE }),
+  step('release-lock', 'sync', 'Release the lock', { x: columnX(16), y: ROW_MIDDLE })
 ]
 
 // Lanes first: a child node must come after its parent.
 const nodes: Node[] = [...laneNodes, ...stepNodes]
 
-/**
- * Handle ids on every step node: `l` and `r` on the sides, `t1`–`t3` and
- * `b1`–`b3` at a quarter, half and three quarters along the top and bottom.
- * Every handle is a source and the flow runs in loose mode, so an edge may
- * end on any of them.
- */
+// `sourceHandle` and `targetHandle` are ids from `stepHandles` below, or
+// from a node's own `bottomHandles`.
 function edge(source: string, sourceHandle: string, target: string, targetHandle: string, label?: string): Edge {
   return { id: `${source}->${target}`, source, sourceHandle, target, targetHandle, label }
 }
@@ -172,12 +169,14 @@ const edges: Edge[] = [
   edge('page', 'sync-request', 'sync-request', 't2'),
   edge('sync-request', 'r', 'take-lock', 'l'),
   edge('schedule', 'r', 'take-lock', 'l'),
-  ...chain('take-lock', 'read-invocation', 'update-jobs', 'copy-outputs', 'set-outcome', 'release-lock'),
+  ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-jobs', 'copy-outputs', 'release-lock'),
   edge('read-invocation', 't1', 'galaxy-invocation', 'b2', 'read'),
   edge('read-invocation', 't3', 'galaxy-jobs', 'b2', 'read'),
+  edge('set-outcome', 't2', 'analysis-row', 'b3', 'state, outcome'),
   edge('update-jobs', 't2', 'realtime', 'b1', 'job rows'),
+  edge('copy-outputs', 't1', 'galaxy-jobs', 'b3', 'download'),
   edge('copy-outputs', 't2', 'output-datasets', 'b2'),
-  edge('set-outcome', 't2', 'analysis-row', 'b3', 'outcome'),
+  edge('output-datasets', 'r', 'realtime', 't3', 'output rows'),
   edge('analysis-row', 'b2', 'realtime', 'l', 'analysis row'),
 
   edge('realtime', 't2', 'page', 'realtime', 'pushes changed rows'),
@@ -185,11 +184,11 @@ const edges: Edge[] = [
   edge('output-datasets', 't2', 'results', 'b2', 'read by the view')
 ]
 
-// A lane is a node like the steps inside it. Steps sit one above their lane
-// (vue-flow adds one for a child), so the edges between them get the same
-// height, or the lanes would paint over them.
 const defaultEdgeOptions: DefaultEdgeOptions = {
   type: 'smoothstep',
+  // A lane is a node like the steps inside it, and vue-flow raises a child
+  // one above its parent; edges get the steps' height, or the lanes would
+  // paint over them.
   zIndex: 1,
   markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--ui-text-muted)' },
   style: { stroke: 'var(--ui-text-muted)', strokeWidth: 1.5 },
@@ -199,7 +198,13 @@ const defaultEdgeOptions: DefaultEdgeOptions = {
   labelBgBorderRadius: 4
 }
 
-const sideHandles = [
+/**
+ * Handle ids on every step node: `l` and `r` on the sides, `t1`–`t3` and
+ * `b1`–`b3` at a quarter, half and three quarters along the top and bottom.
+ * Every handle is a source and the flow runs in loose mode, so an edge may
+ * end on any of them.
+ */
+const stepHandles = [
   { id: 'l', position: Position.Left, style: {} },
   { id: 'r', position: Position.Right, style: {} },
   { id: 't1', position: Position.Top, style: { left: '25%' } },
@@ -210,8 +215,8 @@ const sideHandles = [
   { id: 'b3', position: Position.Bottom, style: { left: '75%' } }
 ]
 
-// Tall enough for every lane at the opening zoom; the controls fit the whole
-// chart in view.
+// At this zoom every lane fits the frame's 560 px height and the labels stay
+// readable; the controls' frame button fits the whole chart in view.
 const OPENING_ZOOM = 0.75
 </script>
 
@@ -247,7 +252,7 @@ const OPENING_ZOOM = 0.75
           <div class="step">
             {{ data.label }}
             <Handle
-              v-for="handle in sideHandles"
+              v-for="handle in stepHandles"
               :id="handle.id"
               :key="handle.id"
               type="source"

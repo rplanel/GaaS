@@ -231,6 +231,7 @@ find . -name "*.html" -exec grep -l "404" {} \;  # Check for broken refs
 - **DO**: Update `llms.sections` in config when adding sections
 - **DO**: Use @nuxt/ui components for consistent styling
 - **DON'T**: Add executable code (this is docs, not library)
+- **DO**: Put a component a page needs in `app/components/content/`, where MDC finds it (for example `LifeOfAnAnalysisChart.vue`, the vue-flow chart on the Life of an analysis page)
 - **DON'T**: Import from workspace packages (docs are standalone)
 - **DON'T**: Commit build artifacts (.output, dist)
 - **DON'T**: Use large binary assets in public/
