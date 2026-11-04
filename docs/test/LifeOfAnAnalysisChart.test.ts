@@ -1,13 +1,13 @@
 // @vitest-environment nuxt
 /**
- * The Life of an analysis chart's behaviour (#220, !225 review R1, R3–R5,
- * R7): a node opens its explanation, Close and Escape close it, the focus
- * goes back to the node, each node is one tab stop, and the chart stays
- * read-only.
+ * The Life of an analysis chart's behaviour (#220, !225 review R1, R3–R7):
+ * every arrow ends on a handle the chart draws, a node opens its
+ * explanation and its link, Close and Escape close it, the focus goes back
+ * to the node, a keyboard focus pans the chart and a click does not, each
+ * node is one tab stop, and the chart stays read-only.
  *
- * Not covered: a keyboard focus pans the chart and a click does not (R6).
- * That needs `:focus-visible` and a measured layout, which happy-dom has
- * neither of, so it stays for review (docs/AGENTS.md).
+ * Not covered: a focused node already in view does not pan. happy-dom lays
+ * nothing out, so every node is out of view (docs/AGENTS.md).
  */
 import type { VueWrapper } from '@vue/test-utils'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -15,7 +15,7 @@ import { useVueFlow } from '@vue-flow/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import LifeOfAnAnalysisChart from '../app/components/content/LifeOfAnAnalysisChart.vue'
-import { lifeOfAnAnalysisNodes } from '../app/utils/lifeOfAnAnalysisChart'
+import { lifeOfAnAnalysisEdges, lifeOfAnAnalysisNodes } from '../app/utils/lifeOfAnAnalysisChart'
 import { lifeOfAnAnalysisExplanations } from '../app/utils/lifeOfAnAnalysisExplanations'
 
 const stepIds = lifeOfAnAnalysisNodes.filter(node => node.type === 'step').map(node => node.id)
@@ -40,6 +40,10 @@ function stepButton(id: string): HTMLButtonElement | null {
   return stepNode(id)?.querySelector<HTMLButtonElement>('.step-button') ?? null
 }
 
+function flow() {
+  return useVueFlow('life-of-an-analysis')
+}
+
 function panel(): HTMLElement | null {
   return document.getElementById('life-of-an-analysis-explanation')
 }
@@ -53,7 +57,11 @@ describe('a node\'s explanation', () => {
   it.each(stepIds.map(id => [id]))('%s opens its own, and says so', async (id) => {
     await open(id)
     expect(panel()!.querySelector('h3')!.textContent!.trim()).toBe(stepButton(id)!.textContent!.trim())
-    expect(panel()!.textContent).toContain(lifeOfAnAnalysisExplanations[id as keyof typeof lifeOfAnAnalysisExplanations].text)
+    const explanation = lifeOfAnAnalysisExplanations[id as keyof typeof lifeOfAnAnalysisExplanations]
+    expect(panel()!.textContent).toContain(explanation.text)
+    // The link as drawn, anchor and all: the data's `to` is checked against
+    // the generated site by docs:check
+    expect(panel()!.querySelector('a')!.getAttribute('href')).toBe(explanation.to)
     expect(stepButton(id)!.getAttribute('aria-expanded')).toBe('true')
     expect(document.activeElement).toBe(panel())
   })
@@ -92,6 +100,43 @@ describe('a node\'s explanation', () => {
   })
 })
 
+describe('a node that gets the focus', () => {
+  /**
+   * happy-dom never matches `:focus-visible`, so the button says it does,
+   * as a keyboard focus would make it. Its zero layout puts every node out
+   * of view, so a focus that pans moves the viewport.
+   */
+  async function focus(id: string, { keyboard }: { keyboard: boolean }) {
+    const button = stepButton(id)!
+    const matches = button.matches.bind(button)
+    button.matches = (selector: string) => selector === ':focus-visible' ? keyboard : matches(selector)
+    const before = { ...flow().getViewport() }
+    button.dispatchEvent(new FocusEvent('focus'))
+    return before
+  }
+
+  it('pans the chart to it on a keyboard focus', async () => {
+    const before = await focus('release-lock', { keyboard: true })
+    await vi.waitFor(() => expect(flow().getViewport()).not.toEqual(before))
+  })
+
+  it('leaves the chart where it is on a click\'s focus', async () => {
+    const before = await focus('release-lock', { keyboard: false })
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(flow().getViewport()).toEqual(before)
+  })
+})
+
+describe('every arrow ends on a handle the chart draws', () => {
+  // The data test checks each edge names a handle in the data; this one
+  // that the component draws it, and a lane draws none
+  it.each(lifeOfAnAnalysisEdges.map(edge => [edge.id, edge] as const))('%s', (_, edge) => {
+    for (const [node, handle] of [[edge.source, edge.sourceHandle], [edge.target, edge.targetHandle]]) {
+      expect(stepNode(node!)?.querySelector(`.vue-flow__handle[data-handleid="${handle}"]`), `${handle} on ${node}`).not.toBeNull()
+    }
+  })
+})
+
 describe('the failure nodes', () => {
   it('draws the failure nodes as failures, and no other', () => {
     const failures = lifeOfAnAnalysisNodes.filter(node => node.data?.failure).map(node => node.id)
@@ -119,9 +164,15 @@ describe('the chart stays read-only', () => {
   })
 
   it('cannot connect, update or delete', () => {
-    const flow = useVueFlow('life-of-an-analysis')
-    expect(flow.nodesConnectable.value).toBe(false)
-    expect(flow.edgesUpdatable.value).toBe(false)
-    expect(flow.deleteKeyCode.value).toBeNull()
+    expect(flow().nodesConnectable.value).toBe(false)
+    expect(flow().edgesUpdatable.value).toBe(false)
+    expect(flow().deleteKeyCode.value).toBeNull()
+  })
+
+  it('makes no arrow a tab stop', () => {
+    expect(flow().edgesFocusable.value).toBe(false)
+    const edges = document.querySelectorAll('.vue-flow__edge')
+    expect(edges.length).toBe(lifeOfAnAnalysisEdges.length)
+    expect([...edges].filter(edge => edge.getAttribute('tabindex') !== null)).toEqual([])
   })
 })

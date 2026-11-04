@@ -39,6 +39,12 @@ const syncSource = (() => {
 })()
 const page = read(join(ROOT, 'docs/content/2.concepts/2.life-of-an-analysis.md'))
 const chartComponent = read(join(ROOT, 'docs/app/components/content/LifeOfAnAnalysisChart.vue'))
+const keepItTrue = (() => {
+  const agents = read(join(ROOT, 'packages/nuxt-galaxy/AGENTS.md'))
+  const start = indexOfMarker(agents, '## Keep the Life of an analysis page true', 'packages/nuxt-galaxy/AGENTS.md')
+  const end = agents.indexOf('\n## ', start + 1)
+  return agents.slice(start, end > -1 ? end : undefined)
+})()
 
 type StepNode = Node<LifeOfAnAnalysisStepData>
 
@@ -229,7 +235,7 @@ describe('the start endpoint\'s failure paths', () => {
   it('draws every failure arrow dashed, in the error colour', () => {
     expect(LIFE_OF_AN_ANALYSIS_FAILURE_COLOUR).toBe('var(--ui-error)')
     for (const edge of failureEdges) {
-      expect(edge.style, edge.id).toMatchObject({ stroke: LIFE_OF_AN_ANALYSIS_FAILURE_COLOUR, strokeDasharray: expect.any(String) })
+      expect(edge.style, edge.id).toMatchObject({ stroke: LIFE_OF_AN_ANALYSIS_FAILURE_COLOUR, strokeDasharray: expect.stringMatching(/^\d+(?:[ ,]+\d+)+$/) })
       expect(edge.markerEnd, edge.id).toMatchObject({ color: LIFE_OF_AN_ANALYSIS_FAILURE_COLOUR })
     }
   })
@@ -269,6 +275,14 @@ describe('the sync task lane follows syncAnalysisEffect', () => {
     }
   })
 
+  it('returns from copying a step\'s outputs to the next step\'s jobs, as its loop does', () => {
+    // Inside the loop, each step's jobs are recorded, then its outputs copied
+    const loop = indexOfMarker(syncSource, 'for (const step of invocation.steps', 'syncAnalysisEffect')
+    const body = syncSource.slice(loop)
+    expect(indexOfMarker(body, 'recordStepJob(', 'the per-step loop')).toBeLessThan(indexOfMarker(body, 'syncOutputDatasetEffect(', 'the per-step loop'))
+    expect(edgesFrom('copy-outputs', 'update-jobs').map(edge => edge.label)).toEqual(['next step'])
+  })
+
   it('chains the steps, ending on the release', () => {
     const ids = [...SYNC_STEPS.map(step => step.id), 'release-lock']
     for (const [index, id] of ids.slice(1).entries()) {
@@ -297,8 +311,8 @@ describe('the chart takes its colours from the theme', () => {
     )
   }
 
-  it('uses theme tokens on every edge', () => {
-    const used = [...lifeOfAnAnalysisEdges, lifeOfAnAnalysisDefaultEdgeOptions].flatMap(colours)
+  it('uses theme tokens on every node and edge', () => {
+    const used = [...lifeOfAnAnalysisNodes, ...lifeOfAnAnalysisEdges, lifeOfAnAnalysisDefaultEdgeOptions].flatMap(colours)
     expect(used.length).toBeGreaterThan(0)
     for (const colour of used) {
       expect(colour).toMatch(/^var\(--ui-[a-z-]+\)$/)
@@ -316,6 +330,48 @@ describe('the chart takes its colours from the theme', () => {
     // Template and style alike: a colour can sit in an attribute (`pattern-color`)
     const literals = [...chartComponent.matchAll(/#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch)a?\([^)]*\)/gi)].map(([match]) => match)
     expect(literals).toEqual(['rgb(0 0 0 / 0.12)'])
+  })
+
+  it('gives every colour in the component as a theme token, named colours included', () => {
+    // Each colour-bearing CSS declaration, and each `*-color` attribute
+    const declarations = [
+      ...[...chartComponent.matchAll(/^\s*([a-z-]+)\s*:\s*([^;{]+);/gm)]
+        .filter(([, property]) => /^(?:color|background(?:-color)?|fill|stroke|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|box-shadow)$/.test(property!)),
+      ...chartComponent.matchAll(/\s([a-z-]*color)="([^"]*)"/g)
+    ].map(([, property, value]) => ({ property: property!, value: value!.trim() }))
+    expect(declarations.length).toBeGreaterThan(10)
+    const COLOURLESS = new Set(['solid', 'dashed', 'dotted', 'transparent', 'inherit', 'currentcolor', 'none'])
+    // A Nuxt UI component's `color` prop takes the theme's semantic colours
+    const NUXT_UI_COLOURS = new Set(['primary', 'secondary', 'success', 'info', 'warning', 'error', 'neutral'])
+    for (const { property, value } of declarations) {
+      if (property === 'color' && NUXT_UI_COLOURS.has(value)) {
+        continue
+      }
+      const words = value
+        .replace(/var\(--ui-[a-z-]+\)/g, '')
+        .replace(/rgb\(0 0 0 \/ 0\.12\)/g, '')
+        .replace(/-?\d*\.?\d+(?:px|%|rem|em)?/g, '')
+        .match(/[a-z]+/gi) ?? []
+      expect(words.filter(word => !COLOURLESS.has(word.toLowerCase())), `${property}: ${value}`).toEqual([])
+    }
+  })
+})
+
+describe('nuxt-galaxy\'s AGENTS.md sends a change here', () => {
+  // Its keep-it-true section is what tells someone changing the handler or
+  // the sync to update the page; it must name what this test reads
+  it.each([
+    'api/db/analyses.post.ts',
+    '`statuses` map',
+    'the 401',
+    'utils/httpError.ts',
+    'utils/grizzle/sync/analysis.ts',
+    'docs/content/2.concepts/2.life-of-an-analysis.md',
+    'docs/app/utils/lifeOfAnAnalysisChart.ts',
+    'docs/app/components/content/LifeOfAnAnalysisChart.vue',
+    'docs/app/utils/lifeOfAnAnalysisExplanations.ts'
+  ].map(name => [name]))('names %s', (name) => {
+    expect(keepItTrue).toContain(name)
   })
 })
 

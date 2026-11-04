@@ -105,6 +105,17 @@ describe('CI and release:check run the same gates', () => {
     assert.deepEqual(ciSteps, ['pnpm install --frozen-lockfile', ...releaseSteps])
   })
 
+  for (const [script, docsScript] of [['docs:generate', 'generate'], ['docs:check', 'test:generated']] as const) {
+    it(`${script} runs @gaas/docs's ${docsScript}`, () => {
+      // A filter that matches nothing exits 0, so the step would check nothing
+      const docs = projects.find(project => project.name === '@gaas/docs')!
+      assert.ok(docs.scripts[docsScript], `@gaas/docs has a ${docsScript} script`)
+      const reached = filteredSteps(script)
+        .some(step => step.script === docsScript && step.filters.some(filter => matches(filter, docs)))
+      assert.ok(reached, `pnpm ${script} does not reach ${docs.dir}'s ${docsScript}`)
+    })
+  }
+
   it('checks the generated docs right after generating them', () => {
     // docs:check reads docs/.output, which only docs:generate writes (#220)
     assert.match(rootScripts['release:check']!, /&& pnpm run docs:generate && pnpm run docs:check$/)
