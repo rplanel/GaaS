@@ -46,7 +46,7 @@ pnpm test                                   # Vitest
 
 ### Release
 ```bash
-pnpm release:publish                        # Manual fallback only: the GitHub mirror publishes (root AGENTS.md, ADR 0006)
+pnpm release:publish                        # Manual fallback only: the GitHub mirror publishes (docs/agents/release.md, ADR 0006)
 pnpm cleandep                              # Clean node_modules + generated files
 ```
 

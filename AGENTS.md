@@ -9,7 +9,7 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 - **gaas-cli** (`packages/gaas-cli`) is a Python project managed with uv. It sits outside the pnpm workspace, and no `pnpm` command reaches it.
 - **Each package has its own `AGENTS.md`.** Read it before working in that package.
 - **Scripts and dependency catalogs** live in `package.json` and `pnpm-workspace.yaml`. Read them there. Keep one package's behaviour in that package's scripts, reached from the root with a filter. Change the root `release*` scripts only with a ticket or an ADR (ADR 0006).
-- **There is no production deployment**, only throwaway development environments. A schema change is a drop-and-republish: write no backfill and no production seed.
+- **There is no production deployment**, only throwaway development environments. A schema change is a drop-and-republish, with no data to backfill or seed.
 
 ## Dependencies
 
@@ -26,9 +26,9 @@ CI is GitLab (`.gitlab-ci.yml`); `.github/workflows/` holds only the mirror's pu
 
 To run one package's script, filter by package name: `pnpm --filter nuxt-galaxy lint`. A `--filter ./path` resolves against the current directory, and a filter that matches nothing prints "No projects matched the filters" and exits 0, so check the output for the `> <package> <script>` line.
 
-CI leaves three areas unchecked. When you change one, run its check yourself:
+No merge request job checks three areas. When you change one, run its check yourself:
 
-- **`docs/`**: `pnpm --filter @gaas/docs lint` and `pnpm --filter @gaas/docs generate`. `generate` exits 0 even when it prerenders nothing, so read its `Prerendered N routes` line (`docs/AGENTS.md` explains why).
+- **`docs/`**: `pnpm --filter @gaas/docs lint` and `pnpm --filter @gaas/docs generate`. `generate` exits 0 even when it prerenders nothing, so read its `Prerendered N routes` line (`docs/AGENTS.md` explains why). The `deploy:docs` job generates the site only after a merge to `main`, where a failure blocks the deploy.
 - **`playground/`**: its typecheck. Run `pnpm --filter gaas-playground exec nuxt prepare`, then `pnpm --filter gaas-playground exec vue-tsc --noEmit`. It already fails on `main`, so take the error count on `main` first and compare.
 - **Root `scripts/`**: their tests run under Node's own runner, through `pnpm release:check` (which also runs the whole `test:packages` sequence) or alone with `node --test 'scripts/*/*.test.mts'`.
 
@@ -40,8 +40,6 @@ Run one build or gate run per checkout at a time. Two builds race on `packages/b
 - GitLab closes an issue when a closing word (`close`, `fix`, `resolve`, `implement`, in any form) comes just before its `#N` in any commit of a merge request. Name an issue a commit does not close with "see #N" or "part of #N".
 - In a breaking commit, put a `Closes #N` line between the `BREAKING CHANGE:` paragraph and any trailer. Without it the changelog prints the trailer as part of the breaking note.
 - The pre-commit hook (simple-git-hooks, then lint-staged, which runs `eslint --fix` on staged files per package) stays on. A path marked with `git add -N` makes it fail with `git apply --index null`; `git reset` those paths before you commit.
-
-## Logging
 
 <!-- evlog:start -->
 ## Logging
@@ -78,7 +76,7 @@ evlog. It logs through its own `BlendTypeLogger` context tag, which
 
 - Issues and merge requests live on GitLab (`gaas/GaaS` on gitlab.pasteur.fr, the `origin` remote); use `glab`. Commands are in `docs/agents/issue-tracker.md`.
 - Triage uses five labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` (`docs/agents/triage-labels.md`).
-- Before you open a merge request or write its description, load the `pr-writing` skill and follow it.
+- Before you open a merge request or write its description, load the `pr-writing` skill and follow it. It ships with the repo (`.agents/skills/`, pinned in `skills-lock.json`); update it with `pnpm dlx skills update -p pr-writing`.
 - GitHub (`rplanel/GaaS`) is a mirror that moves only at release. Leave Renovate's pull requests there unmerged: take a wanted update as a GitLab merge request.
 
 ## Release

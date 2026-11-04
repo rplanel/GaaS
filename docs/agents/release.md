@@ -13,13 +13,13 @@ GaaS is in beta: release with `pnpm release:beta` unless the maintainer asks for
 3. `release:push`: pushes `main` and the release tag alone, atomically, to GitLab, then to the GitHub mirror only if GitLab accepted.
 4. `release:await`: watches the mirror's publish run for that version, and fails if it fails.
 
-Nothing is published from your machine (ADR 0006). The tag starts the mirror's `publish` workflow (`.github/workflows/publish.yml`), which publishes the three packages to npm through trusted publishing: no token, no passkey. The release scripts under `scripts/release/` are plain Node and need Node 22.18 or later, which strips their types.
+Nothing is published from your machine (ADR 0006). The tag starts the mirror's `publish` workflow (`.github/workflows/publish.yml`), which publishes the three packages to npm through trusted publishing (no token, no passkey): a `vX.Y.Z-beta.N` tag under the `beta` dist-tag, a `vX.Y.Z` tag under `latest`. The release scripts under `scripts/release/` are plain Node and need Node 22.18 or later, which strips their types.
 
 To preview, run `pnpm release:dry-run` or `pnpm release:beta:dry-run`. They write nothing.
 
 ## Before you start
 
-- Only one build, gate run or release runs in a checkout at a time: two builds race on `packages/blendtype/dist`, and the loser's tests fail with `Failed to resolve entry for package "blendtype"`. Check with `ps` that no other session is running gates in the checkout.
+- Check with `ps` that no other session is building or running gates in the checkout: one build per checkout (see `AGENTS.md`).
 - Unstage everything. The release commit sweeps the whole index, not just the files it bumped. Untracked and unstaged files stay out.
 
 ## Pitfalls

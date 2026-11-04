@@ -183,7 +183,7 @@ pnpm exec nuxt-galaxy-seed --help                    # every option
 ### Release
 ```bash
 pnpm prepack                                # Build module (dev:prepare + nuxt-module-build)
-pnpm release:publish                        # Manual fallback only: the GitHub mirror publishes (root AGENTS.md, ADR 0006)
+pnpm release:publish                        # Manual fallback only: the GitHub mirror publishes (docs/agents/release.md, ADR 0006)
 ```
 
 ### CLI Binary
