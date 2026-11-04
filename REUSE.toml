@@ -30,6 +30,12 @@ SPDX-FileCopyrightText = "2026 HugoRCD"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
+path = ".agents/skills/pr-writing/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 HugoRCD"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
 path = [
   ".agents/skills/attach-db/**",
   ".agents/skills/duckdb-docs/**",
