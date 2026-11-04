@@ -15,7 +15,7 @@ uv run black src/                # format
 
 CI runs neither Ruff nor Black, only the tests. Run both before you hand work over.
 
-The `meili` commands read `MEILI_HOST` and `MEILI_MASTER_KEY`, and the `biblio` commands `GAAS_ZOTERO_API_KEY`, `GAAS_ZOTERO_LIBRARY_ID` and `GAAS_ZOTERO_COLLECTION_ID`, through Typer's `envvar=`, so a flag on the command line wins.
+The `meili` commands read `MEILI_HOST` and `MEILI_MASTER_KEY`, and the `biblio` commands `GAAS_ZOTERO_API_KEY`, `GAAS_ZOTERO_LIBRARY_ID` and `GAAS_ZOTERO_COLLECTION_ID`, through Typer's `envvar=`: a value given on the command line wins, as an option (`--key`) or, for the library and collection IDs, as a positional argument. Importing `biblio`, which every command does, also calls `load_dotenv()`, so the nearest `.env` in or above `src/gaas_cli/biblio/` sets any of them, `MEILI_*` included.
 
 ## Testing
 

@@ -6,14 +6,14 @@ The Galaxy API client, on Effect. It is published to npm on its own, so it has t
 
 Each Galaxy call comes as a pair, as in `src/workflows.ts`:
 
-- `<name>Effect(…)` yields `GalaxyFetch`, fails with the domain's tagged error from `src/errors.ts` (its message from `formatErrorMessage`, its status from `extractStatusCode`, the caught error as `cause`). A read ends in `withRetry`. A write (a POST or DELETE) runs once, because a retried write can land twice in Galaxy.
+- `<name>Effect(…)` yields `GalaxyFetch`, fails with the domain's tagged error from `src/errors.ts` (its message from `formatErrorMessage`, its status from `extractStatusCode`, the caught error as `cause`). A read ends in `withRetry`, once: an effect that calls another read inherits its retries, and a second `withRetry` around it multiplies them. A write (a POST or DELETE) runs once, because a retried write can land twice in Galaxy. `test/retries.test.ts` holds every operation to this; add a new one to its lists.
 - `<name>(…, layer)` is the Promise wrapper for callers outside Effect: it takes a `Layer<GalaxyFetch>` (a host builds one with `makeGalaxyLayer`), applies `toGalaxyServiceUnavailable`, provides the layer and runs the effect.
 
 Export a new module from `src/index.ts`, which is the package's whole public surface.
 
 ## Runtime and logging
 
-- No runtime import of a Node built-in. A type-only import, such as `import type { Buffer } from 'node:buffer'` in `histories.ts`, is erased and fine.
+- Import a Node built-in for its types only (`import type { Buffer } from 'node:buffer'` in `histories.ts`), since the import is then erased. Lint refuses a value import of a `node:` module under `src/`.
 - Log through `blendTypeLog` (`src/logger.ts`), which reaches the host's `BlendTypeLogger`. `Effect.log*` and `Console` go around the host's logger. The `Console.log` calls left in `histories.ts` predate the tag; migrate one when you touch it.
 
 `README.md`'s `<!-- automd -->` blocks are generated: `pnpm lint:fix` rewrites them.

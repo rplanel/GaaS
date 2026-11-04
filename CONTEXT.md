@@ -85,7 +85,7 @@ The part of a request to start an analysis that says which dataset goes to which
 _Avoid_: Inputs object, input mapping, dataset map
 
 **Start form**:
-The form a user fills to start an analysis of one workflow: a dataset for each input, a value for any parameter they change from the saved one, and a name. It refuses what the Galaxy release would refuse before anything is sent. In `@gaas/ui` it is the workflow's run page; in the second UI that proves `nuxt-galaxy` stands alone (ADR 0009), it is `/start`.
+The form a user fills to start an analysis of one workflow: a dataset for each input, a value for any parameter they change from the saved one, and a name. It refuses what the Galaxy release would refuse before anything is sent. In `@gaas/ui` it is the workflow's run panel, shown on the workflow's run page and, filled from a copied analysis, on that analysis's rerun page; in the second UI that proves `nuxt-galaxy` stands alone (ADR 0009), it is `/start`.
 _Avoid_: Invoke form, run form, launch form
 
 **Sync**:
