@@ -201,11 +201,15 @@ function versionActionPrelude(event: H3Event<EventHandlerRequest>) {
  * own fault class, with the same words every act gives it. An act that reads
  * a code of its own (the publish's unique constraint, the delete's foreign
  * key) decides it before this, since it has a sentence of its own.
+ *
+ * The fault is a type parameter rather than the union of the three acts'
+ * classes, so each act's error union stays its own: a `statuses` key naming
+ * another act's fault stays a compile error, as `toHttpError` promises.
  */
-function writeRefusal(
+function writeRefusal<F>(
   error: { readonly code?: string | null, readonly message: string },
-  fault: (message: string) => UpdateWorkflowError | DeleteWorkflowError | InsertWorkflowError,
-): ForbiddenError | UpdateWorkflowError | DeleteWorkflowError | InsertWorkflowError {
+  fault: (message: string) => F,
+): ForbiddenError | F {
   if (error.code === '42501') {
     return new ForbiddenError({ message: 'Permission denied' })
   }
