@@ -1,7 +1,9 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
 import type { GalaxyDataset, GalaxyHistoryDetailed, GalaxyInvocation, GalaxyVersion, GalaxyWorkflow, GalaxyWorkflowExport, InvocationJobsSummary, ShowFullJobResponse } from 'blendtype'
 import type { Context } from 'effect'
 import type { EventHandlerRequest, H3Event } from 'h3'
 import type { Mock } from 'vitest'
+import type { Database } from '../../src/runtime/types/database'
 import { GalaxyApiError, GalaxyFetch } from 'blendtype'
 import { Effect, Exit, Layer } from 'effect'
 import { expect, vi } from 'vitest'
@@ -620,6 +622,323 @@ export function createMockSupabaseClient(overrides?: {
     storage: {
       from: vi.fn(() => storageChain),
     },
+  }
+}
+
+// ============================================================================
+// Stateful Supabase double
+// ============================================================================
+
+/** A row as Postgres holds it: `timestamptz` read back with an explicit offset. */
+export type SupabaseRow = Record<string, unknown>
+
+/** A query the stateful double was asked to run against one table. */
+type StatefulAction = 'select' | 'insert' | 'update' | 'delete'
+
+/** What `createStatefulSupabase` hands back. */
+export interface StatefulSupabase {
+  /** The rows a table holds now; `delete` replaces the array it stored. */
+  rows: (table: string) => SupabaseRow[]
+  /**
+   * The argument lists the double saw, keyed by chain method — `from`, `eq`,
+   * `update`, `delete`, … — in call order, for the assertions a test cannot
+   * make against the rows alone.
+   */
+  calls: Record<string, unknown[][]>
+  supabase: SupabaseClient<Database>
+}
+
+/** Reads `column` out of `row`, following a dot into an embedded row (`datasets.galaxy_id`). */
+function rowValue(row: SupabaseRow, column: string): unknown {
+  return column.split('.').reduce<unknown>(
+    (value, key) => (value === null || value === undefined ? undefined : (value as SupabaseRow)[key]),
+    row,
+  )
+}
+
+/** A PostgREST value, as the `or(...)` grammar writes it. */
+function postgrestValue(raw: string): unknown {
+  if (raw === 'true')
+    return true
+  if (raw === 'false')
+    return false
+  if (raw === 'null')
+    return null
+  return raw
+}
+
+/** Orders two non-null values as Postgres would: numbers numerically, the rest as strings. */
+function compareValues(left: unknown, right: unknown): number {
+  if (typeof left === 'number' && typeof right === 'number')
+    return left - right
+  const a = String(left)
+  const b = String(right)
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** One condition of a PostgREST `or(...)` group. */
+interface OrCondition {
+  column: string
+  satisfies: (value: unknown) => boolean
+}
+
+/**
+ * Splits a PostgREST filter on the commas that separate conditions, not the
+ * ones inside an `in.(…)` list.
+ */
+function splitOrConditions(filter: string): string[] {
+  const conditions: string[] = []
+  let depth = 0
+  let current = ''
+  for (const character of filter) {
+    if (character === '(')
+      depth++
+    if (character === ')')
+      depth--
+    if (character === ',' && depth === 0) {
+      conditions.push(current)
+      current = ''
+    }
+    else {
+      current += character
+    }
+  }
+  conditions.push(current)
+  return conditions
+}
+
+/** Reads one `column.operator.value` condition of a PostgREST `or(...)` group. */
+function parseOrCondition(condition: string): OrCondition {
+  const firstDot = condition.indexOf('.')
+  const secondDot = condition.indexOf('.', firstDot + 1)
+  if (firstDot === -1 || secondDot === -1) {
+    throw new Error(`the stateful Supabase double cannot read the or-condition \`${condition}\``)
+  }
+  const column = condition.slice(0, firstDot)
+  const operator = condition.slice(firstDot + 1, secondDot)
+  const raw = condition.slice(secondDot + 1)
+
+  if (operator === 'in') {
+    const list = raw.replace(/^\(/, '').replace(/\)$/, '').split(',')
+    return { column, satisfies: value => list.includes(String(value)) }
+  }
+
+  const expected = postgrestValue(raw)
+  switch (operator) {
+    // Only what the batch page issues inside `or(...)`: `is_sync.eq.false`,
+    // `state.in.(…)`, `next_sync_at.is.null`, `next_sync_at.lte.…`. A new
+    // operator refuses by name, like a new table.
+    case 'eq': return { column, satisfies: value => value === expected }
+    case 'is': return { column, satisfies: value => (expected === null ? value === null || value === undefined : value === expected) }
+    case 'lte': return { column, satisfies: value => value != null && compareValues(value, expected) <= 0 }
+    default:
+      throw new Error(`the stateful Supabase double cannot read the or-condition \`${condition}\``)
+  }
+}
+
+/**
+ * A Supabase double that stores what it is given and answers from it.
+ *
+ * It answers by table and filter rather than by position, so a query added
+ * anywhere in the path under test shifts no other answer (#108). Only what
+ * the sync path asks of it: `eq` (a dotted column names an embedded row),
+ * `neq`, `not`, PostgREST `or(...)` groups (the `eq`, `in`, `is` and `lte`
+ * the batch page issues), `order`, `limit`, `range`,
+ * whole-row selects, serial ids on insert, and a merge on update —
+ * `select()` projects nothing, since a caller reading a column it did not
+ * ask for is not a failure worth modelling here.
+ *
+ * A table the double was not seeded with is refused rather than answered
+ * with an empty result that reads as absent data — the trap !148 closed in
+ * `analysis.test.ts`. `sync_locks` and `analysis_monitoring` need no seed:
+ * the double holds them empty, since the lock and the monitoring outcome
+ * are parts of every sync. Tables are keyed by name across schemas, so the
+ * storage schema's `objects` is seeded as `objects`.
+ *
+ * `options.rpc` answers one `rpc` call per entry, in call order, and refuses
+ * once the list runs out; without it every call is granted, which is what
+ * `acquire_sync_lock` does. `options.failures` makes one write fail, keyed
+ * `'<table>:<insert | update | delete>'` and consumed by the first write
+ * that matches — keyed by table and action rather than by position, for
+ * the same reason as the answers.
+ */
+export function createStatefulSupabase(
+  tables: Record<string, SupabaseRow[]>,
+  options?: {
+    rpc?: Array<{ data: unknown, error: unknown }>
+    failures?: Record<string, { message: string }>
+  },
+): StatefulSupabase {
+  const store: Record<string, SupabaseRow[]> = { sync_locks: [], analysis_monitoring: [], ...tables }
+  const calls: Record<string, unknown[][]> = {}
+  const failures = { ...options?.failures }
+  let nextId = 100
+  let rpcIndex = 0
+
+  const rowsOf = (table: string) => (store[table] ??= [])
+  const recordCall = (method: string, ...args: unknown[]) => {
+    (calls[method] ??= []).push(args)
+  }
+
+  const table = (name: string) => {
+    if (!(name in store)) {
+      throw new Error(`the stateful Supabase double holds no \`${name}\` table to answer from`)
+    }
+
+    const filters: Array<(row: SupabaseRow) => boolean> = []
+    const orGroups: OrCondition[][] = []
+    let action: StatefulAction = 'select'
+    let payload: SupabaseRow | SupabaseRow[] = {}
+    let orderedBy: { column: string, ascending: boolean } | null = null
+    let limitCount: number | null = null
+    let rangeWindow: [number, number] | null = null
+
+    const matches = (row: SupabaseRow) =>
+      filters.every(filter => filter(row))
+      && orGroups.every(group => group.some(({ column, satisfies }) => satisfies(rowValue(row, column))))
+
+    const run = (): { data: SupabaseRow[] | null, error: unknown } => {
+      if (action !== 'select') {
+        const failure = failures[`${name}:${action}`]
+        if (failure) {
+          delete failures[`${name}:${action}`]
+          return { data: null, error: failure }
+        }
+      }
+      const allRows = rowsOf(name)
+      switch (action) {
+        case 'insert': {
+          const values = (Array.isArray(payload) ? payload : [payload]).map(row => ({ id: nextId++, ...row }))
+          allRows.push(...values)
+          return { data: values, error: null }
+        }
+        case 'update': {
+          for (const row of allRows.filter(matches)) Object.assign(row, payload)
+          return { data: null, error: null }
+        }
+        case 'delete': {
+          store[name] = allRows.filter(row => !matches(row))
+          return { data: null, error: null }
+        }
+        case 'select': {
+          let rows = allRows.filter(matches)
+          if (orderedBy) {
+            const { column, ascending } = orderedBy
+            rows = [...rows].sort((left, right) => {
+              const a = rowValue(left, column)
+              const b = rowValue(right, column)
+              if (a === b)
+                return 0
+              // Nulls last, as Postgres puts them under an ascending sort
+              if (a === null || a === undefined)
+                return 1
+              if (b === null || b === undefined)
+                return -1
+              const comparison = compareValues(a, b)
+              return ascending ? comparison : -comparison
+            })
+          }
+          if (rangeWindow)
+            rows = rows.slice(rangeWindow[0], rangeWindow[1] + 1)
+          if (limitCount !== null)
+            rows = rows.slice(0, limitCount)
+          return { data: rows, error: null }
+        }
+      }
+    }
+
+    const first = () => {
+      const { data, error } = run()
+      return { data: data?.[0] ?? null, error }
+    }
+
+    const chain: Record<string, unknown> = {
+      select: (columns?: string) => {
+        recordCall('select', columns)
+        return chain
+      },
+      insert: (values: SupabaseRow | SupabaseRow[]) => {
+        action = 'insert'
+        payload = values
+        recordCall('insert', values)
+        return chain
+      },
+      update: (values: SupabaseRow) => {
+        action = 'update'
+        payload = values
+        recordCall('update', values)
+        return chain
+      },
+      delete: () => {
+        action = 'delete'
+        recordCall('delete')
+        return chain
+      },
+      eq: (column: string, value: unknown) => {
+        filters.push(row => rowValue(row, column) === value)
+        recordCall('eq', column, value)
+        return chain
+      },
+      neq: (column: string, value: unknown) => {
+        filters.push(row => rowValue(row, column) !== value)
+        recordCall('neq', column, value)
+        return chain
+      },
+      not: (column: string, operator: string, value: unknown) => {
+        if (operator !== 'is') {
+          throw new Error(`the stateful Supabase double cannot read \`not(${column}, ${operator}, …)\``)
+        }
+        filters.push(row => rowValue(row, column) !== value)
+        recordCall('not', column, operator, value)
+        return chain
+      },
+      or: (filter: string) => {
+        orGroups.push(splitOrConditions(filter).map(parseOrCondition))
+        recordCall('or', filter)
+        return chain
+      },
+      order: (column: string, queryOptions?: { ascending?: boolean }) => {
+        orderedBy = { column, ascending: queryOptions?.ascending ?? true }
+        recordCall('order', column, queryOptions)
+        return chain
+      },
+      limit: (count: number) => {
+        limitCount = count
+        recordCall('limit', count)
+        return chain
+      },
+      range: (from: number, to: number) => {
+        rangeWindow = [from, to]
+        recordCall('range', from, to)
+        return chain
+      },
+      single: () => Promise.resolve(first()),
+      maybeSingle: () => Promise.resolve(first()),
+      then: (resolve: (value: unknown) => unknown) => Promise.resolve(resolve(run())),
+    }
+    return chain
+  }
+
+  const client = {
+    schema: () => client,
+    from: (name: string) => {
+      recordCall('from', name)
+      return table(name)
+    },
+    rpc: (name: string, params?: unknown) => {
+      recordCall('rpc', name, params)
+      const response = options?.rpc ? options.rpc[rpcIndex++] : { data: true, error: null }
+      if (!response) {
+        throw new Error(`the stateful Supabase double has no rpc answer left for \`${name}\``)
+      }
+      return Promise.resolve(response)
+    },
+  }
+
+  return {
+    rows: (name: string) => store[name] ?? [],
+    calls,
+    supabase: client as unknown as SupabaseClient<Database>,
   }
 }
 
