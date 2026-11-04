@@ -37,7 +37,7 @@ The live reading the admin page takes from Galaxy of whether a version can still
 _Avoid_: Health, status, broken, outdated
 
 **Galaxy release**:
-The release the Galaxy instance runs, as `GET /api/version` names it in `version_major`: `22.05`, `24.2`, `26.1`. What Galaxy accepts at invoke depends on it — from 24.2 it refuses an analysis in which a step leaves a required dataset input with nothing to supply it — so the invoke form reads it and refuses what that release would. A release the form cannot read refuses nothing.
+The release the Galaxy instance runs, as `GET /api/version` names it in `version_major`: `22.05`, `24.2`, `26.1`. What Galaxy accepts at invoke depends on it — from 24.2 it refuses an analysis in which a step leaves a required dataset input with nothing to supply it — so the start form reads it and refuses what that release would. A release the form cannot read refuses nothing.
 _Avoid_: Galaxy version (a version is the label an administrator gives a revision)
 
 **Results view**:
@@ -84,6 +84,10 @@ _Avoid_: File, upload, HDA, history dataset (in anything a user reads)
 The part of a request to start an analysis that says which dataset goes to which input, keyed by the input's step index. It is stored on the analysis as sent, so that copying an analysis can offer the same choices again.
 _Avoid_: Inputs object, input mapping, dataset map
 
+**Start form**:
+The form a user fills to start an analysis of one workflow: a dataset for each input, a value for any parameter they change from the saved one, and a name. It refuses what the Galaxy release would refuse before anything is sent. In `@gaas/ui` it is the workflow's run page; in the second UI that proves `nuxt-galaxy` stands alone (ADR 0009), it is `/start`.
+_Avoid_: Invoke form, run form, launch form
+
 **Sync**:
 The server bringing an analysis up to date with Galaxy: reading its invocation and jobs and copying its output datasets into GaaS, so that what a user reads comes from GaaS and never from Galaxy directly. It runs on a schedule and when the analysis page asks for one.
 _Avoid_: Poll, refresh, update, import
@@ -111,6 +115,12 @@ _Avoid_: Array parameter, list parameter, block (in anything a user reads)
 **Absent value**:
 A parameter the model holds nothing for, which is the only thing left out of what an analysis submits. A `0`, an empty string, a `null` or a `false` is a value somebody chose — the workflow's author or the reader — and is submitted like any other. Leaving one out is not a smaller version of submitting it: Galaxy substitutes the tool's own default, with no error and nothing on screen to say so. Absence is `undefined` and nothing else, at every depth of a step's parameters.
 _Avoid_: Empty, blank, missing, unset, falsy
+
+## Content
+
+**Wiki**:
+The pages an app publishes under `/wiki` from its own `content/`, with their navigation, search, and a bibliography built from the DOIs a page cites. Part of `@gaas/ui` (ADR 0008), so every app on it has one; `@gaas/ui` itself ships no pages for it.
+_Avoid_: Docs, documentation (that is the GaaS documentation site), knowledge base
 
 ## Usage statistics
 
