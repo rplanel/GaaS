@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import type { GalaxyToolInputComponent } from '#layers/@gaas/ui/app/composables/galaxy/useGalaxyToolInputComponent'
 import type { FormErrorEvent } from '@nuxt/ui'
+import type { WorkflowParametersModel } from 'nuxt-galaxy'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 
 /**
@@ -92,7 +94,7 @@ const {
  */
 const toolInputComponents = computed(() => {
   const tools = toValue(toolsObj)
-  return Object.entries(tools).reduce<Record<string, Record<string, unknown>>>(
+  return Object.entries(tools).reduce<Record<string, Record<string, GalaxyToolInputComponent>>>(
     // Keyed `<toolId>@<version>`, as `toolsObj` is: a workflow may pin the
     // same tool at two versions, and by bare id one step would be handed the
     // other version's widgets (#100).
@@ -113,7 +115,7 @@ const toolInputComponents = computed(() => {
  * computed is rebuilt from the fetched workflow. Reseeded when the workflow
  * changes, which is the only moment the edits stop meaning anything.
  */
-const parametersModel = ref<Record<string, Record<string, unknown>>>({})
+const parametersModel = ref<WorkflowParametersModel>({})
 watch(workflowParametersModel, (model) => {
   parametersModel.value = JSON.parse(JSON.stringify(model))
 }, { immediate: true, deep: true })

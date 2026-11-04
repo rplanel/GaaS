@@ -1,8 +1,10 @@
 <script lang="ts" setup>
+import type { TableColumn } from '@nuxt/ui'
+import type { Column } from '@tanstack/vue-table'
 import type {
   MosaicClient,
 } from '@uwdata/mosaic-core'
-import MeiliIndexDataTableSortColumn from '#components'
+import { MeiliIndexDataTableSortColumn } from '#components'
 import { useListIdsClient } from '#layers/@gaas/ui/app/composables/mosaic/useListIdsClient'
 import { useCategoryHeader } from '#layers/@gaas/ui/app/composables/plot/table/useCategoryHeader'
 import { useHistogramHeader } from '#layers/@gaas/ui/app/composables/plot/table/useHistogramHeader'
@@ -13,6 +15,14 @@ import {
   Selection,
 } from '@uwdata/mosaic-core'
 import { h } from 'vue'
+
+interface WorldCity {
+  geonameid: number
+  name: string
+  country: string
+  timezone: string
+  population: number
+}
 
 const tableName = ref('worldcities')
 const listIdsSelection = Selection.intersect()
@@ -43,15 +53,20 @@ const meiliDocumentIds = ref<string[]>([])
 const { getHeader: getCategoryHeader } = useCategoryHeader({
   coordinator: defaultCoordinator,
   table: tableName.value,
-  selection,
 })
 
 const { getHeader: getHistogramHeader } = useHistogramHeader({
   coordinator: defaultCoordinator,
   table: tableName.value,
-  selection,
   ids: meiliDocumentIds,
 })
+
+/** What every header plot is drawn from: the loaded table, filtered by `selection`. */
+const plotSource = {
+  table: tableName.value,
+  selection,
+  coordinator: defaultCoordinator,
+}
 
 const columnSize = {
   size: 160,
@@ -70,72 +85,74 @@ const columnsWithSummaryHeader = computed(() => {
       headerBuilder: useCategoryHeader({
         coordinator: defaultCoordinator,
         table: tableName.value,
-        selection,
       }),
     },
   }
 },
 )
 
+// A generic component through `h()` takes `unknown` for its type parameter,
+// so each column handed to `MeiliIndexDataTableSortColumn` is widened to match.
 const index = computed(() => {
+  const columns: TableColumn<WorldCity>[] = [
+    { accessorKey: 'geonameid', header: 'ID' },
+    {
+      accessorKey: 'name',
+      header: ({ column }) => {
+        return h(MeiliIndexDataTableSortColumn, { column: column as Column<unknown>, label: 'Name' })
+      },
+      meta: {
+        class: { ...metaClass },
+      },
+      ...columnSize,
+    },
+    {
+      accessorKey: 'country',
+      enableSorting: false,
+      header: ({ column }) => {
+        const container = h('div', { class: 'w-full' }, [
+          h('div', {}, `hasSelection: ${columnsWithSummaryHeader.value.country.headerBuilder.hasSelection.value}`),
+          h(MeiliIndexDataTableSortColumn, { column: column as Column<unknown>, label: 'Country' }),
+          columnsWithSummaryHeader.value.country.headerBuilder.getHeader({ column, variable: 'country', ...plotSource }),
+        ])
+        return container
+      },
+      meta: {
+        class: { ...metaClass },
+      },
+      ...columnSize,
+    },
+    {
+      accessorKey: 'timezone',
+      header: ({ column }) => {
+        return h('div', { class: 'w-full' }, [
+          h(MeiliIndexDataTableSortColumn, { column: column as Column<unknown>, label: 'Timezone' }),
+          getCategoryHeader({ column, variable: 'timezone', ...plotSource }),
+        ])
+      },
+      meta: {
+        class: { ...metaClass },
+      },
+      ...columnSize,
+    },
+    {
+      accessorKey: 'population',
+      header: ({ column }) => {
+        const container = h('div', { class: 'w-full' }, [
+          h(MeiliIndexDataTableSortColumn, { column: column as Column<unknown>, label: 'Population' }),
+          getHistogramHeader({ column, variable: 'population', ...plotSource }),
+        ])
+        return container
+      },
+      meta: {
+        class: { ...metaClass },
+      },
+      ...columnSize,
+    },
+  ]
   return {
     name: 'world_cities',
-    columns: [
-      { accessorKey: 'geonameid', header: 'ID' },
-      {
-        accessorKey: 'name',
-        header: ({ column }) => {
-          return h(MeiliIndexDataTableSortColumn, { column, label: 'Name' })
-        },
-        meta: {
-          class: { ...metaClass },
-        },
-        ...columnSize,
-      },
-      {
-        accessorKey: 'country',
-        enableSorting: false,
-        header: ({ column }) => {
-          const container = h('div', { class: 'w-full' }, [
-            h('div', {}, `hasSelection: ${columnsWithSummaryHeader.value.country.headerBuilder.hasSelection.value}`),
-            h(MeiliIndexDataTableSortColumn, { column, label: 'Country' }),
-            columnsWithSummaryHeader.value.country.headerBuilder.getHeader({ column, variable: 'country' }),
-          ])
-          return container
-        },
-        meta: {
-          class: { ...metaClass },
-        },
-        ...columnSize,
-      },
-      {
-        accessorKey: 'timezone',
-        header: ({ column }) => {
-          return h('div', { class: 'w-full' }, [
-            h(MeiliIndexDataTableSortColumn, { column, label: 'Timezone' }),
-            getCategoryHeader({ column, variable: 'timezone' }),
-          ])
-        },
-        meta: {
-          class: { ...metaClass },
-        },
-        ...columnSize,
-      },
-      {
-        accessorKey: 'population',
-        header: ({ column }) => {
-          const container = h('div', { class: 'w-full' }, [
-            h(MeiliIndexDataTableSortColumn, { column, label: 'Population' }),
-            getHistogramHeader({ column, variable: 'population' }),
-          ])
-          return container
-        },
-        meta: {
-          class: { ...metaClass },
-        },
-        ...columnSize,
-      },
-    ],
+    columns,
     sorting: [
       {
         id: 'country',

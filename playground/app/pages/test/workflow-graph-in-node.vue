@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import type { GalaxyToolInputComponent } from '#layers/@gaas/ui/app/composables/galaxy/useGalaxyToolInputComponent'
 import type { FormErrorEvent } from '@nuxt/ui'
+import type { WorkflowParametersModel } from 'nuxt-galaxy'
 
 /**
  * Prototype B: the same Galaxy workflow, with each step's form inside its own
@@ -90,7 +92,7 @@ const {
 /** One component per tool input, per tool — the real widget set. */
 const toolInputComponents = computed(() => {
   const tools = toValue(toolsObj)
-  return Object.entries(tools).reduce<Record<string, Record<string, unknown>>>(
+  return Object.entries(tools).reduce<Record<string, Record<string, GalaxyToolInputComponent>>>(
     // Keyed `<toolId>@<version>`, as `toolsObj` is: a workflow may pin the
     // same tool at two versions, and by bare id one step would be handed the
     // other version's widgets (#100).
@@ -106,7 +108,7 @@ const toolInputComponents = computed(() => {
 })
 
 /** The parameters being edited, seeded from what the revision was saved with. */
-const parametersModel = ref<Record<string, Record<string, unknown>>>({})
+const parametersModel = ref<WorkflowParametersModel>({})
 watch(workflowParametersModel, (model) => {
   parametersModel.value = JSON.parse(JSON.stringify(model))
 }, { immediate: true, deep: true })

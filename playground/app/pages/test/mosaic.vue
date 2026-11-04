@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TableColumn } from '@nuxt/ui'
+import type { AccessorKeyColumnDef, Column } from '@tanstack/vue-table'
 import { useCategoryHeader } from '#layers/@gaas/ui/app/composables/plot/table/useCategoryHeader'
 import { useHistogramHeader } from '#layers/@gaas/ui/app/composables/plot/table/useHistogramHeader'
 import { coordinator, DuckDBWASMConnector, Selection } from '@uwdata/mosaic-core'
@@ -64,7 +64,7 @@ const { getHeader: getHistogramHeader } = useHistogramHeader({
   // selection,
 })
 
-const columns = ref<(TableColumn<SatelliteData> & { type?: 'categorical' | 'continuous' | 'none' })[]>([
+const columns = ref<(AccessorKeyColumnDef<SatelliteData> & { type?: 'categorical' | 'continuous' | 'none' })[]>([
   { accessorKey: 'id', header: 'ID' },
   {
     accessorKey: 'name',
@@ -201,8 +201,8 @@ const columnsWithHeader = computed(() => {
       const columnSelection = selection
       return {
         ...col,
-        header: ({ column }: { column: TableColumn<SatelliteData> }) =>
-          getCategoryHeader({ selection: columnSelection, column, label: col.header as string, variable: col.accessorKey as string, selection }),
+        header: ({ column }: { column: Column<SatelliteData> }) =>
+          getCategoryHeader({ column, label: col.header as string, variable: col.accessorKey as string, table: tableName.value, selection: columnSelection, coordinator: defaultCoordinator }),
       }
     }
     else if (col.type === 'continuous') {
@@ -211,8 +211,8 @@ const columnsWithHeader = computed(() => {
 
       return {
         ...col,
-        header: ({ column }: { column: TableColumn<SatelliteData> }) =>
-          getHistogramHeader({ selection: columnSelection, column, label: col.header as string, variable: col.accessorKey as string }),
+        header: ({ column }: { column: Column<SatelliteData> }) =>
+          getHistogramHeader({ column, label: col.header as string, variable: col.accessorKey as string, table: tableName.value, selection: columnSelection, coordinator: defaultCoordinator }),
       }
     }
     else {
