@@ -31,7 +31,7 @@ export const lifeOfAnAnalysisExplanations = {
     ...SERVER_CHECKS
   },
   'discarded': {
-    text: 'A step failed once the history existed, so the server removes the history from Galaxy and deletes its row before it answers with the error. A history an analysis row already references is kept.',
+    text: 'Uploading the input datasets, invoking or recording failed once the history existed, so the server removes the history from Galaxy and deletes its row before it answers with the error. A history an analysis row already references is kept.',
     ...SERVER_START
   },
   'page': {
@@ -99,11 +99,11 @@ export const lifeOfAnAnalysisExplanations = {
   },
   'analysis-row': {
     text: 'The analysis row holds the analysis\'s state, its datamap and its owner. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
-    to: '/packages/nuxt-galaxy/database',
-    linkText: 'Database'
+    to: '/packages/nuxt-galaxy/server#usage-statistics-endpoints',
+    linkText: 'Server: Usage Statistics Endpoints'
   },
   'output-datasets': {
-    text: 'The sync\'s copies of the datasets the analysis produced, in Supabase storage, so that a results view reads them from GaaS and never from Galaxy.',
+    text: 'The sync\'s copies of the workflow outputs the analysis produced, in Supabase storage, so that a results view reads them from GaaS and never from Galaxy.',
     to: '/packages/gaas-ui/results-views#reading-the-files-themselves',
     linkText: 'Results views: Reading the files themselves'
   },
@@ -170,7 +170,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: Unchanged jobs are not fetched'
   },
   'copy-outputs': {
-    text: 'Still within the step, it downloads each of the step\'s output datasets from Galaxy and copies it into storage, as an output of the analysis.',
+    text: 'Still within the step, it downloads from Galaxy the workflow outputs the step produced and copies them into storage, as outputs of the analysis. A step that ran more than one job, such as a mapped step, has none copied.',
     to: `${SYNC}#effect-inputs-and-outputs`,
     linkText: 'Sync contract: Effect inputs and outputs'
   },

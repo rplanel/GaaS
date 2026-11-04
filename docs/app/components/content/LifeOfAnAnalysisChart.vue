@@ -511,6 +511,8 @@ function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
   border-radius: var(--ui-radius);
   background: var(--ui-bg);
   overflow: hidden;
+  /* So the panel can be no wider than the frame */
+  container-type: inline-size;
 }
 
 .lane {
@@ -546,11 +548,6 @@ function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
   border-radius: calc(var(--ui-radius) * 1.5);
 }
 
-.step:hover,
-.step.open {
-  border-color: var(--ui-primary);
-}
-
 /* Fills the node, so a click anywhere on it opens the explanation */
 .step-button {
   position: absolute;
@@ -574,7 +571,8 @@ function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
 }
 
 .explanation {
-  width: 320px;
+  /* vue-flow's panel sits 15 px in from each edge */
+  width: min(320px, calc(100cqw - 30px));
   padding: 12px 14px;
   font-size: 13px;
   line-height: 1.45;
@@ -617,6 +615,12 @@ function revealStep(id: LifeOfAnAnalysisStepId, event: FocusEvent) {
   color: var(--ui-error);
   border: 1px dashed var(--ui-error);
   font-weight: 600;
+}
+
+/* After the failure border, which would otherwise reset its colour */
+.step:hover,
+.step.open {
+  border-color: var(--ui-primary);
 }
 
 /* Handles only anchor edges; nothing here can be connected. */
