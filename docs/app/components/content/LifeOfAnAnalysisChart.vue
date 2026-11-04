@@ -7,7 +7,7 @@
  *
  * The numbered list beside it on the page tells the same story, and the two
  * change together. The order of the GaaS server lane, and the status on each
- * refusal, are those of
+ * refusal, follow
  * `packages/nuxt-galaxy/src/runtime/server/api/db/analyses.post.ts`.
  */
 import type { DefaultEdgeOptions, Edge, Node } from '@vue-flow/core'
@@ -61,7 +61,7 @@ function step(
   lane: LaneId,
   label: string,
   position: { x: number, y: number },
-  extra: { width?: number, bottomHandles?: StepData['bottomHandles'], failure?: boolean } = {}
+  extra: { width?: number } & Pick<StepData, 'bottomHandles' | 'failure'> = {}
 ): Node<StepData> {
   return {
     id,
@@ -88,7 +88,7 @@ const ANALYSIS_PAGE_WIDTH = columnX(16) - columnX(10) + NODE_WIDTH
  * with a bottom handle `c<n>` above the middle of each column, so every
  * failing step's arrow runs straight up to it.
  */
-function spanning(id: string, label: string, from: number, to: number): Node<StepData> {
+function spanningNode(id: string, label: string, from: number, to: number): Node<StepData> {
   const columns = Array.from({ length: to - from + 1 }, (_, index) => from + index)
   return step(id, 'browser', label, { x: columnX(from), y: ROW_TOP }, {
     width: columnX(to) - columnX(from) + NODE_WIDTH,
@@ -102,8 +102,8 @@ const stepNodes: Node<StepData>[] = [
   step('form', 'browser', 'Start form submitted', { x: columnX(0), y: ROW_TOP }),
   // The two failure paths end where the caller reads them: above the steps
   // that lead to them
-  spanning('refused', 'Refused, nothing created', 1, 6),
-  spanning('discarded', 'History discarded', 7, 9),
+  spanningNode('refused', 'Refused, nothing created', 1, 6),
+  spanningNode('discarded', 'History discarded', 7, 9),
   step('page', 'browser', 'Analysis page, which receives the analysis id', { x: columnX(10), y: ROW_TOP }, {
     width: ANALYSIS_PAGE_WIDTH,
     bottomHandles: [
@@ -177,7 +177,7 @@ function chain(...ids: string[]): Edge[] {
 const FAILURE_COLOUR = 'var(--ui-error)'
 
 /** A failing step's arrow straight up to the failure node above its column. */
-function failure(source: string, column: number, target: string, label?: string): Edge {
+function failureEdge(source: string, column: number, target: string, label?: string): Edge {
   return {
     ...edge(source, 't2', target, `c${column}`, label),
     id: `${source}-fails->${target}`,
@@ -214,17 +214,17 @@ const edges: Edge[] = [
   // caller gets. A history row that cannot be written takes its Galaxy
   // history back out before the step fails, so creating the history refuses
   // too.
-  failure('check-user', 1, 'refused', '401'),
-  failure('check-galaxy', 2, 'refused', '503'),
-  failure('resolve-workflow', 3, 'refused', '404'),
-  failure('refuse-retired', 4, 'refused', '409'),
-  failure('check-datamap', 5, 'refused', '400'),
-  failure('create-history', 6, 'refused', '503'),
+  failureEdge('check-user', 1, 'refused', '401'),
+  failureEdge('check-galaxy', 2, 'refused', '503'),
+  failureEdge('resolve-workflow', 3, 'refused', '404'),
+  failureEdge('refuse-retired', 4, 'refused', '409'),
+  failureEdge('check-datamap', 5, 'refused', '400'),
+  failureEdge('create-history', 6, 'refused', '503'),
   // Any failure once the history exists takes the history and its row back
   // out
-  failure('upload-inputs', 7, 'discarded'),
-  failure('invoke', 8, 'discarded'),
-  failure('record', 9, 'discarded'),
+  failureEdge('upload-inputs', 7, 'discarded'),
+  failureEdge('invoke', 8, 'discarded'),
+  failureEdge('record', 9, 'discarded'),
   ...chain('galaxy-history', 'galaxy-datasets', 'galaxy-invocation', 'galaxy-jobs'),
 
   edge('page', 'sync-request', 'sync-request', 't2'),
