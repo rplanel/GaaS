@@ -318,6 +318,9 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
+### Keep the Life of an analysis page true
+Whoever changes the order of the steps that start an analysis (`api/db/analyses.post.ts`) or what triggers a sync (the `galaxy:sync-analyses` schedule in `src/module.ts`, `api/db/analyses/[id]/sync.post.ts`) updates the Life of an analysis page: `docs/content/2.concepts/2.life-of-an-analysis.md` and its chart, `docs/app/components/content/LifeOfAnAnalysisChart.vue`.
+
 ### Route parameters
 
 Measured against h3 1.15.11's router, not assumed (#28):

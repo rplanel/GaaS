@@ -84,6 +84,10 @@ _Avoid_: File, upload, HDA, history dataset (in anything a user reads)
 The part of a request to start an analysis that says which dataset goes to which input, keyed by the input's step index. It is stored on the analysis as sent, so that copying an analysis can offer the same choices again.
 _Avoid_: Inputs object, input mapping, dataset map
 
+**Sync**:
+The server bringing an analysis up to date with Galaxy: reading its invocation and jobs and copying its output datasets into GaaS, so that what a user reads comes from GaaS and never from Galaxy directly. It runs on a schedule and when the analysis page asks for one.
+_Avoid_: Poll, refresh, update, import
+
 **Parameter**:
 A value a step takes, as against an input, which is a dataset it takes. A workflow's author fixes a parameter when they save the workflow, and an analysis may submit its own value for any of them; for a parameter nobody supplies, Galaxy uses the tool's own default. A tool may declare a parameter *optional*, and the form says so beside its label. Being optional only excuses an empty string from the tool's own checks, so a parameter not declared optional is not marked required: whether an empty one is refused is up to those checks.
 _Avoid_: Setting, option, argument, field
