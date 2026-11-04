@@ -21,16 +21,12 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 
 CI is GitLab (`.gitlab-ci.yml`); `.github/workflows/` holds only the mirror's publish workflow. Two jobs gate a merge request:
 
-- **`test:packages`**: `pnpm install --frozen-lockfile`, then `pnpm build`, `pnpm dev:prepare`, `pnpm lint`, `pnpm typecheck` and `pnpm test`, across `packages/`. Run the same sequence before you hand work over. `pnpm build` comes first because the `nuxt-galaxy` and `ui` tests load their dependencies' built `dist`, so a stale build makes a test fail, or pass, against old code.
+- **`test:packages`**: `pnpm install --frozen-lockfile`, then `pnpm build`, `pnpm dev:prepare`, `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm docs:generate`. Run the same sequence before you hand work over; `pnpm release:check` runs it after the install. `pnpm build` comes first because the `nuxt-galaxy` and `ui` tests load their dependencies' built `dist`, so a stale build makes a test fail, or pass, against old code.
 - **`test:gaas-cli`**: gaas-cli's pytest suite; its commands are in `packages/gaas-cli/AGENTS.md`.
 
+Despite its name, `test:packages` checks the whole workspace: the root scripts reach `packages/`, `docs/` (lint, and `generate`, which fails on any route that answers an error) and `playground/` (lint, `dev:prepare` and typecheck), and `pnpm lint:root` and `pnpm test:scripts` cover the root `scripts/` and config files. Two things go unchecked: the `docs/` typecheck (`docs/AGENTS.md` says why), and any typecheck of the root `scripts/` and config files, which have no tsconfig.
+
 To run one package's script, filter by package name: `pnpm --filter nuxt-galaxy lint`. A `--filter ./path` resolves against the current directory, and a filter that matches nothing prints "No projects matched the filters" and exits 0, so check the output for the `> <package> <script>` line.
-
-No merge request job checks three areas. When you change one, run its check yourself:
-
-- **`docs/`**: `pnpm --filter @gaas/docs lint` and `pnpm --filter @gaas/docs generate`. `generate` exits 0 even when it prerenders nothing, so read its `Prerendered N routes` line (`docs/AGENTS.md` explains why). The `deploy:docs` job generates the site only after a merge to `main`, where a failure blocks the deploy.
-- **`playground/`**: its typecheck. Run `pnpm --filter gaas-playground exec nuxt prepare`, then `pnpm --filter gaas-playground exec vue-tsc --noEmit`. It already fails on `main`, so take the error count on `main` first and compare.
-- **Root `scripts/`**: their tests run under Node's own runner, through `pnpm release:check` (which also runs every `test:packages` step after the install) or alone with `node --test 'scripts/*/*.test.mts'`.
 
 Run one build or gate run per checkout at a time. Two builds race on `packages/blendtype/dist`, and the loser's tests fail with `Failed to resolve entry for package "blendtype"`. Give parallel work its own git worktree.
 

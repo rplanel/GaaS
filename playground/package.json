@@ -8,6 +8,8 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "dev:prepare": "nuxt prepare",
+    "lint": "eslint .",
+    "typecheck": "vue-tsc --noEmit",
     "cleandep": "rm -rf node_modules && rm -rf .nuxt && rm -rf .output && rm -rf .data"
   },
   "dependencies": {

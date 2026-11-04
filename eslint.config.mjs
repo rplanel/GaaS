@@ -5,6 +5,9 @@ export default antfu({
   vue: true,
   ignores: [
     '**/.agents/**',
+    // Agent worktrees are whole checkouts, kept out of git by
+    // .git/info/exclude, which the gitignore-based ignores do not read.
+    '.claude/worktrees/**',
     'packages/nuxt-galaxy/src/runtime/types/database.ts',
   ],
 }, {

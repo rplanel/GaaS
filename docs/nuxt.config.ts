@@ -23,7 +23,10 @@ export default defineNuxtConfig({
   nitro: {
     prerender: {
       routes: ['/'],
-      crawlLinks: true
+      crawlLinks: true,
+      // A route that answers an error fails `generate`, which otherwise exits
+      // 0 even when every route answers 500 (#214).
+      failOnError: true
     }
   },
 
