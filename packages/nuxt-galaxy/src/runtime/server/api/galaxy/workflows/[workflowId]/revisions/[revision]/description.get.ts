@@ -1,13 +1,10 @@
 import { useRuntimeConfig } from '#imports'
-import { toGalaxyServiceUnavailable } from 'blendtype'
-import { Effect, Exit } from 'effect'
+import { Effect } from 'effect'
 import { createError, defineEventHandler, getRouterParam } from 'h3'
 import { Drizzle } from '../../../../../../utils/drizzle'
-import { runGalaxyEffect } from '../../../../../../utils/evlog-effect'
-import { useGalaxyLayer } from '../../../../../../utils/galaxy'
 import { useGalaxyCache } from '../../../../../../utils/galaxyCache'
+import { answerGalaxyProxy } from '../../../../../../utils/galaxyProxy'
 import { workflowDescriptionEffect } from '../../../../../../utils/grizzle/workflowDescription'
-import { toHttpError } from '../../../../../../utils/httpError'
 import { requestedRevisionParam } from '../../../../../../utils/revisionParam'
 
 /**
@@ -43,18 +40,16 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Workflow not found' })
   }
 
-  const result = await runGalaxyEffect(
+  return answerGalaxyProxy(
     event,
+    'workflow description',
     workflowDescriptionEffect(workflowId, revision, useGalaxyCache(cache.enabled), url, email).pipe(
-      toGalaxyServiceUnavailable,
+      // the description reads the stored definition from this application's
+      // own database, so the client that reads it is provided here rather
+      // than left to the envelope
       Effect.provide(Drizzle.Live),
-      Effect.provide(useGalaxyLayer()),
-      Effect.exit,
     ),
-  )
-
-  return Exit.match(result, {
-    onFailure: cause => toHttpError(event, cause, 'workflow description', {
+    {
       statuses: {
         // The causes the caller can act on besides the shared ones. A
         // database read that failed for a reason of its own is a fault to
@@ -68,7 +63,6 @@ export default defineEventHandler(async (event) => {
         StoredDefinitionStale: 409,
         StoredDefinitionUnreadable: 409,
       },
-    }),
-    onSuccess: value => value,
-  })
+    },
+  )
 })
