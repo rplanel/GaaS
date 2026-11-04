@@ -21,29 +21,29 @@ const PUBLIC = join(DOCS, '.output', 'public')
 assert.ok(existsSync(PUBLIC), `${PUBLIC} is missing: run \`pnpm docs:generate\` first`)
 
 /** A route's prerendered HTML; Docus writes `/a/b` as a flat `a/b.html`. */
-function route(path: string): string {
+function pageHtml(path: string): string {
   const file = join(PUBLIC, `${path.replace(/^\//, '')}.html`)
   assert.ok(existsSync(file), `${path} was not prerendered (${file})`)
   return readFileSync(file, 'utf8')
 }
 
-function text(html: string): string {
+function visibleText(html: string): string {
   return html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
 }
 
-const page = route('/concepts/life-of-an-analysis')
+const page = pageHtml('/concepts/life-of-an-analysis')
 
 describe('the prerendered Life of an analysis page', () => {
   it('is titled Life of an analysis', () => {
     assert.match(page, /<title>Life of an analysis - /)
-    assert.equal(text(page.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? ''), 'Life of an analysis')
+    assert.equal(visibleText(page.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? ''), 'Life of an analysis')
   })
 
   it('says the chart draws in the browser, in the component\'s words', () => {
     const component = readFileSync(join(DOCS, 'app/components/content/LifeOfAnAnalysisChart.vue'), 'utf8')
     const fallback = component.match(/<p class="fallback">([\s\S]*?)<\/p>/)?.[1]
     assert.ok(fallback, 'the chart\'s <ClientOnly> fallback paragraph')
-    assert.ok(text(page).includes(text(fallback)), `the page says "${text(fallback)}"`)
+    assert.ok(visibleText(page).includes(visibleText(fallback)), `the page says "${visibleText(fallback)}"`)
   })
 
   it('holds the whole numbered list', () => {
@@ -59,7 +59,7 @@ describe('the prerendered Life of an analysis page', () => {
 describe('the sync contract links back', () => {
   it('in its prose, not only in the navigation', () => {
     // Docus's navigation and prev/next links carry data-slot; a prose link does not
-    const links = route('/concepts/sync-contract').match(/<a href="\/concepts\/life-of-an-analysis"[^>]*>/g) ?? []
+    const links = pageHtml('/concepts/sync-contract').match(/<a href="\/concepts\/life-of-an-analysis"[^>]*>/g) ?? []
     assert.ok(links.some(link => !link.includes('data-slot=')), 'a prose link to /concepts/life-of-an-analysis')
   })
 })
@@ -71,7 +71,7 @@ describe('every explanation links to a prerendered page and heading', () => {
     it(target, () => {
       assert.match(target, /^\/[^#]*(?:#[\w-]+)?$/, 'a route of this site, with an optional anchor')
       const [path, anchor] = target.split('#') as [string, string | undefined]
-      const html = route(path)
+      const html = pageHtml(path)
       if (anchor) {
         assert.match(html, new RegExp(`<h[1-6][^>]*\\bid="${anchor}"`), `a heading with id "${anchor}" on ${path}`)
       }
@@ -81,7 +81,7 @@ describe('every explanation links to a prerendered page and heading', () => {
   it('reaches the start endpoint\'s Order of the Checks, which five later sections repeat', () => {
     // A heading repeated on one page gets -1, -2… from its second use, so the
     // bare anchor is the first one; it must stay under Starting an Analysis
-    const server = route('/packages/nuxt-galaxy/server')
+    const server = pageHtml('/packages/nuxt-galaxy/server')
     const start = server.indexOf('id="starting-an-analysis"')
     const checks = server.indexOf('id="order-of-the-checks"')
     const nextSection = server.slice(start + 1).search(/<h2[^>]*\bid="/) + start + 1

@@ -45,7 +45,7 @@ type StepNode = Node<LifeOfAnAnalysisStepData>
 const stepNodes = lifeOfAnAnalysisNodes.filter((node): node is StepNode => node.type === 'step')
 const nodeById = new Map(lifeOfAnAnalysisNodes.map(node => [node.id, node]))
 
-function stepNode(id: string): StepNode {
+function chartNode(id: string): StepNode {
   const node = nodeById.get(id)
   expect(node, `node ${id}`).toBeDefined()
   return node as StepNode
@@ -84,6 +84,10 @@ const SERVER_STEPS = [
   { id: 'invoke', marker: 'runAnalysis(', list: 'invokes the revision' },
   { id: 'record', marker: 'runAnalysis(', list: 'records the analysis' }
 ] as const
+
+/** The steps that refuse a request, and the ones after the history exists, which discard it. */
+const REFUSING = SERVER_STEPS.filter(step => 'error' in step)
+const DISCARDING = SERVER_STEPS.filter(step => !('error' in step))
 
 /**
  * The sync task's steps, in the order `syncAnalysisEffect` runs them.
@@ -133,8 +137,8 @@ describe('the chart is wired', () => {
   }
 
   it.each(lifeOfAnAnalysisEdges.map(edge => [edge.id, edge] as const))('%s joins handles that exist', (_, edge) => {
-    const source = stepNode(edge.source)
-    const target = stepNode(edge.target)
+    const source = chartNode(edge.source)
+    const target = chartNode(edge.target)
     expect(handlesOf(source), `${edge.id}'s source handle`).toContain(edge.sourceHandle)
     expect(handlesOf(target), `${edge.id}'s target handle`).toContain(edge.targetHandle)
   })
@@ -201,21 +205,21 @@ describe('the GaaS server lane follows the start endpoint', () => {
     // runAnalysis does both; the chart and the list split them
     const analyses = read(join(SERVER, 'utils/grizzle/analyses.ts'))
     const body = analyses.slice(indexOfMarker(analyses, 'export function runAnalysis(', 'utils/grizzle/analyses.ts'))
-    expect(indexOfMarker(body, 'invokeWorkflow', 'runAnalysis')).toBeLessThan(indexOfMarker(body, '.insert(', 'runAnalysis'))
+    const end = body.indexOf('\nexport function ', 1)
+    const runAnalysis = end > -1 ? body.slice(0, end) : body
+    expect(indexOfMarker(runAnalysis, 'invokeWorkflowEffect(', 'runAnalysis')).toBeLessThan(indexOfMarker(runAnalysis, 'insertAnalysis(', 'runAnalysis'))
   })
 })
 
 describe('the start endpoint\'s failure paths', () => {
-  const refusing = SERVER_STEPS.filter(step => 'error' in step)
-  const discarding = SERVER_STEPS.filter(step => !('error' in step))
   const failureEdges = lifeOfAnAnalysisEdges.filter(edge => edge.target === 'refused' || edge.target === 'discarded')
 
-  it.each(refusing.map(step => [step.id, step.error] as const))('%s is refused with its %s status', (id, error) => {
+  it.each(REFUSING.map(step => [step.id, step.error] as const))('%s is refused with its %s status', (id, error) => {
     expect(edgesFrom(id, 'refused').map(edge => edge.label)).toEqual([refusalStatus(error)])
   })
 
   it('discards the history for every step after it exists', () => {
-    expect(discarding.map(step => edgesFrom(step.id, 'discarded').length)).toEqual(discarding.map(() => 1))
+    expect(DISCARDING.map(step => edgesFrom(step.id, 'discarded').length)).toEqual(DISCARDING.map(() => 1))
   })
 
   it('has no other failure arrows', () => {
@@ -237,8 +241,8 @@ describe('the start endpoint\'s failure paths', () => {
   it.each(failureEdges.map(edge => [edge.id, edge] as const))('%s runs straight up to the failure node', (_, edge) => {
     // The source leaves from the middle of its top (`t2`); the target's
     // bottom handle must sit right above it
-    const source = stepNode(edge.source)
-    const target = stepNode(edge.target)
+    const source = chartNode(edge.source)
+    const target = chartNode(edge.target)
     expect(edge.sourceHandle).toBe('t2')
     const handle = target.data.bottomHandles?.find(candidate => candidate.id === edge.targetHandle)
     expect(handle, `${edge.targetHandle} on ${target.id}`).toBeDefined()
@@ -261,7 +265,7 @@ describe('the sync task lane follows syncAnalysisEffect', () => {
     const steps = lane('sync').filter(node => !triggers.includes(node.id))
     expect(steps.map(node => node.id)).toEqual([...SYNC_STEPS.map(step => step.id), 'release-lock'])
     for (const trigger of triggers) {
-      expect(stepNode(trigger).position.x).toBeLessThan(steps[0]!.position.x)
+      expect(chartNode(trigger).position.x).toBeLessThan(steps[0]!.position.x)
     }
   })
 
@@ -309,8 +313,8 @@ describe('the chart takes its colours from the theme', () => {
   })
 
   it('writes no literal colour in the component, but the panel\'s shadow', () => {
-    const style = chartComponent.slice(chartComponent.indexOf('<style'))
-    const literals = [...style.matchAll(/#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch)a?\([^)]*\)/gi)].map(([match]) => match)
+    // Template and style alike: a colour can sit in an attribute (`pattern-color`)
+    const literals = [...chartComponent.matchAll(/#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch)a?\([^)]*\)/gi)].map(([match]) => match)
     expect(literals).toEqual(['rgb(0 0 0 / 0.12)'])
   })
 })
@@ -331,15 +335,14 @@ describe('the page tells the same story', () => {
 
   it('gives each refusal the chart\'s step number and status', () => {
     const refusals = [...page.matchAll(/^- Step (\d+), [^:]+: (\d{3})\./gm)].map(([, step, status]) => ({ step: Number(step), status }))
-    const expected = SERVER_STEPS.filter(step => 'error' in step)
-      .map(step => ({ step: listNumber(step.list), status: refusalStatus(step.error) }))
+    const expected = REFUSING.map(step => ({ step: listNumber(step.list), status: refusalStatus(step.error) }))
     expect(refusals).toEqual(expected)
   })
 
   it('names the step ranges each failure path covers', () => {
     const numbers = (steps: readonly { list: string }[]) => steps.map(step => listNumber(step.list))
-    const refused = numbers(SERVER_STEPS.filter(step => 'error' in step))
-    const discarded = numbers(SERVER_STEPS.filter(step => !('error' in step)))
+    const refused = numbers(REFUSING)
+    const discarded = numbers(DISCARDING)
     expect(page).toContain(`steps ${Math.min(...refused)} to ${Math.max(...refused)} of the list above can refuse`)
     expect(page).toContain(`an error in steps ${Math.min(...discarded)} to ${Math.max(...discarded)}`)
   })

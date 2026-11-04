@@ -86,9 +86,19 @@ describe('a node\'s explanation', () => {
   it('opens nothing for a lane', async () => {
     document.querySelector<HTMLElement>('.vue-flow__node[data-id="lane-server"]')!.click()
     await nextTick()
-    // A positive control: the same click on a step opens its panel
     expect(panel()).toBeNull()
+    // A positive control: the same click on a step opens its panel
     await open('check-user')
+  })
+})
+
+describe('the failure nodes', () => {
+  it('draws the failure nodes as failures, and no other', () => {
+    const failures = lifeOfAnAnalysisNodes.filter(node => node.data?.failure).map(node => node.id)
+    expect(failures.length).toBeGreaterThan(0)
+    for (const id of stepIds) {
+      expect(stepNode(id).querySelector('.step')!.classList.contains('failure'), id).toBe(failures.includes(id))
+    }
   })
 })
 
