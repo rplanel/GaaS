@@ -418,6 +418,9 @@ catches only failures does not see it (the health route adds
 `catchAllDefect`). The bins and the drizzle-kit configs read the
 environment, not the runtime config.
 
+### Keep the Life of an analysis page true
+Whoever changes the order of the steps that start an analysis (`api/db/analyses.post.ts`), what triggers a sync (the `galaxy:sync-analyses` schedule in `src/module.ts`, `api/db/analyses/[id]/sync.post.ts`) or the order of a sync's steps (`utils/grizzle/sync/analysis.ts`) updates the Life of an analysis page: `docs/content/2.concepts/2.life-of-an-analysis.md` and its chart, `docs/app/components/content/LifeOfAnAnalysisChart.vue`.
+
 ## Section 4: Testing Rules
 
 ### Test Commands

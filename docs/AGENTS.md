@@ -10,6 +10,7 @@
 | **nuxt-og-image** | ^5.1.12 (catalog:nuxt) | Social cards |
 | **nuxt-llms** | ^0.1.3 (catalog:nuxt) | LLM-friendly docs |
 | **embla-carousel** | ^8.6.0 (catalog:) | Carousels/galleries |
+| **@vue-flow/core**, **background**, **controls** | catalog: | The Life of an analysis chart |
 
 ### Site Architecture
 ```
@@ -17,6 +18,7 @@ docs/
 ├── app/
 │   ├── assets/css/main.css    # Global styles
 │   ├── components/            # Custom components
+│   │   ├── content/           # Components a page's MDC uses (LifeOfAnAnalysisChart.vue)
 │   │   ├── AppHeader.vue
 │   │   ├── AppFooter.vue
 │   │   ├── TemplateMenu.vue
@@ -230,7 +232,7 @@ find . -name "*.html" -exec grep -l "404" {} \;  # Check for broken refs
 - **DO**: Organize content with numbered prefixes (1.getting-started/)
 - **DO**: Update `llms.sections` in config when adding sections
 - **DO**: Use @nuxt/ui components for consistent styling
-- **DON'T**: Add executable code (this is docs, not library)
+- **DON'T**: Add library code (this is docs, not a library). A component a page displays is the exception: put it in `app/components/content/`, where MDC finds it (for example `LifeOfAnAnalysisChart.vue`, the vue-flow chart on the Life of an analysis page)
 - **DON'T**: Import from workspace packages (docs are standalone)
 - **DON'T**: Commit build artifacts (.output, dist)
 - **DON'T**: Use large binary assets in public/

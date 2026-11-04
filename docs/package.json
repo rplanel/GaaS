@@ -23,6 +23,9 @@
     "@nuxt/image": "catalog:nuxt",
     "@nuxt/test-utils": "catalog:testing",
     "@nuxt/ui": "catalog:nuxt",
+    "@vue-flow/background": "catalog:",
+    "@vue-flow/controls": "catalog:",
+    "@vue-flow/core": "catalog:",
     "docus": "catalog:nuxt",
     "nuxt": "catalog:nuxt"
   },

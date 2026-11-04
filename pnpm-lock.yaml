@@ -402,6 +402,15 @@ importers:
       '@nuxt/ui':
         specifier: catalog:nuxt
         version: 4.10.0(4afcfa9d53a558353e947ddf8630edf5)
+      '@vue-flow/background':
+        specifier: 'catalog:'
+        version: 1.3.2(@vue-flow/core@1.48.2(vue@3.5.44(typescript@5.9.3)))(vue@3.5.44(typescript@5.9.3))
+      '@vue-flow/controls':
+        specifier: 'catalog:'
+        version: 1.1.3(@vue-flow/core@1.48.2(vue@3.5.44(typescript@5.9.3)))(vue@3.5.44(typescript@5.9.3))
+      '@vue-flow/core':
+        specifier: 'catalog:'
+        version: 1.48.2(vue@3.5.44(typescript@5.9.3))
       docus:
         specifier: catalog:nuxt
         version: 5.12.3(patch_hash=010f995164664bb2c78c8c7074e90d88aaae01bb43b6e94105c4f2f945a2eb47)(3c63b9067c5e714960955efdf3deea9f)
