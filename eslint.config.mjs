@@ -14,6 +14,20 @@ export default antfu({
     'packages/nuxt-galaxy/src/runtime/types/database.ts',
   ],
 }, {
+  // `#components` has only named exports. A default import of it still
+  // compiles, through allowSyntheticDefaultImports, and hands over the whole
+  // module instead of a component (!226 R9). A later block that sets this
+  // rule for its own files replaces it there.
+  rules: {
+    'no-restricted-imports': ['error', {
+      paths: [{
+        name: '#components',
+        importNames: ['default'],
+        message: 'Import a component by name: `#components` has no default export.',
+      }],
+    }],
+  },
+}, {
   // The scripts under scripts/ are plain Node, and their tests use Node's own
   // runner. The root declares no test framework, and vitest reaches the root
   // only through the hoist, which an install can change under it (#81).
