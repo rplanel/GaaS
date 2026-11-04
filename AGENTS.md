@@ -37,6 +37,7 @@ Run one build or gate run per checkout at a time. Two builds race on `packages/b
 ## Commits
 
 - Write Conventional Commits (`fix(ui): …`, `feat(nuxt-galaxy): …`, scoped by package). They feed `CHANGELOG.md` at release.
+- No `Co-Authored-By` trailers and no "Generated with…" footers in commits, following the `pr-writing` skill: who did what is said in the merge request description's first line instead.
 - GitLab closes an issue when a closing word (`close`, `fix`, `resolve`, `implement`, in any form) comes just before its `#N` in any commit of a merge request. Name an issue a commit does not close with "see #N" or "part of #N".
 - In a breaking commit, put the issue reference line (`Part of #N`, or `Closes #N` when the commit closes it) between the `BREAKING CHANGE:` paragraph and any trailer. Any `#N` line ends the note; without one the changelog prints the trailer as part of the breaking note.
 - The pre-commit hook (simple-git-hooks, then lint-staged, which runs `eslint --fix` on staged files per package) stays on. A path marked with `git add -N` makes it fail with `git apply --index null`; `git reset` those paths before you commit.
