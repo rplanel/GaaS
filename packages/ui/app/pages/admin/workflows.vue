@@ -186,13 +186,7 @@ const columns = ref<TableColumn<StoredWorkflowRow>[]>([
       const createTime = row.original.galaxy?.create_time
       if (createTime === undefined)
         return null
-      return new Date(createTime).toLocaleString('en-US', {
-        day: 'numeric',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      })
+      return savedAt(createTime)
     },
   },
   {

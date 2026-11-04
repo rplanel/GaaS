@@ -1,4 +1,4 @@
-import { serverWordsOf, statusCodeOf } from '#imports'
+import { describeVersionActionFailure } from './versionActionFailure'
 
 /**
  * What an administrator is told when publishing a version was refused.
@@ -24,43 +24,25 @@ export const unexplainedPublishFailure: PublishFailure = {
  * Every refusal the endpoint answers names what the administrator can change
  * in the dialog: a name or a label that cannot name a results view directory
  * (400), a label already used for the name, a revision already published or a
- * name that differs from the lineage (409, ADR 0004). So every 4xx that comes
- * with a message is shown as the server wrote it, and only the statuses whose
- * message would mislead (a bare "Unauthorized", a database "Permission
- * denied") get their own wording.
+ * name that differs from the lineage (409, ADR 0004). Publishing is also the
+ * one version act that reaches Galaxy before the database, so a Galaxy that
+ * is down is refused before anything else happens — and is read as that
+ * rather than as this server's own failure.
  *
- * The words are the ones in the JSON body, read through `serverWordsOf`. The
- * rejection's own `statusMessage`, the HTTP reason phrase, is never read
- * (#63): a 4xx with no words in the body gets the fixed copy below, and since
- * Nitro writes a `statusMessage` into every error body it renders, no refusal
- * this server produces reaches that case.
+ * The rest of the refusal is read through the shared reader
+ * (`describeVersionActionFailure`, #78), which says why the statuses whose
+ * words would mislead get their own wording and why the HTTP reason phrase
+ * is never read (#63).
  */
 export function describePublishFailure(error: unknown): PublishFailure {
-  const statusCode = statusCodeOf(error)
-  if (statusCode === 401) {
-    return {
-      title: 'Your session expired',
-      description: 'Sign in again to publish this version.',
-    }
-  }
-  if (statusCode === 403) {
-    return {
-      title: 'You are not allowed to publish versions',
-      description: 'Ask an administrator for the permission.',
-    }
-  }
-  if (statusCode === 503) {
-    return {
+  return describeVersionActionFailure(error, {
+    act: 'publish this version',
+    permission: 'publish versions',
+    refusedTitle: 'Version not published',
+    unexplained: unexplainedPublishFailure,
+    galaxyUnavailable: {
       title: 'Galaxy is unavailable right now',
       description: 'Nothing was published. Try again in a few minutes.',
-    }
-  }
-  const words = serverWordsOf(error)
-  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500 && words !== undefined) {
-    return {
-      title: 'Version not published',
-      description: words,
-    }
-  }
-  return unexplainedPublishFailure
+    },
+  })
 }

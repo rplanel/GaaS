@@ -10,7 +10,7 @@ const props = defineProps<ResultsViewProps>()
 // view, so only the development server shows it.
 const inDevelopment = isDevelopmentMode()
 
-/** The one file that would replace this view, spelled with the workflow's own tag values. */
+/** The one file that would replace this view, spelled with the version's name and label. */
 const viewPath = computed(() =>
   `app/workflows/${props.analysis.workflows.name_key}/${props.analysis.workflows.version_key}/results.vue`,
 )
