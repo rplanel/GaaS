@@ -1,161 +1,47 @@
-# AGENTS.md - GaaS Monorepo Guide
+# GaaS
 
-## Section 1: Stack Definition With Exact Versions
+GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web application. This file holds what the repository cannot show you; for anything else, look.
 
-| Component | Version | Purpose |
-|-----------|---------|---------|
-| **Package Manager** | pnpm@10.27.0 | Workspace management |
-| **Node.js** | ^22.22.3 \|\| ^24.15.0 \|\| >=26 | Runtime environment (Nuxt 4.6 floor) |
-| **TypeScript** | ^5.9.3 (catalog:) | Type safety |
-| **ESLint** | ^9.39.1 + @antfu/eslint-config@^6.7.1 | Linting |
-| **Nuxt** | ^4.6.2 (catalog:nuxt) | Framework |
-| **Effect-TS** | ^3.19.6 (catalog:) | Functional programming |
-| **Vitest** | ^4.1.0 (catalog:testing) | Testing |
+## Orientation
 
-### Workspace Members
-```
-docs/                    # @gaas/docs - Documentation site
-packages/
-  blendtype/             # TypeScript library (Galaxy API)
-  nuxt-galaxy/           # Nuxt module (Galaxy integration)
-  ui/                    # @gaas/ui - Nuxt UI layer, wiki included
-  gaas-cli/              # Python CLI tool
-  llm/                   # LLM utilities
-playground/              # Test application
-```
+- **Packages, and the direction they depend in:** `@gaas/ui` (`packages/ui`, a Nuxt layer) → `nuxt-galaxy` (`packages/nuxt-galaxy`, a Nuxt module) → `blendtype` (`packages/blendtype`, the Galaxy API client). An import goes rightward only. `blendtype` is published on its own and imports neither Nuxt nor evlog.
+- **Also in the workspace:** `docs/` (the documentation site, `@gaas/docs`) and `playground/` (a test app, `gaas-playground`).
+- **gaas-cli** (`packages/gaas-cli`) is a Python project managed with uv. It sits outside the pnpm workspace, and no `pnpm` command reaches it.
+- **Each package has its own `AGENTS.md`.** Read it before working in that package.
+- **Scripts and dependency catalogs** live in `package.json` and `pnpm-workspace.yaml`. Read them there. Keep one package's behaviour in that package's scripts, reached from the root with a filter. Change the root `release*` scripts only with a ticket or an ADR (ADR 0006).
+- **There is no production deployment**, only throwaway development environments. A schema change is a drop-and-republish: write no backfill and no production seed.
 
-### Dependency Catalogs
-- `catalog:` - Main deps (effect, zod, eslint, typescript)
-- `catalog:nuxt` - Nuxt ecosystem (@nuxt/ui, @nuxt/content, @nuxtjs/supabase)
-- `catalog:dataviz` - Visualization (d3, @uwdata/mosaic-*)
-- `catalog:testing` - Testing (vitest, playwright, happy-dom)
-- `catalog:vue` - Vue ecosystem (pinia, @pinia/colada)
+## Dependencies
 
-## Section 2: Executable Commands With Full Flags
+- Declare a dependency with `catalog:` (or a named catalog such as `catalog:nuxt`) and a workspace package with `workspace:*`.
+- Install with `pnpm install --frozen-lockfile`. Never let the lockfile re-resolve: a plain `pnpm install` or `--lockfile-only` re-resolves far beyond the package you touched, and the workspace's `trustPolicy: no-downgrade` can refuse an unrelated package on the way. To add or bump a dependency, edit `pnpm-lock.yaml` by hand (copy the entry from an importer that already has it), then confirm with `pnpm install --frozen-lockfile` in a tree whose `node_modules` you removed first.
+- Change `pnpm-workspace.yaml` only when a ticket asks for it.
 
-### Root-Level Commands
-```bash
-# Development
-pnpm dev                                    # Run playground dev server
-pnpm dev:prepare                           # Prepare all packages for dev
-pnpm --filter ./packages/blendtype dev    # Run specific package
+## Before you call work done
 
-# Build & Release
-pnpm build                                  # Build all packages (prepack)
-pnpm release                                # Full package release: gates + changelog + tag + push, then the mirror publishes to npm as `latest`
-pnpm release:beta                           # Next beta, always at patch level: 0.0.4-beta.3 → 0.0.4-beta.4, 0.0.4 → 0.0.5-beta.0
-pnpm release:dry-run                        # Preview `pnpm release`, writes nothing
-pnpm release:beta:dry-run                   # Preview `pnpm release:beta`, writes nothing
-pnpm release:check                          # The gates alone, as CI runs them (build + dev:prepare + lint + typecheck + test), and the tests of the scripts under scripts/
-pnpm release:push                           # Push main and the release tag atomically to GitLab, then to the GitHub mirror only if GitLab accepted
-pnpm release:await                          # Watch the mirror's publish run for the current package version; fails if it failed
-```
+CI is GitLab (`.gitlab-ci.yml`); `.github/workflows/` holds only the mirror's publish workflow. Two jobs gate a merge request:
 
-Nothing is published to npm from your machine (ADR 0006). The release
-scripts push the release tag to the GitHub mirror, `rplanel/GaaS`, whose
-`publish` workflow publishes the three packages to npm through trusted
-publishing. No token or passkey is involved, and the release command waits
-for that run and fails with it. GitLab stays the CI. The mirror's only
-workflow is the publish one. The release scripts under `scripts/release/` are
-plain Node: they need Node 22.18 or later, which strips their types.
+- **`test:packages`**: `pnpm install --frozen-lockfile`, then `pnpm build`, `pnpm dev:prepare`, `pnpm lint`, `pnpm typecheck` and `pnpm test`, across `packages/`. Run the same sequence before you hand work over. `pnpm build` comes first because the `nuxt-galaxy` and `ui` tests load their dependencies' built `dist`, so a stale build makes a test fail, or pass, against old code.
+- **`test:gaas-cli`**: gaas-cli's pytest suite; its commands are in `packages/gaas-cli/AGENTS.md`.
 
-- **Never push a release tag with `git push all` or `--follow-tags`.** `all`
-  pushes to GitHub first: if GitLab then refused, the mirror would already
-  have published a package release GitLab never received. `--follow-tags` is
-  not atomic (a refused `main` still lands the tag), and it pushes every
-  missing tag. GitHub starts no run for more than three tags at once, and an
-  older `v` tag would start a publish run of its own. `release:push` pushes
-  `main` and the release tag alone, atomically, to GitLab first.
-- **Never `pnpm release --dry-run`.** pnpm hands extra arguments to the last
-  command of the chain only, so it bumps, tags and pushes for real. Use the
-  `:dry-run` scripts instead.
-- **When a step fails after the bump, do not run `pnpm release` again:** it
-  would bump again. Re-run only the step that failed:
-  - `pnpm release:push` if a push failed;
-  - `pnpm release:await` to watch again;
-  - re-run the workflow on GitHub, which publishes only the packages the
-    registry says are not out yet. Wait a few minutes first, because that
-    answer lags behind an upload and npm refuses a package that is already
-    out.
-- **Manual fallback, when the mirror cannot publish.** Run each package's
-  `release:publish` or `release:publish:beta` **one package at a time**, from
-  its directory, in a terminal (blendtype, nuxt-galaxy, then ui). npm
-  then waits for your passkey. A recursive `pnpm --filter … run` cannot answer
-  npm's two-factor challenge.
-- **npm's metadata cache lags.** It can answer "not published" for minutes
-  after a package release has gone out, so check with a cache-busted request,
-  as `scripts/release/confirm-published.mts` does.
+To run one package's script, filter by package name: `pnpm --filter nuxt-galaxy lint`. A `--filter ./path` resolves against the current directory, and a filter that matches nothing prints "No projects matched the filters" and exits 0, so check the output for the `> <package> <script>` line.
 
-```bash
-# Testing
-pnpm test                                   # Run tests across all packages
-pnpm --filter './packages/**' test        # Filtered test run
+CI leaves three areas unchecked. When you change one, run its check yourself:
 
-# Quality Assurance
-pnpm lint                                   # Lint all packages
-pnpm lint --fix                            # Auto-fix lint issues
-pnpm typecheck                              # Type check all packages
+- **`docs/`**: `pnpm --filter @gaas/docs lint` and `pnpm --filter @gaas/docs generate`. `generate` exits 0 even when it prerenders nothing, so read its `Prerendered N routes` line (`docs/AGENTS.md` explains why).
+- **`playground/`**: its typecheck. Run `pnpm --filter gaas-playground exec nuxt prepare`, then `pnpm --filter gaas-playground exec vue-tsc --noEmit`. It already fails on `main`, so take the error count on `main` first and compare.
+- **Root `scripts/`**: their tests run under Node's own runner, through `pnpm release:check` (which also runs the whole `test:packages` sequence) or alone with `node --test 'scripts/*/*.test.mts'`.
 
-# Dependencies
-pnpm cleandep                               # Clean all node_modules + lockfile + reinstall
-pnpm install                               # Install all dependencies, and link repos/ to what `pnpm repos` downloaded
-pnpm repos                                 # Download the other projects' source agents read under repos/, at the package version pnpm-lock.yaml names
+Run one build or gate run per checkout at a time. Two builds race on `packages/blendtype/dist`, and the loser's tests fail with `Failed to resolve entry for package "blendtype"`. Give parallel work its own git worktree.
 
-# Supabase (via nuxt-galaxy)
-pnpm supabase:start                         # Start Supabase local dev
-pnpm supabase:stop                          # Stop Supabase
-pnpm supabase:status                        # Check status
+## Commits
 
-# Documentation
-pnpm docs:dev                               # Dev server for docs
-pnpm docs:build                             # Build docs
-pnpm docs:generate                          # Static site generation
-```
+- Write Conventional Commits (`fix(ui): …`, `feat(nuxt-galaxy): …`, scoped by package). They feed `CHANGELOG.md` at release.
+- GitLab closes an issue when a closing word (`close`, `fix`, `resolve`, `implement`, in any form) comes just before its `#N` in any commit of a merge request. Name an issue a commit does not close with "see #N" or "part of #N".
+- In a breaking commit, put a `Closes #N` line between the `BREAKING CHANGE:` paragraph and any trailer. Without it the changelog prints the trailer as part of the breaking note.
+- The pre-commit hook (simple-git-hooks, then lint-staged, which runs `eslint --fix` on staged files per package) stays on. A path marked with `git add -N` makes it fail with `git apply --index null`; `git reset` those paths before you commit.
 
-### Package-Specific Commands
-```bash
-# From packages/blendtype/
-pnpm build          # unbuild (ESM/CJS output)
-pnpm test           # vitest run
-cd ../.. && pnpm test -w packages/blendtype
-
-# From packages/nuxt-galaxy/
-pnpm dev            # Nuxt dev with playground
-pnpm supabase:start # Start local Supabase
-pnpm db:seed        # Seed database
-
-# From packages/ui/
-pnpm dev            # Dev in .playground/
-pnpm typecheck      # vue-tsc --noEmit
-```
-
-## Section 3: Coding Conventions and Patterns
-
-### General Rules
-- **pnpm Catalogs**: Always use `catalog:` references in package.json
-  ```json
-  { "effect": "catalog:", "nuxt": "catalog:nuxt" }
-  ```
-- **Workspace Dependencies**: Use `workspace:*` for cross-package imports
-- **TypeScript**: Strict mode enabled in all packages
-
-### blendtype (TypeScript Library)
-- **Architecture**: Effect-TS functional programming
-- **Pattern**: Dual export - `*Effect()` for composition, `*()` Promise wrapper
-- **Errors**: `Data.TaggedError("ErrorName")` with unique symbols
-- **DI**: Context.Tag + Layer-based dependency injection
-- **Build**: ESM/CJS dual format via unbuild
-
-### Nuxt Packages (nuxt-galaxy, ui)
-- **Module Pattern**: Use `defineNuxtModule<ModuleOptions>()` with complete meta
-- **Auto-imports**: Register via `addImports()`, `addImportsDir()`, `addServerHandler()`
-- **Server**: API handlers in `runtime/server/api/`
-- **Layers**: Extend via `extends: ['@gaas/ui']` in nuxt.config
-
-### Python CLI (gaas-cli)
-- **Framework**: Typer with Rich for terminal output
-- **Entry**: `gaas` command from `gaas_cli.main:app`
-- **Dependencies**: Manage with `uv` (not pip)
+## Logging
 
 <!-- evlog:start -->
 ## Logging
@@ -176,96 +62,25 @@ Quick orientation:
 evlog. It logs through its own `BlendTypeLogger` context tag, which
 `runGalaxyEffect` / `runTaskEffect` answer with `BlendTypeLoggerEvlogLayer`.
 
-## Section 4: Testing Rules
+## Other projects' source
 
-### Test Commands
-```bash
-# Root level
-pnpm test                                    # All package tests
-pnpm --filter ./packages/blendtype test     # Specific package
-pnpm --filter ./packages/blendtype vitest run --coverage
+`repos/` holds, for reading, the source of projects GaaS builds on (effect, drizzle-orm, zod, @nuxt/ui and others; the list is `PROJECTS` in `scripts/repos/repos.mts`), each at the version `pnpm-lock.yaml` names. It is not in git. Run `pnpm repos` if a project you need is missing.
 
-# Package level
-pnpm test                                    # Run tests
-pnpm test:watch                              # Watch mode
-```
+- Read it for idiomatic usage before guessing or searching the web. For Effect code, `repos/effect/` is the reference.
+- Import from the installed packages, never from `repos/`.
+- Leave its files as they are: every checkout on the machine shares them.
 
-### Testing Standards
-- **Framework**: Vitest + @vue/test-utils for Vue/Nuxt
-- **Mocking**: MSW for HTTP, Effect Layer.succeed() for services
-- **E2E**: Playwright for the UI package
-- **Coverage**: Required for blendtype, tracked via @vitest/coverage-v8
-- **Python**: pytest for gaas-cli
+## Domain
 
-### Test Locations
-- Unit: `test/` directory
-- Root scripts: `scripts/*/*.test.mts` (`release`, `repos`), beside the
-  scripts. They run under Node's own runner (`node --test`) through
-  `pnpm release:check`, and the release ones through the mirror's publish
-  workflow too, not through `pnpm test`, because the root declares no test
-  framework.
-- Components: `*.test.ts` alongside source
-- E2E: `playwright/tests/` or `.playground/`
+`CONTEXT.md` is the glossary and `docs/adr/` holds the decisions; `docs/agents/domain.md` says how to use them. Name every user-visible concept with a glossary term. Where the glossary has no word, ask whether to add one to `CONTEXT.md`: review sends back a coined word.
 
-## Section 5: "Don't Touch" Zones and Permission Boundaries
+## Tracker and merge requests
 
-### Protected Files (DO NOT MODIFY)
-1. **pnpm-workspace.yaml** - Catalog versions, workspace packages list, changed only with a ticket that asks for the change
-2. **Root package.json scripts** - Do not add one package's behaviour to them; use --filter. The `release*` scripts are the exception, changed only with a ticket or an ADR (ADR 0006)
-3. **Generated directories** - `.nuxt/`, `dist/`, `.output/` - never commit
+- Issues and merge requests live on GitLab (`gaas/GaaS` on gitlab.pasteur.fr, the `origin` remote); use `glab`. Commands are in `docs/agents/issue-tracker.md`.
+- Triage uses five labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` (`docs/agents/triage-labels.md`).
+- Before you open a merge request or write its description, load the `pr-writing` skill and follow it.
+- GitHub (`rplanel/GaaS`) is a mirror that moves only at release. Leave Renovate's pull requests there unmerged: take a wanted update as a GitLab merge request.
 
-### Layer Dependency Architecture
-```
-@gaas/ui (extends) → nuxt-galaxy → blendtype
-```
-- **Direction**: Downstream layers import upstream only
+## Release
 
-### Package Boundaries
-- **blendtype**: Pure TypeScript library, NO Nuxt/Node code
-- **nuxt-galaxy**: Nuxt module ONLY, server-side DB via Drizzle
-- **ui**: Pages, layouts, components and composables, the wiki included (ADR 0008); its content collections are placeholders an app redeclares
-- **docs**: Documentation content, NO library code
-
-### Git Hooks
-- **pre-commit**: `pnpm lint --fix` via lint-staged
-- **Never bypass**: `HUSKY=0` or `--no-verify` prohibited
-
-### Environment Variables
-- **Required**: GALAXY_URL, GALAXY_API_KEY, GALAXY_EMAIL
-- **Optional**: GALAXY_DRIZZLE_DATABASE_URL (defaults to local)
-- **Security**: .env files gitignored, never commit secrets
-
-## Other Projects' Source
-
-@repos/ holds the source of ten projects GaaS builds on, for agents to read: effect, drizzle-orm, zod, @nuxt/ui, @nuxtjs/supabase, @nuxt/test-utils, @pinia/colada, @vue/test-utils, @supabase/supabase-js and d3-selection. It is not in git (ADR 0007). Each `repos/<project>` is a link to a download that every checkout on the machine shares, taken at the package version `pnpm-lock.yaml` names, so it is the source of what GaaS installs.
-
-  - `repos/` may be absent or incomplete: nothing is downloaded until someone runs `pnpm repos`, and CI never downloads. If a project you need is missing, run `pnpm repos` (about 180 MB on disk the first time on a machine, then nothing until a package version changes)
-  - `pnpm install` only links what is already downloaded, and relinks when the lockfile names another package version
-  - The list, and the tag each project releases a package version under, is `PROJECTS` in `scripts/repos/repos.mts`
-  - Use the source as read-only reference material when working with related libraries
-  - Prefer examples and patterns from it over generated guesses or web search results
-  - Do not edit files under @repos/ unless explicitly asked: every checkout on the machine shares them
-  - Do not import from @repos/ - application code should continue importing from normal package dependencies
-
-When writing Effect code, inspect @repos/effect/ for examples of idiomatic usage, tests, module structure, and API design. Treat it as the source of truth for Effect patterns.
-
----
-
-## Agent skills
-
-### Issue tracker
-
-Issues live in this repo's GitLab project (gitlab.pasteur.fr, `gaas/GaaS`, the `origin` remote), operated via the `glab` CLI. The GitHub remote is a mirror. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-The five canonical triage labels are used verbatim: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: one `CONTEXT.md` at the repo root plus ADRs under `docs/adr/`. See `docs/agents/domain.md`.
-
-## Pull requests
-
-Before you open a pull request (a merge request on GitLab) or write its description,
-load the `pr-writing` skill and follow it.
+To release the npm packages, follow `docs/agents/release.md`.
