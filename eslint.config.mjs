@@ -29,4 +29,18 @@ export default antfu({
       }],
     }],
   },
+}, {
+  // blendtype is published on its own and runs in any JavaScript runtime, so
+  // its source imports a Node built-in for its types only. The `node:` prefix
+  // is already required, so the pattern catches every built-in.
+  files: ['packages/blendtype/src/**'],
+  rules: {
+    'ts/no-restricted-imports': ['error', {
+      patterns: [{
+        regex: '^node:',
+        allowTypeImports: true,
+        message: 'blendtype runs in any JavaScript runtime: import a Node built-in with `import type` only.',
+      }],
+    }],
+  },
 })
