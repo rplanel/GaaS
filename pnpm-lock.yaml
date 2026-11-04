@@ -378,6 +378,12 @@ importers:
       simple-git-hooks:
         specifier: 'catalog:'
         version: 2.13.1
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vue-tsc:
+        specifier: 'catalog:'
+        version: 3.3.8(typescript@5.9.3)
 
   docs:
     dependencies:

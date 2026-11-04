@@ -10,17 +10,19 @@
   "scripts": {
     "postinstall": "node scripts/repos/postinstall.mjs",
     "repos": "node scripts/repos/download.mts",
-    "test": "pnpm --filter './packages/**' test",
+    "test": "pnpm --filter './packages/**' test && pnpm run test:scripts",
+    "test:scripts": "node --test 'scripts/*/*.test.mts'",
     "dev": "pnpm run supabase:start && pnpm --filter ./playground dev",
-    "lint": "pnpm --filter './packages/**' lint",
+    "lint": "pnpm --filter './packages/**' --filter @gaas/docs --filter gaas-playground lint && pnpm run lint:root",
+    "lint:root": "eslint --ignore-pattern 'packages/**' --ignore-pattern 'docs/**' --ignore-pattern 'playground/**' .",
     "cleandep": "rm -rf node_modules pnpm-lock.yaml && pnpm --filter '**' run cleandep && pnpm install",
     "build": "pnpm --filter './packages/**' prepack",
-    "dev:prepare": "pnpm --filter './packages/**' run dev:prepare",
-    "typecheck": "pnpm --filter './packages/**' run typecheck",
+    "dev:prepare": "pnpm --filter './packages/**' run dev:prepare && pnpm --filter gaas-playground run dev:prepare",
+    "typecheck": "pnpm --filter './packages/**' --filter gaas-playground run typecheck",
     "docs:dev": "pnpm --filter ./docs dev",
     "docs:build": "pnpm --filter ./docs build",
     "docs:generate": "pnpm --filter ./docs generate",
-    "release:check": "pnpm run build && pnpm run dev:prepare && pnpm run lint && pnpm run typecheck && pnpm run test && node --test 'scripts/*/*.test.mts'",
+    "release:check": "pnpm run build && pnpm run dev:prepare && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run docs:generate",
     "release": "pnpm run release:check && commit-and-tag-version --commit-all && pnpm run release:push && pnpm run release:await",
     "release:beta": "pnpm run release:check && commit-and-tag-version --commit-all --prerelease beta --release-as patch && pnpm run release:push && pnpm run release:await",
     "release:push": "node scripts/release/push.mts",
@@ -40,7 +42,9 @@
     "jiti": "catalog:",
     "lint-staged": "catalog:",
     "msw": "catalog:testing",
-    "simple-git-hooks": "catalog:"
+    "simple-git-hooks": "catalog:",
+    "typescript": "catalog:",
+    "vue-tsc": "catalog:"
   },
   "simple-git-hooks": {
     "pre-commit": "pnpm lint-staged"

@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import type { CategoricalHeaderProps } from '#layers/@gaas/ui/app/components/meili/index/dataTable/header/Categorical.vue'
+import type { ContinuousHeaderProps } from '#layers/@gaas/ui/app/components/meili/index/dataTable/header/Continuous.vue'
 import type { MeiliDataTableColumnType } from '#layers/@gaas/ui/app/composables/meili/useMeiliDataTableColumns'
 // import type { FacetDistribution, FacetStats } from 'meilisearch'
 // import type { MeiliDataTableColumnType } from '#components/meili/MeiliDataTable/types/meili-data-table-column-type'
 import type { TableColumn } from '@nuxt/ui'
-import type { SortingState } from '@tanstack/table-core'
+import type { Column, SortingState } from '@tanstack/table-core'
 import { MeiliIndexDataTableSortColumn } from '#components'
 import { useMeiliDataTableColumns } from '#layers/@gaas/ui/app/composables/meili/useMeiliDataTableColumns'
 
@@ -45,7 +47,9 @@ const columns = computed<Array<TableColumn<WorldCity> & { type?: MeiliDataTableC
   }, {
     accessorKey: 'name',
     header: ({ column }) => {
-      return h(MeiliIndexDataTableSortColumn, { column, label: 'Name' })
+      // A generic component through `h()` takes `unknown` for its type
+      // parameter, so the column is widened to match.
+      return h(MeiliIndexDataTableSortColumn, { column: column as Column<unknown>, label: 'Name' })
     },
     size: defaultColumnWidth,
     meta: {
@@ -63,7 +67,7 @@ const columns = computed<Array<TableColumn<WorldCity> & { type?: MeiliDataTableC
     },
     header: 'Country',
     // minSize: 150,
-    size: categoryWidth.value,
+    size: categoryWidth,
     // enableResizing: false,
     // maxSize: categoryWidth.value + 30,
     type: 'categorical',
@@ -74,7 +78,7 @@ const columns = computed<Array<TableColumn<WorldCity> & { type?: MeiliDataTableC
     },
     header: 'Timezone',
     // minSize: 150,
-    size: categoryWidth.value,
+    size: categoryWidth,
     // enableResizing: false,
     // maxSize: categoryWidth.value + 30,
     type: 'categorical',
@@ -84,7 +88,7 @@ const columns = computed<Array<TableColumn<WorldCity> & { type?: MeiliDataTableC
     meta: {
       class: { ...toValue(categoryMetaClass) },
     },
-    size: categoryWidth.value,
+    size: categoryWidth,
     // minSize: 150,
     // size: 200,
     // enableResizing: false,
@@ -111,6 +115,18 @@ const sorting = computed<SortingState>(() => {
     },
   ]
 })
+
+/**
+ * What `MeiliIndexDataTable` adds to every `<column>-header` slot on top of
+ * the table's header context (`facetSlotProps` in its `DataTable.vue`). Its
+ * slots are untyped, so without this the header components look unfed.
+ */
+type FacetHeaderSlotProps = Pick<CategoricalHeaderProps<WorldCity>, 'facetDistribution' | 'facetStats' | 'searchParams' | 'addFilter' | 'totalHits' | 'numberOfDocuments' | 'maxValuesPerFacet'>
+  & Pick<ContinuousHeaderProps<WorldCity>, 'initialFacetStats'>
+
+function asFacetHeaderProps<P>(headerProps: P) {
+  return headerProps as P & FacetHeaderSlotProps
+}
 
 const columnPinning = ref({
   left: ['geonameid'],
@@ -152,7 +168,7 @@ const columnPinning = ref({
             :title="typeof headerProps.column.columnDef.header === 'string' ? headerProps.column.columnDef.header : headerProps.column.id"
             :facet-attribute="headerProps.column.id"
             :width="categoryWidth"
-            v-bind="headerProps"
+            v-bind="asFacetHeaderProps(headerProps)"
           />
         </template>
 
@@ -163,7 +179,8 @@ const columnPinning = ref({
             :index-name="indexName"
             :title="typeof headerProps.column.columnDef.header === 'string' ? headerProps.column.columnDef.header : headerProps.column.id"
             :width="categoryWidth"
-            v-bind="headerProps"
+            v-bind="asFacetHeaderProps(headerProps)"
+            :total-hits="asFacetHeaderProps(headerProps).totalHits ?? 0"
           />
         </template>
       </MeiliIndexDataTable>

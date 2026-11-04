@@ -20,7 +20,9 @@ stages:
 # Nothing ran on a merge request before this job, so lint, typecheck and test
 # only ever gated a release (`pnpm release` runs all three). One job rather
 # than three: the install and the generated Nuxt types dominate the runtime,
-# and splitting would pay for them once per job.
+# and splitting would pay for them once per job. The name predates #214: the
+# root scripts it runs also cover `docs/`, `playground/`, the root `scripts/`
+# and the root config files.
 test:packages:
   stage: test
   # Not the 22.16.0 the docs job pins. Loading Nuxt in `test/module/tasks.test.ts`
@@ -47,6 +49,10 @@ test:packages:
     - pnpm lint
     - pnpm typecheck
     - pnpm test
+    # `deploy:docs` generates the site only after a merge to `main`, so a
+    # change that breaks it would otherwise be found there. The docs config
+    # sets `failOnError`, so a route that answers an error fails this step.
+    - pnpm docs:generate
   cache:
     key:
       files:
