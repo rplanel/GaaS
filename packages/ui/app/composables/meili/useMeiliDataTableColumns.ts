@@ -1,14 +1,15 @@
 import type { TableColumn } from '@nuxt/ui'
 
+export type MeiliDataTableColumnType = 'categorical' | 'continuous' | 'none'
+
 type ExtendedTableColumn<T> = TableColumn<T> & {
-  type?: 'categorical' | 'continuous'
+  type?: MeiliDataTableColumnType
   accessorKey?: string
 }
 
 export interface MeiliDataTableColumnOptions<T> {
   columns: Ref<ExtendedTableColumn<T>[]>
 }
-export type MeiliDataTableColumnType = 'categorical' | 'continuous' | 'none'
 
 export function useMeiliDataTableColumns<T>(options: MeiliDataTableColumnOptions<T>) {
   const { columns } = options
