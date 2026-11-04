@@ -1,9 +1,7 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
 import type * as bt from 'blendtype'
-import type { Database } from '../../../../src/runtime/types/database'
 import { Effect } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { create503GalaxyLayer, createRoutedGalaxyLayer } from '../../fixtures'
+import { create503GalaxyLayer, createRoutedGalaxyLayer, createStatefulSupabase } from '../../fixtures'
 
 const mockCreateServiceRoleSupabaseClient = vi.hoisted(() => vi.fn())
 const mockUseGalaxyLayer = vi.hoisted(() => vi.fn())
@@ -35,90 +33,21 @@ function createStream(): ReadableStream<Uint8Array> {
   })
 }
 
-function createMockSupabaseForIntegration(responses: Array<{ data: unknown, error: unknown }>) {
-  let index = 0
-  let rpcIndex = 0
-  const calls: Record<string, unknown[]> = {}
-  const chain: Record<string, any> = {}
-
-  const recordCall = (method: string, ...args: unknown[]) => {
-    if (!calls[method])
-      calls[method] = []
-    calls[method].push(args)
-    return chain
+/**
+ * The world one sync runs in: one analysis (or the batch's two), the
+ * history it reads its Galaxy history id from, empty jobs, datasets and
+ * analysis outputs for it to record into, and the storage object the
+ * `uploadStreamToStorage` mock hands back, whose owner the sync sets.
+ */
+function createSyncWorld(analyses: Array<Record<string, unknown>>) {
+  return {
+    analyses,
+    histories: [{ id: 10, galaxy_id: 'galaxy-history-1' }],
+    jobs: [],
+    datasets: [],
+    analysis_outputs: [],
+    objects: [{ id: 'storage-id' }],
   }
-
-  const nextResult = () => {
-    const response = responses[index++] ?? { data: null, error: null }
-    return response
-  }
-
-  const rpcResponses: Array<{ data: unknown, error: unknown }> = []
-
-  Object.assign(chain, {
-    schema: vi.fn(() => chain),
-    from: vi.fn((table: string) => {
-      recordCall('from', table)
-      return chain
-    }),
-    select: vi.fn((columns: string) => {
-      recordCall('select', columns)
-      return chain
-    }),
-    insert: vi.fn((payload: unknown) => {
-      recordCall('insert', payload)
-      return chain
-    }),
-    update: vi.fn((payload: unknown) => {
-      recordCall('update', payload)
-      return chain
-    }),
-    delete: vi.fn(() => {
-      recordCall('delete')
-      return chain
-    }),
-    eq: vi.fn((column: string, value: unknown) => {
-      recordCall('eq', column, value)
-      return chain
-    }),
-    not: vi.fn((_column: string, _operator: string, _value: unknown) => chain),
-    neq: vi.fn((_column: string, _value: unknown) => chain),
-    or: vi.fn((filter: string) => {
-      recordCall('or', filter)
-      return chain
-    }),
-    range: vi.fn((from: number, to: number) => {
-      recordCall('range', from, to)
-      return chain
-    }),
-    order: vi.fn((_column: string, _options?: unknown) => chain),
-    limit: vi.fn((_count: number) => chain),
-    maybeSingle: vi.fn(() => Promise.resolve(nextResult())),
-    single: vi.fn(() => Promise.resolve(nextResult())),
-    then: vi.fn((resolve: (value: unknown) => unknown) => Promise.resolve(resolve(nextResult()))),
-    rpc: vi.fn((_name: string, _params?: unknown) => {
-      const response = rpcResponses[rpcIndex++] ?? { data: null, error: null }
-      return Promise.resolve(response)
-    }),
-  })
-
-  const mockClient = {
-    schema: vi.fn(() => chain),
-    from: vi.fn(() => chain),
-    rpc: vi.fn((_name: string, _params?: unknown) => {
-      const response = rpcResponses[rpcIndex++] ?? { data: null, error: null }
-      return Promise.resolve(response)
-    }),
-    storage: {
-      from: vi.fn(() => ({
-        upload: vi.fn(() => Promise.resolve({ data: { id: 'storage-id', path: 'path/to/file' }, error: null })),
-      })),
-    },
-    __calls: calls,
-    __rpcResponses: rpcResponses,
-  } as unknown as SupabaseClient<Database>
-
-  return { mockClient, calls, rpcResponses }
 }
 
 describe('sync-flow integration', () => {
@@ -135,42 +64,16 @@ describe('sync-flow integration', () => {
     const galaxyDatasetId = 'dataset-1'
     const galaxyHistoryId = 'galaxy-history-1'
 
-    const { mockClient, calls, rpcResponses } = createMockSupabaseForIntegration([
-      // Task-level query: fetch analysis by id
-      { data: { id: analysisId, owner_id: ownerId }, error: null },
-      // syncAnalysisEffect: fetch full analysis row
-      { data: { id: analysisId, state: 'scheduled', galaxy_id: galaxyInvocationId, history_id: historyId, owner_id: ownerId }, error: null },
-      // syncAnalysisEffect: update analysis state (terminal, no stderr fetch because state is completed)
-      { data: null, error: null },
-      // syncAnalysisEffect: update monitoring outcome
-      { data: null, error: null },
-      // syncAnalysisEffect: read the jobs already recorded for the analysis
-      { data: [], error: null },
-      // syncJobEffect: check existing job
-      { data: null, error: null },
-      // syncJobEffect: insert job and return id
-      { data: { id: 100 }, error: null },
-      // syncOutputDatasetEffect: check existing output
-      { data: null, error: null },
-      // syncOutputDatasetEffect: fetch history galaxy_id
-      { data: { galaxy_id: galaxyHistoryId }, error: null },
-      // syncOutputDatasetEffect: set storage object owner
-      { data: null, error: null },
-      // syncOutputDatasetEffect: insert dataset and return id
-      { data: { id: 200 }, error: null },
-      // syncOutputDatasetEffect: insert analysis output
-      { data: null, error: null },
-      // syncAnalysisEffect: update history state
-      { data: null, error: null },
-      // syncAnalysisEffect: release lock - delete lock
-      { data: null, error: null },
-    ])
-
-    // RPC responses are consumed separately from query responses
-    rpcResponses.push(
-      // syncAnalysisEffect: acquire_sync_lock RPC
-      { data: true, error: null },
-    )
+    const { supabase, calls } = createStatefulSupabase(createSyncWorld([
+      {
+        id: analysisId,
+        state: 'scheduled',
+        galaxy_id: galaxyInvocationId,
+        history_id: historyId,
+        owner_id: ownerId,
+        sync_attempts: 0,
+      },
+    ]))
 
     const completedInvocation: bt.GalaxyInvocation = {
       model_class: 'WorkflowInvocation',
@@ -243,7 +146,7 @@ describe('sync-flow integration', () => {
       [`api/histories/${galaxyHistoryId}/contents/${galaxyDatasetId}`]: galaxyDataset,
     })
 
-    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(mockClient))
+    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
     mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
@@ -267,44 +170,16 @@ describe('sync-flow integration', () => {
     const galaxyDatasetId = 'dataset-1'
     const galaxyHistoryId = 'galaxy-history-1'
 
-    const { mockClient, calls, rpcResponses } = createMockSupabaseForIntegration([
-      // Task-level query: fetch analysis by id
-      { data: { id: analysisId, owner_id: ownerId }, error: null },
-      // syncAnalysisEffect: fetch full analysis row
-      { data: { id: analysisId, state: 'scheduled', galaxy_id: galaxyInvocationId, history_id: historyId, owner_id: ownerId }, error: null },
-      // syncAnalysisEffect: update analysis state (terminal, no stderr fetch because state is completed)
-      { data: null, error: null },
-      // syncAnalysisEffect: update monitoring outcome
-      { data: null, error: null },
-      // syncAnalysisEffect: read the jobs already recorded for the analysis
-      { data: [], error: null },
-      // syncJobEffect: check existing job
-      { data: null, error: null },
-      // syncJobEffect: insert job and return id
-      { data: { id: 100 }, error: null },
-      // syncOutputDatasetEffect: check existing output
-      { data: null, error: null },
-      // syncOutputDatasetEffect: fetch history galaxy_id
-      { data: { galaxy_id: galaxyHistoryId }, error: null },
-      // syncOutputDatasetEffect: set storage object owner
-      { data: null, error: null },
-      // syncOutputDatasetEffect: insert dataset and return id
-      { data: { id: 200 }, error: null },
-      // syncOutputDatasetEffect: insert analysis output
-      { data: null, error: null },
-      // syncAnalysisEffect: update history state
-      { data: null, error: null },
-      // syncAnalysisEffect: release lock - delete lock (first attempt finalizer + retry attempt finalizer)
-      { data: null, error: null },
-      { data: null, error: null },
-    ])
-
-    rpcResponses.push(
-      // syncAnalysisEffect: acquire_sync_lock RPC (first attempt)
-      { data: true, error: null },
-      // syncAnalysisEffect: acquire_sync_lock RPC (retry attempt)
-      { data: true, error: null },
-    )
+    const { supabase, calls } = createStatefulSupabase(createSyncWorld([
+      {
+        id: analysisId,
+        state: 'scheduled',
+        galaxy_id: galaxyInvocationId,
+        history_id: historyId,
+        owner_id: ownerId,
+        sync_attempts: 0,
+      },
+    ]))
 
     const completedInvocation: bt.GalaxyInvocation = {
       model_class: 'WorkflowInvocation',
@@ -381,7 +256,7 @@ describe('sync-flow integration', () => {
       { failureCount: 1, statusCode: 503, message: 'Temporary overload' },
     )
 
-    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(mockClient))
+    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
     mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
@@ -401,43 +276,33 @@ describe('sync-flow integration', () => {
     const galaxyDatasetId2 = 'dataset-2'
     const galaxyHistoryId = 'galaxy-history-1'
 
-    const { mockClient, calls, rpcResponses } = createMockSupabaseForIntegration([
-      // Task-level page query returns two analyses
-      { data: [{ id: 1, owner_id: ownerId }, { id: 2, owner_id: ownerId }], error: null },
-
-      // Analysis 1: full flow until analysis_outputs insert fails
-      { data: { id: 1, state: 'scheduled', galaxy_id: galaxyInvocationId, history_id: historyId, owner_id: ownerId }, error: null },
-      { data: null, error: null }, // update analysis state
-      { data: null, error: null }, // update monitoring outcome
-      { data: [], error: null }, // read the jobs already recorded for the analysis
-      { data: null, error: null }, // syncJobEffect: check existing job
-      { data: { id: 100 }, error: null }, // syncJobEffect: insert job
-      { data: null, error: null }, // syncOutputDatasetEffect: check existing output
-      { data: { galaxy_id: galaxyHistoryId }, error: null }, // syncOutputDatasetEffect: fetch history galaxy_id
-      { data: null, error: null }, // syncOutputDatasetEffect: set storage object owner
-      { data: { id: 200 }, error: null }, // syncOutputDatasetEffect: insert dataset
-      { data: null, error: { message: 'analysis_outputs insert failed' } }, // syncOutputDatasetEffect: insert analysis_outputs fails
-      { data: null, error: null }, // analysis 1 finalizer: release lock
-
-      // Analysis 2: full success
-      { data: { id: 2, state: 'scheduled', galaxy_id: galaxyInvocationId, history_id: historyId, owner_id: ownerId }, error: null },
-      { data: null, error: null }, // update analysis state
-      { data: null, error: null }, // update monitoring outcome
-      { data: [], error: null }, // read the jobs already recorded for the analysis
-      { data: null, error: null }, // syncJobEffect: check existing job
-      { data: { id: 101 }, error: null }, // syncJobEffect: insert job
-      { data: null, error: null }, // syncOutputDatasetEffect: check existing output
-      { data: { galaxy_id: galaxyHistoryId }, error: null }, // syncOutputDatasetEffect: fetch history galaxy_id
-      { data: null, error: null }, // syncOutputDatasetEffect: set storage object owner
-      { data: { id: 201 }, error: null }, // syncOutputDatasetEffect: insert dataset
-      { data: null, error: null }, // syncOutputDatasetEffect: insert analysis_outputs
-      { data: null, error: null }, // syncAnalysisEffect: update history state
-      { data: null, error: null }, // analysis 2 finalizer: release lock
-    ])
-
-    rpcResponses.push(
-      { data: true, error: null }, // analysis 1 acquire_sync_lock
-      { data: true, error: null }, // analysis 2 acquire_sync_lock
+    const { supabase, calls } = createStatefulSupabase(
+      createSyncWorld([
+        {
+          id: 1,
+          state: 'scheduled',
+          galaxy_id: galaxyInvocationId,
+          history_id: historyId,
+          owner_id: ownerId,
+          sync_attempts: 0,
+          // The batch page query takes up only unsynced, due analyses
+          is_sync: false,
+          next_sync_at: null,
+        },
+        {
+          id: 2,
+          state: 'scheduled',
+          galaxy_id: galaxyInvocationId,
+          history_id: historyId,
+          owner_id: ownerId,
+          sync_attempts: 0,
+          is_sync: false,
+          next_sync_at: null,
+        },
+      ]),
+      // The first analysis's `analysis_outputs` write fails; keyed by table
+      // and action, the second analysis's insert succeeds
+      { failures: { 'analysis_outputs:insert': { message: 'analysis_outputs insert failed' } } },
     )
 
     function createCompletedInvocation(datasetId: string): bt.GalaxyInvocation {
@@ -521,7 +386,7 @@ describe('sync-flow integration', () => {
       [`api/histories/${galaxyHistoryId}/contents/${galaxyDatasetId2}`]: createGalaxyDataset(galaxyDatasetId2),
     })
 
-    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(mockClient))
+    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
     mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()

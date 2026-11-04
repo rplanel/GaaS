@@ -1,10 +1,8 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
 import type * as bt from 'blendtype'
-import type { Database } from '../../../../../src/runtime/types/database'
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { syncAnalysisEffect } from '../../../../../src/runtime/server/utils/grizzle/sync/analysis'
-import { createRecordingGalaxyLayer, mockGalaxyJob } from '../../../fixtures'
+import { createRecordingGalaxyLayer, createStatefulSupabase, mockGalaxyJob } from '../../../fixtures'
 
 /**
  * Two syncs of one mapped analysis, with nothing doubled between
@@ -25,101 +23,6 @@ const syncConfig = {
   maxRetries: 3,
   retryBaseDelayMs: 1,
   retryMaxDelayMs: 2,
-}
-
-/** A row as Postgres holds it: `timestamptz` read back with an explicit offset. */
-type Row = Record<string, unknown>
-
-/**
- * A Supabase double that stores what it is given.
- *
- * Only what this sync path asks of it: `eq` filters, whole-row selects,
- * serial ids on insert, and a merge on update. `select()` projects nothing —
- * a caller reading a column it did not ask for is not a failure worth
- * modelling here.
- */
-function createStatefulSupabase(tables: Record<string, Row[]>) {
-  const store: Record<string, Row[]> = { sync_locks: [], analysis_monitoring: [], ...tables }
-  let nextId = 100
-
-  const rowsOf = (table: string) => (store[table] ??= [])
-
-  const table = (name: string) => {
-    const filters: [string, unknown][] = []
-    let action: 'select' | 'insert' | 'update' | 'delete' = 'select'
-    let payload: Row = {}
-
-    const matches = (row: Row) => filters.every(([column, value]) => row[column] === value)
-
-    const run = (): { data: Row[] | null, error: unknown } => {
-      const rows = rowsOf(name)
-      switch (action) {
-        case 'insert': {
-          const inserted = { id: nextId++, ...payload }
-          rows.push(inserted)
-          return { data: [inserted], error: null }
-        }
-        case 'update': {
-          for (const row of rows.filter(matches)) Object.assign(row, payload)
-          return { data: null, error: null }
-        }
-        case 'delete': {
-          store[name] = rows.filter(row => !matches(row))
-          return { data: null, error: null }
-        }
-        case 'select':
-          return { data: rows.filter(matches), error: null }
-      }
-    }
-
-    const first = () => {
-      const { data, error } = run()
-      return { data: data?.[0] ?? null, error }
-    }
-
-    const chain: Record<string, unknown> = {
-      select: () => chain,
-      insert: (values: Row) => {
-        action = 'insert'
-        payload = values
-        return chain
-      },
-      update: (values: Row) => {
-        action = 'update'
-        payload = values
-        return chain
-      },
-      delete: () => {
-        action = 'delete'
-        return chain
-      },
-      eq: (column: string, value: unknown) => {
-        filters.push([column, value])
-        return chain
-      },
-      not: () => chain,
-      neq: () => chain,
-      order: () => chain,
-      limit: () => chain,
-      single: () => Promise.resolve(first()),
-      maybeSingle: () => Promise.resolve(first()),
-      then: (resolve: (value: unknown) => unknown) => Promise.resolve(resolve(run())),
-    }
-    return chain
-  }
-
-  const client = {
-    schema: () => client,
-    from: (name: string) => table(name),
-    // The lock is real, so the RPC behind it has to answer.
-    rpc: (_name: string, _params?: unknown) => Promise.resolve({ data: true, error: null }),
-  }
-
-  return {
-    /** The rows a table holds now; `delete` replaces the array it stored. */
-    rows: (name: string) => store[name] ?? [],
-    supabase: client as unknown as SupabaseClient<Database>,
-  }
 }
 
 const analysisRow = {
