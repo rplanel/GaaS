@@ -169,8 +169,9 @@ export function subworkflowStep(
  * to the empty object, because a module with no configuration-time inputs
  * exports `state.inputs` (`get_state`, `modules.py:364` at 26.1) — and a
  * module whose state is fresh declares none (`PauseModule.get_runtime_state`).
- * Read off Galaxy's export code at 26.1 rather than a recording: no fixture
- * holds a pause step yet.
+ * Read off Galaxy's export code at 26.1 rather than a recording — the set's
+ * one member with none, because no workflow carrying a pause step exists to
+ * record; #228 is the recording, once one does.
  *
  * Fed by the step before it on `input`, the one input Galaxy declares for
  * the module (`get_all_inputs`).
@@ -179,13 +180,19 @@ export function pauseStep(
   id: number,
   overrides: Partial<WorkflowStepExport> = {},
 ): WorkflowStepExport {
+  const label = overrides.label ?? null
   return {
     annotation: '',
     content_id: null,
     id,
     input_connections: { input: connection(id - 1) },
-    inputs: [],
-    label: null,
+    // Galaxy lists a labelled step that runs no tool as its own only input
+    // (`_workflow_to_dict_export`'s `module.type != "tool"` branch), with
+    // the label as the name; an unlabelled one carries an empty list, as
+    // steps 8 and 12 of the `subworkflow-nested` recording show beside the
+    // labelled ones.
+    inputs: label === null ? [] : [{ description: '', name: label }],
+    label,
     // Galaxy's own name for the module, not the author's: the author names
     // the node in `label`.
     name: 'Pause for dataset review',

@@ -1,7 +1,7 @@
 import type { WorkflowStepExport } from 'blendtype'
 import { describe, expect, it } from 'vitest'
 import { datamapMismatchReason, declaredInputs } from '../../../../src/runtime/server/utils/grizzle/workflowInputs'
-import { dataInputStep, workflowDefinition as definitionWithSteps } from '../../workflowDefinition'
+import { dataInputStep, workflowDefinition as definitionWithSteps, pauseStep, toolStep } from '../../workflowDefinition'
 
 describe('declaredInputs', () => {
   it('reads a dataset input off the step key a datamap uses, by `type`', () => {
@@ -44,6 +44,21 @@ describe('declaredInputs', () => {
     })
 
     expect(declaredInputs(definition)).toEqual([])
+  })
+
+  it('declares nothing for a review point, which takes its dataset from upstream', () => {
+    // #118 asks that a review point not be treated as an input step anywhere,
+    // and this is the server's own reading of the word: the datamap is the
+    // user's half of the datamap check, and a review point is fed by an edge,
+    // never by the user, so demanding one here would refuse every analysis
+    // of a workflow that holds one (R3 on !234).
+    const definition = definitionWithSteps({
+      0: dataInputStep(0, 'Reads'),
+      1: toolStep(1, 'cat1', '1.0.0'),
+      2: pauseStep(2),
+    })
+
+    expect(declaredInputs(definition).map(input => input.step)).toEqual(['0'])
   })
 
   it('reads the optional flag out of the `tool_state` JSON string', () => {
@@ -165,6 +180,22 @@ describe('datamapMismatchReason', () => {
       0: { id: 'ds-0', name: 'a.fastq', storage_object_id: 'so-0' },
       1: { id: 'ds-1', name: 'no.fastq', storage_object_id: 'so-1' },
     })).toBe('This workflow declares no dataset input at step 1')
+  })
+
+  it('refuses a datamap naming a review point, which the user cannot supply', () => {
+    // The other half of the same pin: a review point is fed by an edge, so a
+    // datamap entry against its index is one of the undeclared ones the
+    // refusal names — never an input the datamap left out.
+    const definition = definitionWithSteps({
+      0: dataInputStep(0, 'Reads'),
+      1: toolStep(1, 'cat1', '1.0.0'),
+      2: pauseStep(2),
+    })
+
+    expect(datamapMismatchReason(definition, {
+      0: { id: 'ds-0', name: 'a.fastq', storage_object_id: 'so-0' },
+      2: { id: 'ds-2', name: 'reviewed.fastq', storage_object_id: 'so-2' },
+    })).toBe('This workflow declares no dataset input at step 2')
   })
 
   it('names every undeclared step at once', () => {
