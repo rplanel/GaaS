@@ -10,6 +10,8 @@
  * nothing out, so every node is out of view (docs/AGENTS.md).
  */
 import type { VueWrapper } from '@vue/test-utils'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { useVueFlow } from '@vue-flow/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -28,12 +30,23 @@ beforeEach(async () => {
   await vi.waitFor(() => expect(stepButton('form')).toBeTruthy())
 })
 
+/**
+ * Without these two steps after each unmount, no unmounted chart was ever
+ * freed: the heap grew by about 28 MB a test until CI's worker died
+ * ("Worker exited unexpectedly"). Heap snapshots showed the charts held by
+ * V8's list of WeakRef targets kept until the current job ends, put there by
+ * @nuxt/test-utils's list of wrappers and happy-dom's query caches, which
+ * dereference their WeakRefs again in every test. Ending the job releases
+ * them, and a full GC then frees them before the next test can reach them
+ * again. Either step alone still ran out of memory.
+ */
+setFlagsFromString('--expose-gc')
+const collectGarbage = runInNewContext('gc') as () => void
+
 afterEach(async () => {
   wrapper.unmount()
-  // Without one turn of the event loop between this unmount and the next
-  // mount, each unmounted chart stays in memory (about 28 MB a test), and
-  // CI's worker ran out of memory before the file ended
   await new Promise(resolve => setTimeout(resolve))
+  collectGarbage()
 })
 
 function stepNode(id: string): HTMLElement {
