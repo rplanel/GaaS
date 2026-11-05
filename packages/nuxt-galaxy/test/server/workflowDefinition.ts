@@ -160,6 +160,47 @@ export function subworkflowStep(
   }
 }
 
+/**
+ * A step where the workflow stops for its dataset to be reviewed (#118).
+ *
+ * Galaxy writes a pause step with every field a tool step has, as `null`
+ * where a tool carries a value: `PauseModule` runs no tool, so `tool_id`,
+ * `tool_version` and `content_id` are all `null`, and its state serialises
+ * to the empty object, because a module with no configuration-time inputs
+ * exports `state.inputs` (`get_state`, `modules.py:364` at 26.1) — and a
+ * module whose state is fresh declares none (`PauseModule.get_runtime_state`).
+ * Read off Galaxy's export code at 26.1 rather than a recording: no fixture
+ * holds a pause step yet.
+ *
+ * Fed by the step before it on `input`, the one input Galaxy declares for
+ * the module (`get_all_inputs`).
+ */
+export function pauseStep(
+  id: number,
+  overrides: Partial<WorkflowStepExport> = {},
+): WorkflowStepExport {
+  return {
+    annotation: '',
+    content_id: null,
+    id,
+    input_connections: { input: connection(id - 1) },
+    inputs: [],
+    label: null,
+    // Galaxy's own name for the module, not the author's: the author names
+    // the node in `label`.
+    name: 'Pause for dataset review',
+    outputs: [],
+    position: { left: 240, top: id * 120 },
+    tool_id: null,
+    tool_state: '{}',
+    tool_version: null,
+    type: 'pause',
+    uuid: `uuid-${id}`,
+    workflow_outputs: [],
+    ...overrides,
+  }
+}
+
 export function workflowDefinition(steps: Record<string, WorkflowStepExport>): GalaxyWorkflowExport {
   return {
     'a_galaxy_workflow': true,
