@@ -1,27 +1,21 @@
 /**
- * What `useGalaxyToolInputComponent`'s map may be keyed by, and what it is
- * keyed by (#114).
+ * What `useGalaxyToolInputComponent`'s map may be keyed by (#114).
  *
- * Two pins, because a type alone is permission and not fact: the exported
- * `GalaxyToolInputComponentMap` says which keys may be mapped, and the
- * exported `galaxyToolInputComponents` const says which are. #114's
- * "no widget is mapped for `data_collection`" needs both, or a later
- * change could drop the annotation and map one anyway.
+ * The map is a local inside the composable, so the pin is on its exported
+ * type, `GalaxyToolInputComponentMap`: every parameter type except
+ * `data_collection` may name a widget, and `data_collection` may not — a
+ * dataset input is fed by an edge (#97), so nothing may offer a reader a
+ * way to type one in, neither while #104's picker is built nor by copying
+ * the `data` entry.
  *
  * `pnpm typecheck` checks this file. Vitest does not run it.
  */
 
-import type { GalaxyToolParameterType } from 'blendtype'
-import type { GalaxyToolInputComponentMap, galaxyToolInputComponents } from '../app/composables/galaxy/useGalaxyToolInputComponent'
-
-/** Structural equality, so `never` is `never` and not a superset. */
-type Equals<X, Y> = (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? true : false
-
-// ------------------------------------------------ what the type permits
+import type { GalaxyToolInputComponentMap } from '../app/composables/galaxy/useGalaxyToolInputComponent'
 
 // Positive controls, so the errors below are about the keys and not about
 // the type refusing everything: a mapped type compiles, and so does an
-// empty map.
+// empty map, the shape the composable starts from.
 const _mapped: GalaxyToolInputComponentMap = { select: {} }
 const _empty: GalaxyToolInputComponentMap = {}
 
@@ -36,17 +30,3 @@ const _noDataCollection: GalaxyToolInputComponentMap = { data_collection: {} }
 // as nothing — the shape the #101 and #113 defects had.
 // @ts-expect-error not a parameter type
 const _noMisspelling: GalaxyToolInputComponentMap = { slect: {} }
-
-// ------------------------------------------------- what the map holds
-
-/** The keys the exported const actually holds, read off it and not off its type. */
-type MappedKeys = keyof typeof galaxyToolInputComponents
-
-// `data_collection` is not among them — the fact behind the type's
-// permission, checked against the map itself.
-const _noDataCollectionKey: Equals<Extract<MappedKeys, 'data_collection'>, never> = true
-
-// And every key that is among them is one the map's type permits, so the
-// const did not slip outside its own `satisfies` check by being re-declared
-// without it.
-const _everyKeyIsOffered: Equals<MappedKeys, Extract<MappedKeys, Exclude<GalaxyToolParameterType, 'data_collection'>>> = true
