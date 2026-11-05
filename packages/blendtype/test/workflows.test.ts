@@ -589,11 +589,15 @@ describe('what the step of an export keeps', () => {
    *
    * Read off Galaxy's own `_workflow_to_dict_export` and `PauseModule` at
    * 26.1 (`managers/workflows.py:1552-1570`, `modules.py:1890`), not off a
-   * recording: no fixture holds a pause step yet. `tool_id` is the `None` the
-   * export writes for every module that is not a tool, `tool_state` is the
-   * empty state a module with no configuration-time inputs serialises to —
-   * `get_state` returns `self.state.inputs`, which is `{}` — and
-   * `tool_version` and `content_id` are the step's own, both `null` here.
+   * recording — the one member of the set that has none, because no
+   * workflow carrying a pause step exists to record: every published
+   * workflow on usegalaxy.eu and usegalaxy.org was checked on 2026-11-05
+   * and none carries one (#228 is the recording, once one exists).
+   * `tool_id` is the `None` the export writes for every module that is not
+   * a tool, `tool_state` is the empty state a module with no
+   * configuration-time inputs serialises to — `get_state` returns
+   * `self.state.inputs`, which is `{}` — and `tool_version` and
+   * `content_id` are the step's own, both `null` here.
    */
   const pauseStep = {
     id: 4,
@@ -609,7 +613,12 @@ describe('what the step of an export keeps', () => {
     tool_state: '{}',
     tool_version: null,
     input_connections: { input: { id: 2, output_name: 'out_file1' } },
-    inputs: [],
+    // Galaxy lists a labelled step that runs no tool as its own only input
+    // (`_workflow_to_dict_export`'s `module.type != "tool"` branch), with
+    // the label as the name and the annotation as the description — as steps
+    // 8 and 12 of the `subworkflow-nested` recording show. An unlabelled one
+    // carries an empty list instead.
+    inputs: [{ description: '', name: 'Review the concatenation' }],
     outputs: [],
     workflow_outputs: [],
     position: { left: 960, top: 212 },
@@ -668,7 +677,7 @@ describe('what the step of an export keeps', () => {
     // `type` was not in the enum, so the export was refused and the version
     // never stored — `Invalid workflow export format for workflow {id}`,
     // which named neither the step nor why. A pause step is the one kind the
-    // set did not hold: the four others are measured on recordings, this one
+    // set did not hold: the five others are measured on recordings, this one
     // is measured on Galaxy's own export of it.
     const step = (await exported()).steps['4']!
     expect(step.type).toBe('pause')
