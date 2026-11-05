@@ -450,12 +450,15 @@ interface DeclaredParameter {
  * Every parameter a recorded tool declares, nesting included.
  *
  * The walk is structural and over `unknown` for the reason
- * `unconnectedDatasetInputs` is: a parameter sits inside a conditional's case,
- * a repeat block or a section, and none of those three is in
- * `GalaxyToolParameters` at all (#101 owns that). Walking *through* them
- * without typing them is what lets this reach the nine parameters under
- * `integron_finder`'s `settings` section, which is where half the recorded
- * booleans and every recorded integer live.
+ * `unconnectedDatasetInputs` is: a parameter sits inside a conditional's
+ * case, a repeat block or a section, and reaching through
+ * `GalaxyToolParameters` would mean narrowing to each member's own
+ * spelling of "children". The union has carried all three since #101
+ * and `data_collection` since #114; it is the traversal's shape, not the
+ * union's coverage, that keeps the walk structural. Walking *through*
+ * the groups without typing them is what lets this reach the nine
+ * parameters under `integron_finder`'s `settings` section, which is
+ * where half the recorded booleans and every recorded integer live.
  *
  * A conditional's `test_param` is visited too, and it is not an afterthought:
  * Galaxy requires it to be a `select` or a `boolean`, so it is exactly one of
