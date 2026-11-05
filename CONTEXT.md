@@ -64,6 +64,10 @@ _Avoid_: Node, task, stage
 A step that runs a whole workflow of its own rather than one tool. It is one step of the workflow that contains it, with one step index and one job-free place in the graph; the steps inside it have their own indices, which belong to it and not to the workflow around it. The graph draws it as a single step that opens onto that workflow's own graph, never expanded into the steps around it. Galaxy runs it as a separate invocation, so the jobs that ran under it are the jobs of the steps inside it and never the step's own: an analysis records every one of them against the subworkflow step's index, at whatever depth it ran, because a nested index names a step of the subworkflow and not of the workflow around it.
 _Avoid_: Nested workflow, sub-pipeline, group of steps
 
+**Review point**:
+A step where the run stops until someone looks at the dataset coming into it and chooses to go on. The workflow's author puts one in to hold the run for that look; Galaxy runs no job for it — it waits for the review to be answered — so it is drawn as a step of its own kind, never with a step state, and a published workflow may hold one. Answering its review from the application is not something GaaS does.
+_Avoid_: Pause (a step state a job reaches, not a kind of step), pause step, hold
+
 **Mapped step**:
 One step that runs once per element of a collection it is given, rather than once in total. It stays one step with one step index, and its jobs — one per element, each with its own state — all belong to that index. Galaxy holds them in an implicit collection rather than against the step, so a mapped step reports no single job and is the reason a step index names many jobs rather than at most one.
 _Avoid_: Parallel step, batch step, scattered step, collection step
@@ -73,7 +77,7 @@ What one step of one analysis has come to, read per step and never aggregated: N
 _Avoid_: Job state, node status, step outcome, progress, phase
 
 **Unplaced job row**:
-A recorded job row whose step index names no step of the revision being described, or a step that cannot have run it — an input step, which runs no job of its own. It is left out of the marks on purpose — losing the whole canvas over one row would cost a reader far more — but never silently: a count of them is the evidence that the revision shown is not the one that ran, which is when the rows that are placed name the wrong steps and the jobs list names a job with another step's tool, because one index names a different step in another revision. A subworkflow step's rows are never unplaced: they are the jobs of the steps inside it.
+A recorded job row whose step index names no step of the revision being described, or a step that cannot have run it — an input step or a review point, which run no job of their own. It is left out of the marks on purpose — losing the whole canvas over one row would cost a reader far more — but never silently: a count of them is the evidence that the revision shown is not the one that ran, which is when the rows that are placed name the wrong steps and the jobs list names a job with another step's tool, because one index names a different step in another revision. A subworkflow step's rows are never unplaced: they are the jobs of the steps inside it.
 _Avoid_: Orphan job, dropped job, invalid row
 
 **Input**:

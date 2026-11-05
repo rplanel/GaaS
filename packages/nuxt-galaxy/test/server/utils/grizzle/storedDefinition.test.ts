@@ -1,7 +1,7 @@
 import type { WorkflowStepExport } from 'blendtype'
 import { describe, expect, it } from 'vitest'
 import { describedInputsOf, describedStepsOf, predatesWidenedSchema } from '../../../../src/runtime/server/utils/grizzle/storedDefinition'
-import { connection, dataInputStep, subworkflowStep, toolStep, workflowDefinition } from '../../workflowDefinition'
+import { connection, dataInputStep, pauseStep, subworkflowStep, toolStep, workflowDefinition } from '../../workflowDefinition'
 
 /**
  * #88. The stored definition, read as the one shape this application
@@ -264,6 +264,39 @@ describe('describedStepsOf, on a subworkflow step', () => {
       0: dataInputStep(0, 'Reads'),
       1: subworkflowStep(1, 'Trim and map', { 0: dataInputStep(0, 'Nested reads') }),
     })))
+
+    expect(Object.keys(inputs)).toEqual(['0'])
+  })
+})
+
+describe('describedStepsOf, on a pause step', () => {
+  /** The export of #118's own title case: data input, tool, review point. */
+  function revisionWithPause() {
+    return workflowDefinition({
+      0: dataInputStep(0, 'Reads'),
+      1: toolStep(1, FOO, '1.2.3+galaxy0'),
+      2: pauseStep(2, { label: 'Review the concatenation' }),
+    })
+  }
+
+  it('describes the step, with its type passed through', () => {
+    // Until the schema learned `pause` (#118) the export was refused whole, so
+    // a described revision never held one to describe. The passthrough is what
+    // `stepKind` downstream is keyed on, and `tool_inputs` is the empty state
+    // Galaxy serialises for a module that runs no tool.
+    const steps = describedStepsOf(revisionWithPause())
+
+    expect(steps['2']!.type).toBe('pause')
+    expect(steps['2']!.label).toBe('Review the concatenation')
+    expect(steps['2']!.tool_inputs).toEqual({})
+    expect(steps['2']!.input_connections).toEqual({ input: { id: 1, output_name: 'output' } })
+  })
+
+  it('is not an input step, so it is not something a datamap supplies', () => {
+    // Galaxy's `input_step_types` lists the three input types and not this one:
+    // a pause step takes its dataset from an upstream step, never from the
+    // user, so it must not appear in the inputs the invoke form offers.
+    const inputs = describedInputsOf(describedStepsOf(revisionWithPause()))
 
     expect(Object.keys(inputs)).toEqual(['0'])
   })

@@ -24,12 +24,22 @@ export type GalaxyWorkflowInput = Record<
  * them failed to parse on `type`, `content_id`, `tool_state` and
  * `tool_version` together.
  *
- * `pause` is Galaxy's fifth step type and is still absent here, deliberately:
- * nothing in this project has measured one, and the set is widened from
- * recordings rather than from Galaxy's source. A workflow carrying one is
- * refused the same way a subworkflow step was.
+ * `pause` was missing until #118, with the same consequence: a workflow
+ * carrying a pause step — one where the workflow stops for its dataset to
+ * be reviewed — could not be published at all. Widened from Galaxy's own
+ * export of one (`_workflow_to_dict_export` and `PauseModule` at 26.1,
+ * `managers/workflows.py:1552-1570`, `modules.py:1890`), which is this
+ * set's one deliberate exception to its rule that a member is widened from
+ * a recording: no recording can exist yet, because no workflow carrying a
+ * pause step does either. Every published workflow on usegalaxy.eu (2534)
+ * and usegalaxy.org (2672 listed, every reachable export scanned) was
+ * checked on 2026-11-05 and none carries one, and neither does any
+ * workflow of the configured instance's account. #228 is the recording,
+ * once a workflow with a pause step exists to record.
+ *
+ * The other five are each measured on a recording.
  */
-const workflowStepTypes = ['data_input', 'parameter_input', 'data_collection_input', 'tool', 'subworkflow'] as const
+const workflowStepTypes = ['data_input', 'parameter_input', 'data_collection_input', 'tool', 'subworkflow', 'pause'] as const
 
 export type WorkflowStepType = typeof workflowStepTypes[number]
 

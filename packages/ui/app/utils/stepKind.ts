@@ -3,17 +3,19 @@
  *
  * One map for all three facts, because they were two adjacent ternary
  * cascades over the same two booleans and a raw identifier rendered as a
- * word. `satisfies Record<WorkflowStepType, …>` is the point of it: the day
- * `blendtype` learns a fifth step type — `pause` is Galaxy's and is not
- * modelled yet — this fails to compile rather than drawing it as a blank
- * badge.
+ * word. `satisfies Record<WorkflowStepType, …>` is the point of it: the
+ * day `blendtype` learns a seventh step type this fails to compile rather
+ * than drawing it as a blank badge — which is what happened for `pause`,
+ * the sixth, in #118.
  *
  * **The words are the glossary's, not Galaxy's identifiers.** A badge reading
  * `data_input` puts an API field name in front of a reader, and `CONTEXT.md`
  * names "data input" and "input step" among the phrases to avoid. An input is
  * a *place a workflow takes a dataset*, and where it has to be told apart
  * from a parameter — which Galaxy also counts as an input — the glossary's
- * phrase is **dataset input**.
+ * phrase is **dataset input**. A `pause` step is a **review point**, the
+ * glossary's word for where a workflow stops for its dataset to be
+ * reviewed.
  *
  * The dataset/collection distinction stays secondary on purpose: it is
  * already in the step's own label, which `inputStepLabel` takes from Galaxy
@@ -56,6 +58,14 @@ const STEP_KINDS = {
     word: 'Subworkflow',
     icon: 'i-lucide:workflow',
     color: 'info',
+  },
+  // `warning` because it is the one kind of step the run waits on a person
+  // at: Galaxy calls the module "Pause for dataset review" and runs no job
+  // for it, so nothing else on the canvas will say the run is held here.
+  pause: {
+    word: 'Review point',
+    icon: 'i-lucide:circle-pause',
+    color: 'warning',
   },
 } as const satisfies Record<WorkflowStepType, StepKind>
 

@@ -583,7 +583,50 @@ describe('what the step of an export keeps', () => {
     },
   }
 
-  const withFanIn = { ...mockRawExport, steps: { 2: fanIn, 3: subworkflowStep } }
+  /**
+   * A step where the workflow stops for its dataset to be reviewed, shaped
+   * as Galaxy's export writes one.
+   *
+   * Read off Galaxy's own `_workflow_to_dict_export` and `PauseModule` at
+   * 26.1 (`managers/workflows.py:1552-1570`, `modules.py:1890`), not off a
+   * recording — the one member of the set that has none, because no
+   * workflow carrying a pause step exists to record: every published
+   * workflow on usegalaxy.eu and usegalaxy.org was checked on 2026-11-05
+   * and none carries one (#228 is the recording, once one exists).
+   * `tool_id` is the `None` the export writes for every module that is not
+   * a tool, `tool_state` is the empty state a module with no
+   * configuration-time inputs serialises to — `get_state` returns
+   * `self.state.inputs`, which is `{}` — and `tool_version` and
+   * `content_id` are the step's own, both `null` here.
+   */
+  const pauseStep = {
+    id: 4,
+    annotation: '',
+    // Galaxy's own name for the module, not the author's: the author's own
+    // name is `label`, and `name` is the fallback a reader never needs.
+    name: 'Pause for dataset review',
+    content_id: null,
+    label: 'Review the concatenation',
+    tool_id: null,
+    type: 'pause',
+    uuid: 'step-4-uuid',
+    tool_state: '{}',
+    tool_version: null,
+    input_connections: { input: { id: 2, output_name: 'out_file1' } },
+    // Galaxy lists a labelled step that runs no tool as its own only input
+    // (`_workflow_to_dict_export`'s `module.type != "tool"` branch), with
+    // the label as the name and the annotation as the description — as steps
+    // 8 and 12 of the `subworkflow-nested` recording show. An unlabelled one
+    // carries an empty list instead.
+    inputs: [{ description: '', name: 'Review the concatenation' }],
+    outputs: [],
+    workflow_outputs: [],
+    position: { left: 960, top: 212 },
+    when: null,
+    errors: null,
+  }
+
+  const withFanIn = { ...mockRawExport, steps: { 2: fanIn, 3: subworkflowStep, 4: pauseStep } }
 
   function exported() {
     return pipe(
@@ -628,6 +671,28 @@ describe('what the step of an export keeps', () => {
     expect(step.tool_state).toBeUndefined()
     expect(step.tool_version).toBeUndefined()
     expect(step.content_id).toBeUndefined()
+  })
+
+  it('accepts a pause step, which it refused outright until #118', async () => {
+    // `type` was not in the enum, so the export was refused and the version
+    // never stored — `Invalid workflow export format for workflow {id}`,
+    // which named neither the step nor why. A pause step is the one kind the
+    // set did not hold: the five others are measured on recordings, this one
+    // is measured on Galaxy's own export of it.
+    const step = (await exported()).steps['4']!
+    expect(step.type).toBe('pause')
+    expect(step.tool_id).toBeNull()
+    expect(step.tool_state).toBe('{}')
+    expect(step.tool_version).toBeNull()
+    expect(step.content_id).toBeNull()
+  })
+
+  it('keeps the connection feeding a pause step, keyed by its input name', async () => {
+    // A pause step is fed on the one input Galaxy declares for it, `input`,
+    // and the edge into it is what a graph draws — the same key-by-name rule
+    // as any other step (#82).
+    const step = (await exported()).steps['4']!
+    expect(step.input_connections.input).toEqual({ id: 2, output_name: 'out_file1' })
   })
 
   it('keeps the whole nested workflow a subworkflow step embeds', async () => {
