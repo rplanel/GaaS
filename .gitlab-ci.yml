@@ -53,6 +53,10 @@ test:packages:
     # change that breaks it would otherwise be found there. The docs config
     # sets `failOnError`, so a route that answers an error fails this step.
     - pnpm docs:generate
+    # The generated Life of an analysis page and the links its chart opens,
+    # which render only in the browser, so generate's crawler never follows
+    # them (#220).
+    - pnpm docs:check
   cache:
     key:
       files:
