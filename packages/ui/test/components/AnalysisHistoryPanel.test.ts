@@ -87,6 +87,18 @@ const TWO_ROWS_OF_ONE_UNDECLARED_STEP = [
   { id: 144, step_id: 7, tool_id: TOOL.id, state: 'running', stdout: '', stderr: '', analysis_id: 14 },
 ]
 
+/**
+ * One row naming the described revision's subworkflow step: what #119
+ * records for the jobs of the steps inside it, at the subworkflow step's
+ * own index. The step is declared and runs no job of its own, exactly like
+ * an input step, but unlike an input step these rows are legitimate — the
+ * revision that ran really did run them there — so they must stay placed
+ * and named, not reported as unplaced (R9 of !231's review).
+ */
+const SUBWORKFLOW_STEP_JOBS = [
+  { id: 155, step_id: 4, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 15 },
+]
+
 /** The analyses recording other rows than the one job of step 2 every other analysis has. */
 const JOBS_OF_ANALYSIS: Record<number, typeof MAPPED_JOBS> = {
   10: MAPPED_JOBS,
@@ -94,6 +106,7 @@ const JOBS_OF_ANALYSIS: Record<number, typeof MAPPED_JOBS> = {
   12: INPUT_STEP_JOBS,
   13: ONE_UNPLACED_JOB,
   14: TWO_ROWS_OF_ONE_UNDECLARED_STEP,
+  15: SUBWORKFLOW_STEP_JOBS,
 }
 
 mockNuxtImport('useSupabaseClient', () => () => ({} as never))
@@ -199,6 +212,23 @@ function registerDescription(revision: number) {
             tool_inputs: {},
             input_connections: { input: { id: 2, output_name: 'out_file1' } },
             outputs: [],
+          },
+          // A subworkflow step, which runs no job of its own. #119 records
+          // the jobs of the steps inside it against this step's index, so a
+          // row here is legitimate and must stay placed (R9 of !231's
+          // review).
+          4: {
+            id: 4,
+            type: 'subworkflow',
+            label: 'Inner',
+            uuid: 'step-uuid-4',
+            annotation: null,
+            tool_id: null,
+            tool_version: null,
+            tool_inputs: {},
+            input_connections: {},
+            outputs: [],
+            subworkflow: { name: 'Inner', steps: {} },
           },
         },
         inputs: {},
@@ -740,5 +770,32 @@ describe('a job row naming an input step of the revision described', () => {
       expect(panel.find('[data-testid="workflow-node-2"]').attributes('data-state')).toBe('succeeded')
     })
     expect(panel.find('[data-testid="workflow-node-1"]').attributes('data-state')).toBe('unmarked')
+  })
+})
+
+/**
+ * #119, R9. A subworkflow step is drawn unmarked exactly like an input
+ * step, but the rows at its index are not the same evidence: they are the
+ * jobs of the steps inside it, which the revision that ran really did run
+ * there. So they must stay placed — no report — and the list must not name
+ * them "not of the revision shown", or the list and the report would
+ * disagree about one and the same row.
+ */
+describe('a job row at a subworkflow step of the revision described', () => {
+  it('declares nothing, and names the job as one the subworkflow ran', async () => {
+    const panel = await mountPanel(15)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="workflow-node-4"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="unplaced-jobs"]').exists()).toBe(false)
+    // The step, not the row, names the job (#100), and a subworkflow step
+    // runs no tool of its own — so the long-standing fallback, never the
+    // unplaced vocabulary, which the report just said nothing about.
+    expect(panel.find('[data-testid="job-trigger-155"]').text()).toBe('no tool name - no tool version')
+    expect(panel.find('[data-testid="job-trigger-155"]').text()).not.toContain('not of the revision shown')
+    // Like an input step, it is drawn unmarked whatever its rows say: the
+    // jobs are the steps inside it, not the step's own.
+    expect(panel.find('[data-testid="workflow-node-4"]').attributes('data-state')).toBe('unmarked')
   })
 })
