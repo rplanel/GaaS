@@ -24,13 +24,13 @@ import { DATASET_INPUT_TYPES, unconnectedDatasetInputs } from '../../../src/runt
 /**
  * A tool input, named locally rather than taken from `blendtype`.
  *
- * The union declares a `data_collection` parameter since #114, but this
- * suite's subject reads the tree **structurally** — `unknown` nodes against
- * saved state, for the same reason `walk`'s own comment gives: the shape
- * under test is what a payload says, not what a type permits — so a fixture
- * typed against the union would have to satisfy every member's full
- * declaration to say less than this does. `name` and `type` are what the
- * subject reads, and are what this checks.
+ * Not because the union lacks the kind — it has carried every kind this
+ * suite feeds it since #101, and `data_collection` since #114 — but
+ * because the subject reads the tree structurally: `name` and `type` are
+ * what it reads, and a fixture typed against the union would have to
+ * satisfy every member's full declaration to say less than this two-key
+ * shape does. What a payload carries is the question here, not what a
+ * type permits.
  */
 interface AToolInput { name: string, type: string, [key: string]: unknown }
 

@@ -124,6 +124,13 @@ interface Tally {
    * admit at all (#129).
    */
   textPlaced: number
+  /**
+   * How many data collection parameters the walk checked, counted inside
+   * the admit for the same reason: the recordings hold one declared
+   * `data_collection` parameter between them, so the count says whether
+   * the arm checked anything at all (#114).
+   */
+  dataCollectionPlaced: number
 }
 
 /**
@@ -260,11 +267,14 @@ function admitDataParameterValue(where: string, value: unknown): GalaxyDataToolP
 
 /**
  * One recorded data collection parameter's `value`, retyped as the declared
- * type (#114). The same two shapes a data parameter's admits, because the
- * parameter inherits `BaseDataToolParameter.to_json` — it defines no
- * override of its own — which writes `{"values": […]}` or `None`.
+ * type (#114), counted into the walk's tally so the suite can pin the one
+ * recorded declaration. The same two shapes a data parameter's admits,
+ * because the parameter inherits `BaseDataToolParameter.to_json` — it
+ * defines no override of its own — which writes `{"values": […]}` or
+ * `None`.
  */
-function admitDataCollectionParameterValue(where: string, value: unknown): GalaxyDataCollectionToolParameter['value'] {
+function admitDataCollectionParameterValue(where: string, value: unknown, tally: Tally): GalaxyDataCollectionToolParameter['value'] {
+  tally.dataCollectionPlaced += 1
   if (value === null) {
     return value
   }
@@ -366,7 +376,7 @@ function admitTextParameterValue(where: string, value: unknown, tally: Tally): G
  */
 function walkStates(states: Found[]): { refused: string[], placed: number } {
   const refused: string[] = []
-  const tally: Tally = { placed: 0, textPlaced: 0 }
+  const tally: Tally = { placed: 0, textPlaced: 0, dataCollectionPlaced: 0 }
   for (const { where, value: state } of states) {
     if (state === null || state === undefined) {
       // `null` on a subworkflow step, which ran no tool and saved no state.
@@ -519,7 +529,7 @@ function admitDeclaredValue(where: string, node: Record<string, unknown>, tally:
     case 'DataCollectionToolParameter':
       // The `input` child of `__MERGE_COLLECTION__` 1.0.0's `inputs` repeat,
       // `conditional-repeat-runtime`'s recording, whose `value` is `null`.
-      admitDataCollectionParameterValue(where, value)
+      admitDataCollectionParameterValue(where, value, tally)
       return undefined
     case 'BooleanToolParameter': {
       const admitted = admitBooleanParameterValue(where, value)
@@ -559,9 +569,10 @@ function walkDeclaredValues(fixtures: WorkflowFixture[]): {
   refused: string[]
   placed: number
   textPlaced: number
+  dataCollectionPlaced: number
   unchecked: string[]
 } {
-  const tally: Tally = { placed: 0, textPlaced: 0 }
+  const tally: Tally = { placed: 0, textPlaced: 0, dataCollectionPlaced: 0 }
   const refused: string[] = []
   const unchecked = new Set<string>()
   for (const fixture of fixtures) {
@@ -579,7 +590,7 @@ function walkDeclaredValues(fixtures: WorkflowFixture[]): {
       }
     }
   }
-  return { refused, placed: tally.placed, textPlaced: tally.textPlaced, unchecked: [...unchecked].sort() }
+  return { refused, placed: tally.placed, textPlaced: tally.textPlaced, dataCollectionPlaced: tally.dataCollectionPlaced, unchecked: [...unchecked].sort() }
 }
 
 // ----------------------------------------------------------------- the suite
@@ -628,7 +639,7 @@ describe('a text parameter recorded as `text`', () => {
     // admit because no fixture carries a shape to refuse: a number, a list,
     // an object, a boolean and `undefined` are shapes no release's
     // serializer writes, so they must throw rather than pass in silence.
-    const fresh = (): Tally => ({ placed: 0, textPlaced: 0 })
+    const fresh = (): Tally => ({ placed: 0, textPlaced: 0, dataCollectionPlaced: 0 })
     expect(admitTextParameterValue('one text parameter', '', fresh())).toBe('')
     expect(admitTextParameterValue('one text parameter', null, fresh())).toBeNull()
     expect(admitTextParameterValue('one text parameter', '_#', fresh())).toBe('_#')
@@ -645,6 +656,49 @@ describe('a text parameter recorded as `text`', () => {
     const { textPlaced } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 
     expect(textPlaced).toBe(7)
+  })
+})
+
+describe('a data collection parameter recorded as `data_collection`', () => {
+  const fresh = (): Tally => ({ placed: 0, textPlaced: 0, dataCollectionPlaced: 0 })
+
+  it('is a {values: […]} dataset literal or null, and anything else is refused', () => {
+    // No recording carries a shape to refuse — the one recorded declaration
+    // holds `null` — so the refusal is exercised straight from the admit,
+    // as the text admit's test does: the two shapes
+    // `BaseDataToolParameter.to_json` writes, and the shapes no release's
+    // serializer writes, which must throw rather than pass in silence.
+    expect(admitDataCollectionParameterValue('one data collection parameter', null, fresh())).toBeNull()
+    const hdca = { values: [{ id: '1', src: 'hdca' }] }
+    expect(admitDataCollectionParameterValue('one data collection parameter', hdca, fresh())).toBe(hdca)
+    for (const bad of ['x', [], {}, true, undefined]) {
+      expect(() => admitDataCollectionParameterValue('one data collection parameter', bad, fresh())).toThrow(TypeError)
+    }
+  })
+
+  it('checks the value its declaration carries, and not a constant', () => {
+    // The arm could hand its admit anything: the one recorded value is
+    // `null`, so on the recordings alone a constant is indistinguishable
+    // from the value. A hand-built declaration whose value the declared
+    // type refuses is the one input that tells them apart — the arm must
+    // pass the recorded value over, and the admit must refuse it. That
+    // the admit ran is the count it leaves behind.
+    const tally = fresh()
+    expect(() => admitDeclaredValue('a hand-built declaration', {
+      model_class: 'DataCollectionToolParameter',
+      value: 'x',
+    }, tally)).toThrow(TypeError)
+    expect(tally.dataCollectionPlaced).toBe(1)
+  })
+
+  it('is checked for the one recorded declaration, and not fewer', () => {
+    // The `input` child of `__MERGE_COLLECTION__` 1.0.0's `inputs` repeat
+    // in `conditional-repeat-runtime` — the only `data_collection`
+    // parameter any recording declares. Counted inside the admit, so an
+    // arm that stops calling it answers zero here (#114).
+    const { dataCollectionPlaced } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
+
+    expect(dataCollectionPlaced).toBe(1)
   })
 })
 

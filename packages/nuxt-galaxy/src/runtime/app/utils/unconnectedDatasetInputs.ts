@@ -154,10 +154,14 @@ function inputsOf(node: Record<string, unknown>): unknown[] {
  * definition instead would find the blueprint and have no idea how many of it
  * there are.
  *
- * `unknown` rather than `GalaxyToolParameters` for the same reason
+ * `unknown` rather than `GalaxyToolParameters`, for the same reason
  * `withoutDatasetOptions` is structural: a data parameter can sit inside a
- * conditional's case, a repeat block or a section, and only the first of
- * those three is in that union at all.
+ * conditional's case, a repeat block or a section, and reaching through
+ * the union would mean narrowing to each member's own spelling of
+ * "children" — a second copy of the dispatch this walk already is. The
+ * union has carried every kind it visits since #101, and `data_collection`
+ * since #114; it is the traversal's shape, not the union's coverage, that
+ * keeps the nodes untyped.
  */
 function walk(
   nodes: unknown[],

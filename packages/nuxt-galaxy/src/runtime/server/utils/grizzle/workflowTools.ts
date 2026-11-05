@@ -176,8 +176,10 @@ const HISTORY_SOURCED_OPTIONS: ReadonlySet<string> = new Set(['data', 'data_coll
  *
  * The walk is structural rather than typed because the nesting is: a data
  * parameter can sit inside a conditional's case, a repeat block or a
- * section, and only the first of those three is in `GalaxyToolParameters` at
- * all.
+ * section, and reaching through `GalaxyToolParameters` would mean narrowing
+ * to each member's own spelling of "children". The union has carried all
+ * three since #101; it is the traversal's shape, not the union's coverage,
+ * that keeps the walk structural.
  */
 export function withoutDatasetOptions<T>(node: T): T {
   if (Array.isArray(node)) {
