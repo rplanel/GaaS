@@ -43,6 +43,7 @@
 import type { WorkflowStepType } from 'blendtype'
 import type { DescribedStep, JobRow } from 'nuxt-galaxy'
 import type { StepState } from './stepStateLook'
+import { isInputStep } from '#imports'
 import { jobStepState, STEP_STATE_RANK, stepStateLook } from './stepStateLook'
 
 /**
@@ -183,6 +184,73 @@ export function stepMarks(
       : UNMARKED_STEP
   }
   return marks
+}
+
+/**
+ * The job rows the described revision cannot place, as the panel beside the
+ * canvas says them (#120): a row naming no step of the revision, or naming
+ * an input step, which cannot have run it.
+ *
+ * `stepMarks` above leaves both kinds out of the marks — the first because
+ * there is no node to mark, the second because an input step is unmarked
+ * whatever its rows say — and this names what was left out rather than
+ * letting it pass unmentioned. The two are one kind of evidence. Galaxy runs
+ * no job for an input step, so a row at an input step's index means the
+ * revision that ran had a tool there, just as a row at an index the revision
+ * does not declare means the revision that ran had a step there. A non-zero
+ * count is evidence that the revision being described is not the one that
+ * ran — reachable when an analysis started before #48 recorded none and the
+ * workflow row's pinned revision stands in — and that is exactly when the
+ * rows that *are* placed are marking the wrong steps too, because a step id
+ * is an `order_index` and the same number names a different step in another
+ * revision. A misplaced row can be caught another way — each row carries
+ * its job's `tool_id`, to be held against the step it lands on (#227) —
+ * until then, the count of unplaced ones is the honest thing to say.
+ *
+ * A subworkflow step's rows are placed, though it is unmarked too: #119
+ * records a subworkflow's nested jobs at the subworkflow step's own index,
+ * at whatever depth they ran, so rows there are what the revision shown
+ * would have recorded, not evidence against it.
+ *
+ * `null` when there is nothing to say: every row placeable, no jobs yet, or
+ * **no revision described at all** — with no steps nothing has been
+ * described, and a count there would name every row unplaced and say "the
+ * revision shown may not be the one that ran" about a revision that could
+ * not be shown.
+ */
+export interface UnplacedJobs {
+  /** How many job rows name no step of the described revision, or an input step of it. */
+  readonly count: number
+  /** The distinct step ids those rows name, smallest id first. */
+  readonly stepIds: string[]
+}
+
+/**
+ * The job rows the described revision cannot place, or `null` when there is
+ * nothing to say — an analysis whose recorded revision matches has none.
+ */
+export function unplacedJobs(
+  steps: Record<string, DescribedStep>,
+  jobs: readonly MarkableJob[] | undefined,
+): UnplacedJobs | null {
+  if (Object.keys(steps).length === 0) {
+    return null
+  }
+  const rowsByStep = new Map<string, number>()
+  for (const job of jobs ?? []) {
+    const stepId = String(job.step_id)
+    const step = steps[stepId]
+    if (step === undefined || isInputStep(step)) {
+      rowsByStep.set(stepId, (rowsByStep.get(stepId) ?? 0) + 1)
+    }
+  }
+
+  if (rowsByStep.size === 0) {
+    return null
+  }
+  // Numerically: a step id is an `order_index`, so 9 sorts before 100.
+  const stepIds = [...rowsByStep.keys()].sort((left, right) => Number(left) - Number(right))
+  return { count: [...rowsByStep.values()].reduce((total, rows) => total + rows, 0), stepIds }
 }
 
 /**
