@@ -77,7 +77,7 @@ What one step of one analysis has come to, read per step and never aggregated: N
 _Avoid_: Job state, node status, step outcome, progress, phase
 
 **Unplaced job row**:
-A recorded job row whose step index names no step of the revision being described, or a step that cannot have run it — an input step, which runs no job of its own. It is left out of the marks on purpose — losing the whole canvas over one row would cost a reader far more — but never silently: a count of them is the evidence that the revision shown is not the one that ran, which is when the rows that are placed name the wrong steps and the jobs list names a job with another step's tool, because one index names a different step in another revision. A subworkflow step's rows are never unplaced: they are the jobs of the steps inside it.
+A recorded job row whose step index names no step of the revision being described, or a step that cannot have run it — an input step or a review point, which run no job of their own. It is left out of the marks on purpose — losing the whole canvas over one row would cost a reader far more — but never silently: a count of them is the evidence that the revision shown is not the one that ran, which is when the rows that are placed name the wrong steps and the jobs list names a job with another step's tool, because one index names a different step in another revision. A subworkflow step's rows are never unplaced: they are the jobs of the steps inside it.
 _Avoid_: Orphan job, dropped job, invalid row
 
 **Input**:

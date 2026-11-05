@@ -196,14 +196,16 @@ export function stepMarks(
 
 /**
  * The job rows the described revision cannot place, as the panel beside the
- * canvas says them (#120): a row naming no step of the revision, or naming
- * an input step, which cannot have run it.
+ * canvas says them (#120): a row naming no step of the revision, or naming a
+ * step that cannot have run it — an input step or a review point, which run
+ * no job of their own.
  *
- * `stepMarks` above leaves both kinds out of the marks — the first because
- * there is no node to mark, the second because an input step is unmarked
+ * `stepMarks` above leaves all three out of the marks — the first because
+ * there is no node to mark, the other two because such a step is unmarked
  * whatever its rows say — and this names what was left out rather than
- * letting it pass unmentioned. The two are one kind of evidence. Galaxy runs
- * no job for an input step, so a row at an input step's index means the
+ * letting it pass unmentioned. The three are one kind of evidence. Galaxy
+ * runs no job for an input step or a review point, so a row at either
+ * index means the
  * revision that ran had a tool there, just as a row at an index the revision
  * does not declare means the revision that ran had a step there. A non-zero
  * count is evidence that the revision being described is not the one that
@@ -227,7 +229,7 @@ export function stepMarks(
  * not be shown.
  */
 export interface UnplacedJobs {
-  /** How many job rows name no step of the described revision, or an input step of it. */
+  /** How many job rows name no step of the described revision, or a step that cannot have run it. */
   readonly count: number
   /** The distinct step ids those rows name, smallest id first. */
   readonly stepIds: string[]
@@ -248,7 +250,7 @@ export function unplacedJobs(
   for (const job of jobs ?? []) {
     const stepId = String(job.step_id)
     const step = steps[stepId]
-    if (step === undefined || isInputStep(step)) {
+    if (step === undefined || isInputStep(step) || step.type === 'pause') {
       rowsByStep.set(stepId, (rowsByStep.get(stepId) ?? 0) + 1)
     }
   }

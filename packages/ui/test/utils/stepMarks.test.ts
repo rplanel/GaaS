@@ -226,6 +226,10 @@ describe('unplacedJobs', () => {
     ['data_input'],
     ['data_collection_input'],
     ['parameter_input'],
+    // A review point runs no job either, so a row at its index is the same
+    // evidence of drift as one at an input step's (R1 on !234): what it waits
+    // on is a person, which no job row records anything about.
+    ['pause'],
   ] as const)('reports a row naming a %s step, which cannot have run it', (type) => {
     const unplaced = unplacedJobs(steps({ id: 1, type }, { id: 2 }), [aJob(1, 'ok'), aJob(2, 'ok')])
 

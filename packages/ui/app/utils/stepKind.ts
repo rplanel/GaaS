@@ -4,9 +4,9 @@
  * One map for all three facts, because they were two adjacent ternary
  * cascades over the same two booleans and a raw identifier rendered as a
  * word. `satisfies Record<WorkflowStepType, …>` is the point of it: the
- * day `blendtype` learns a sixth step type this fails to compile rather
+ * day `blendtype` learns a seventh step type this fails to compile rather
  * than drawing it as a blank badge — which is what happened for `pause`,
- * the fifth, in #118.
+ * the sixth, in #118.
  *
  * **The words are the glossary's, not Galaxy's identifiers.** A badge reading
  * `data_input` puts an API field name in front of a reader, and `CONTEXT.md`
