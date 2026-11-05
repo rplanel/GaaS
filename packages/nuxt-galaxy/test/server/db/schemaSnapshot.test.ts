@@ -28,11 +28,12 @@ import { describe, expect, it } from 'vitest'
 const MIGRATIONS = fileURLToPath(new URL('../../../src/runtime/server/db/migrations', import.meta.url))
 
 // The same globs `drizzle.config.ts` reads, so what this compares is what
-// drizzle-kit generates from. `eager` imports each module once; a schema
-// file holds pure declarations, so nothing runs.
+// drizzle-kit generates from. `**` reaches any subfolder a table module may
+// move into (R6 of the !235 review). `eager` imports each module once; a
+// schema file holds pure declarations, so nothing runs.
 const declaredModules = {
-  ...import.meta.glob('../../../src/runtime/server/db/schema/galaxy/*.ts', { eager: true }),
-  ...import.meta.glob('../../../src/runtime/server/db/schema/galaxyRbac/*.ts', { eager: true }),
+  ...import.meta.glob('../../../src/runtime/server/db/schema/galaxy/**/*.ts', { eager: true }),
+  ...import.meta.glob('../../../src/runtime/server/db/schema/galaxyRbac/**/*.ts', { eager: true }),
 }
 
 /** The `schema.name` of every exported value of the kind drizzle declares it as. */

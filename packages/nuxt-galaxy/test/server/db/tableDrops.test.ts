@@ -15,21 +15,34 @@ import { readMigrations } from './routineRevokes'
  *
  * The last migration that names the table, in the order drizzle applies
  * them, must be its drop: a migration after it that created the table again
- * would be that last one instead, and not a drop.
+ * would be that last one instead, and not a drop. A migration names a table
+ * with the name in quotes or bare — the hand-written ones write both, as
+ * `20260206124449_realtime` names `galaxy.analyses` without quotes — so both
+ * spellings count (R5 of the !235 review).
  */
+
+/**
+ * The SQL spellings a migration may name the `schema.table` in: each
+ * identifier in quotes, or bare and whole. A word boundary will not do for
+ * the bare form beside a closing quote — `"workflows_to_tags";` has none
+ * after the quote — so the bare name must simply not continue as an
+ * identifier.
+ */
+function namesTable(schema: string, name: string) {
+  const exact = (identifier: string) => String.raw`(?:"${identifier}"|${identifier}(?![\w$]))`
+  return new RegExp(`${exact(schema)}\\s*\\.\\s*${exact(name)}`, 'i')
+}
+
 describe('a table the drizzle schema no longer declares', () => {
-  // The `schema.table` a migration's SQL names, in the quotes it names it in.
+  // The `schema.table` a migration's SQL names, in either spelling.
   const DROPPED = ['galaxy.workflows_to_tags'] as const
 
   it.each(DROPPED)('is dropped by the last migration that names %s', (table) => {
-    // A migration's SQL names the table with its schema and its name quoted
-    // apart, as `"galaxy"."workflows_to_tags"`.
     const [schema, name] = table.split('.')
-    const quoted = `"${schema}"."${name}"`
-    const naming = readMigrations().filter(m => m.sql.toLowerCase().includes(quoted))
+    const naming = readMigrations().filter(m => namesTable(schema, name).test(m.sql))
     expect(naming.length).toBeGreaterThan(0)
 
     const last = naming.at(-1)!
-    expect(last.sql.toLowerCase()).toContain(`drop table ${quoted}`)
+    expect(last.sql).toMatch(new RegExp(String.raw`drop\s+table\s+${namesTable(schema, name).source}`, 'i'))
   })
 })
