@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccordionItem } from '@nuxt/ui'
 import type { EncodedGalaxyWorkflowParameter, JobRow } from 'nuxt-galaxy'
-import { computed, toValue, useGalaxyDecodeParameters } from '#imports'
+import { computed, isInputStep, toValue, useGalaxyDecodeParameters } from '#imports'
 import { useGalaxyToolsInputComponents } from '../../../composables/galaxy/useGalaxyToolInputComponent'
 
 /**
@@ -81,7 +81,8 @@ const entries = computed(() => {
   const tools = toValue(toolsObj)
   const byStep = toValue(stepToTool)
   // The steps of the described revision, so a job of a step it does not
-  // declare can be named as that rather than as a tool this server lost.
+  // declare, or of a step it declares as an input, can be named as that
+  // rather than as a tool this server lost.
   // Only when the description arrived: while it is loading or has failed the
   // steps read `{}`, and every job flashing "not of the revision shown"
   // would be a claim no revision has been asked to back (#120).
@@ -99,10 +100,14 @@ const entries = computed(() => {
     // the revision pins a version by, so the step is the way round.
     const tool = tools[byStep[stepId] ?? '']
     // A step of another revision has no tool here to name it by, and "no
-    // tool name - no tool version" would read as data this server lost. The
-    // panel's report names step ids (#120); the list answers with the same
-    // vocabulary, so a reader can tell the two apart.
-    const named = described && declaredSteps[stepId] === undefined
+    // tool name - no tool version" would read as data this server lost. Nor
+    // has a job at an input step's index: Galaxy runs no job for an input,
+    // so the revision that ran had a tool there and this job is just as much
+    // another revision's. The panel's report names both by step id (#120);
+    // the list answers with the same vocabulary, so a reader can tell the two
+    // apart.
+    const declared = declaredSteps[stepId]
+    const named = described && (declared === undefined || isInputStep(declared))
       ? `step ${stepId} - not of the revision shown`
       : `${tool?.name ?? 'no tool name'} - ${tool?.version ?? 'no tool version'}`
     return {

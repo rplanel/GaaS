@@ -212,6 +212,45 @@ describe('unplacedJobs', () => {
     expect(unplaced?.stepIds).toEqual(['7', '9'])
   })
 
+  // An input step never legitimately gets a job row — Galaxy runs no job for
+  // one — so a row at its index is the same evidence of a revision
+  // disagreement as a row naming no step at all: the revision that ran had a
+  // tool there. `stepMarks` hands an input step no mark whatever its rows
+  // say, so counting it as placed would drop the row in silence, which is
+  // the whole of #120 again by another door.
+  it.each([
+    ['data_input'],
+    ['data_collection_input'],
+    ['parameter_input'],
+  ] as const)('reports a row naming a %s step, which cannot have run it', (type) => {
+    const unplaced = unplacedJobs(steps({ id: 1, type }, { id: 2 }), [aJob(1, 'ok'), aJob(2, 'ok')])
+
+    expect(unplaced).toEqual({ count: 1, stepIds: ['1'] })
+  })
+
+  it('reports both kinds together, in one list of step ids', () => {
+    const unplaced = unplacedJobs(steps({ id: 1, type: 'data_input' }, { id: 2 }), [
+      aJob(7, 'ok'),
+      aJob(1, 'ok'),
+      aJob(2, 'ok'),
+    ])
+
+    expect(unplaced).toEqual({ count: 2, stepIds: ['1', '7'] })
+  })
+
+  it('places a subworkflow step\'s rows, which are the jobs of the steps inside it', () => {
+    // #119 records a subworkflow's nested jobs against the subworkflow step's
+    // own index, at whatever depth they ran: rows there are legitimate, and
+    // calling them unplaced would blame the revision for the jobs it ran.
+    const unplaced = unplacedJobs(steps({ id: 0 }, { id: 1, type: 'subworkflow' }), [
+      aJob(0, 'ok'),
+      aJob(1, 'ok'),
+      aJob(1, 'running'),
+    ])
+
+    expect(unplaced).toBeNull()
+  })
+
   it('says nothing when every row names a step the revision declares', () => {
     expect(unplacedJobs(steps({ id: 0 }, { id: 1 }), [aJob(1, 'ok'), aJob(0, 'error')])).toBeNull()
   })
@@ -226,6 +265,16 @@ describe('unplacedJobs', () => {
     // blame a revision that could not be shown — the description failure has
     // its own alert.
     expect(unplacedJobs({}, [aJob(7, 'ok')])).toBeNull()
+  })
+
+  it('lists the step ids smallest first, not as strings', () => {
+    // A step id is an `order_index`, so 9 comes before 100; sorted as
+    // strings the report would read "Steps 100, 9" (R5 of !231's review,
+    // whose lexicographic mutation survived the fixtures' 7 and 9, which
+    // sort the same either way).
+    const unplaced = unplacedJobs(steps({ id: 0 }), [aJob(100, 'ok'), aJob(9, 'error')])
+
+    expect(unplaced?.stepIds).toEqual(['9', '100'])
   })
 })
 

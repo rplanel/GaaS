@@ -135,17 +135,20 @@ const jobs = computed<JobRow[] | undefined>(() => toValue(detailedAnalysis)?.job
 const marks = computed(() => stepMarks(toValue(workflowSteps), toValue(jobs)))
 
 /**
- * The job rows naming no step of the described revision, said rather than
- * left out in silence (#120).
+ * The job rows the described revision cannot place, said rather than left
+ * out in silence (#120): a row naming no step of the revision, or naming an
+ * input step, which runs no job of its own and so cannot have run it.
  *
- * Leaving them out is right — losing the canvas over one unplaceable row
- * would cost a reader far more — but a non-zero count is the evidence that
- * the revision shown is not the one that ran, and that is when the rows
- * that are placed mark the wrong steps and the list below names a job with
- * another step's tool, because a step id is an `order_index` and the same
- * number names a different step in another revision. Said here, once,
- * because this panel holds both surfaces the count bears on: the graph
- * above and the jobs list below.
+ * Leaving them out of the marks is right — losing the canvas over one
+ * unplaceable row would cost a reader far more — but a non-zero count is the
+ * evidence that the revision shown is not the one that ran, and that is when
+ * the rows that are placed mark the wrong steps and the list below names a
+ * job with another step's tool, because a step id is an `order_index` and
+ * the same number names a different step in another revision. A row at an
+ * input step's index is that same disagreement seen from the other side:
+ * the revision that ran had a tool where the one shown has an input. Said
+ * here, once, because this panel holds both surfaces the count bears on: the
+ * graph above and the jobs list below.
  */
 const unplaced = computed(() => unplacedJobs(toValue(workflowSteps), toValue(jobs)))
 
@@ -300,14 +303,15 @@ const sortedOutputs = computed(() => {
         described, so the description-failure alert above keeps that case;
         this placement is what puts the report under the graph, beside the
         marks that place what they can, and above the jobs list that names a
-        job by the described revision's tool.
+        job by the described revision's tool. "Cannot be placed" rather than
+        "names a step this revision does not declare": a row naming an input
+        step names a declared step, and is unplaced all the same.
       -->
       <UAlert
         v-if="unplaced"
         data-testid="unplaced-jobs"
-        :title="`${unplaced.count} job row${unplaced.count === 1 ? '' : 's'} `
-          + `name${unplaced.count === 1 ? 's a step' : ' steps'} this revision does not declare`"
-        :description="`Steps ${unplaced.stepIds.join(', ')} — the revision shown may not be the one that ran, `
+        :title="`${unplaced.count} job row${unplaced.count === 1 ? '' : 's'} cannot be placed on this revision`"
+        :description="`Step${unplaced.stepIds.length === 1 ? '' : 's'} ${unplaced.stepIds.join(', ')} — the revision shown may not be the one that ran, `
           + 'so a step may be drawn with another step\'s job and a job listed under another step\'s tool.'"
         color="warning"
         variant="soft"

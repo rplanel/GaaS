@@ -55,6 +55,47 @@ const UNDECLARED_JOBS = [
   { id: 77, step_id: 9, tool_id: TOOL.id, state: 'error', stdout: '', stderr: '', analysis_id: 11 },
 ]
 
+/**
+ * A job naming the described revision's input step, beside one naming its
+ * tool step: what an analysis records when the revision that ran had a tool
+ * at the index the revision shown declares as an input. Step 1 is declared,
+ * so a count of undeclared steps misses it — but an input step never gets a
+ * job of its own, so the row is the same evidence of a revision disagreement
+ * as one naming no step at all (#120, R1).
+ */
+const INPUT_STEP_JOBS = [
+  { id: 88, step_id: 1, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 12 },
+  { id: 99, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 12 },
+]
+
+/**
+ * One unplaced row beside a placed one, so the report has a singular to say
+ * — and a count that is not merely every row the analysis holds.
+ */
+const ONE_UNPLACED_JOB = [
+  { id: 111, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 13 },
+  { id: 122, step_id: 7, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 13 },
+]
+
+/**
+ * Two unplaced rows naming one step: a plural count of rows over a single
+ * step id, which is what tells a report counting step ids from one counting
+ * rows.
+ */
+const TWO_ROWS_OF_ONE_UNDECLARED_STEP = [
+  { id: 133, step_id: 7, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 14 },
+  { id: 144, step_id: 7, tool_id: TOOL.id, state: 'running', stdout: '', stderr: '', analysis_id: 14 },
+]
+
+/** The analyses recording other rows than the one job of step 2 every other analysis has. */
+const JOBS_OF_ANALYSIS: Record<number, typeof MAPPED_JOBS> = {
+  10: MAPPED_JOBS,
+  11: UNDECLARED_JOBS,
+  12: INPUT_STEP_JOBS,
+  13: ONE_UNPLACED_JOB,
+  14: TWO_ROWS_OF_ONE_UNDECLARED_STEP,
+}
+
 mockNuxtImport('useSupabaseClient', () => () => ({} as never))
 /** The panel's realtime subscriptions play no part here; none reaches Supabase. */
 mockNuxtImport('useSupabaseRealtime', () => () => {})
@@ -84,7 +125,7 @@ function analysisRow(id: number) {
     workflow_revision: id === 7 ? RAN_REVISION : (id === 9 ? 404 : null),
     workflows: { id: 1, name: 'A workflow', galaxy_id: GALAXY_WORKFLOW_ID, revision: PINNED_REVISION, name_key: 'aWorkflow', version_key: '1.0' },
     histories: { id: 1, state: 'ok', galaxy_id: 'galaxy-history-1' },
-    jobs: id === 10 ? MAPPED_JOBS : (id === 11 ? UNDECLARED_JOBS : [{ id: 1, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: id }]),
+    jobs: JOBS_OF_ANALYSIS[id] ?? [{ id: 1, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: id }],
     analysis_outputs: [],
   }
 }
@@ -308,6 +349,20 @@ describe('the panel when Galaxy could not describe the workflow at all', () => {
     expect(panel.text(), 'the jobs section survives').toContain('Jobs')
     expect(panel.text(), 'the outputs section survives').toContain('Outputs')
   })
+
+  it('keeps the long-standing label for the jobs, which no revision has been described to place', async () => {
+    // R7 of !231's review. With the description failed, the steps read `{}`
+    // and every step would read "not of the revision shown" — a claim no
+    // revision has been asked to back, and the failure alert above already
+    // says tool names are unavailable.
+    const panel = await mountPanel(9)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="workflow-description-error"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid^="job-trigger-"]').text()).toBe('no tool name - no tool version')
+    expect(panel.find('[data-testid^="job-trigger-"]').text()).not.toContain('not of the revision shown')
+  })
 })
 
 /**
@@ -378,6 +433,24 @@ describe('a step whose tool the panel could not read', () => {
       expect(body.textContent).toContain('Quality cutoff')
     })
     expect(body.textContent).not.toContain('could not be read from Galaxy')
+  })
+
+  it('keeps the long-standing label for such a job, which is of the revision shown', async () => {
+    // R6 of !231's review. The honest "step N - not of the revision shown"
+    // label is for rows the revision cannot place; a step it declares whose
+    // tool could not be read is of the revision, and relabelling it would
+    // blame a revision for a tool fetch that failed. Pinned once the
+    // description has arrived, which is when the relabelling could happen.
+    unavailableTools = [{ toolId: TOOL.id, toolVersion: TOOL.version, reason: 'unreachable' }]
+    const panel = await mountPanel(7)
+
+    await vi.waitFor(() => {
+      // The graph only draws once the description has arrived, so this
+      // waits for the very thing the label depends on.
+      expect(panel.find('[data-testid="workflow-node-2"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid^="job-trigger-"]').text()).toBe('no tool name - no tool version')
+    expect(panel.find('[data-testid^="job-trigger-"]').text()).not.toContain('not of the revision shown')
   })
 })
 
@@ -528,6 +601,15 @@ describe('the graph following a running invocation', () => {
   })
 })
 
+/** The report of unplaced job rows, once the description has arrived and it is on the page. */
+async function unplacedReport(panel: Awaited<ReturnType<typeof mountPanel>>) {
+  return vi.waitFor(() => {
+    const found = panel.find('[data-testid="unplaced-jobs"]')
+    expect(found.exists(), 'the report is on the page').toBe(true)
+    return found
+  })
+}
+
 /**
  * #120. A job row naming no step of the revision being described is dropped
  * from the marks on purpose — losing the whole canvas over one unplaceable
@@ -540,13 +622,27 @@ describe('a job row naming no step of the revision described', () => {
   it('is reported rather than dropped in silence, saying how many rows and which step ids', async () => {
     const panel = await mountPanel(11)
 
-    const alert = await vi.waitFor(() => {
-      const found = panel.find('[data-testid="unplaced-jobs"]')
-      expect(found.exists(), 'the report is on the page').toBe(true)
-      return found
-    })
-    expect(alert.text(), 'how many rows').toContain('3 job rows')
-    expect(alert.text(), 'which step ids').toContain('7, 9')
+    const alert = await unplacedReport(panel)
+    expect(alert.find('[data-slot="title"]').text(), 'how many rows')
+      .toBe('3 job rows cannot be placed on this revision')
+    expect(alert.find('[data-slot="description"]').text(), 'which step ids').toMatch(/^Steps 7, 9 — /)
+  })
+
+  it('says one row in the singular', async () => {
+    const panel = await mountPanel(13)
+
+    const alert = await unplacedReport(panel)
+    expect(alert.find('[data-slot="title"]').text()).toBe('1 job row cannot be placed on this revision')
+  })
+
+  it('says one step in the singular, however many rows name it', async () => {
+    // Two rows, one step id: "Step" follows the step ids the description
+    // lists, and "rows" the rows the title counts — each its own number.
+    const panel = await mountPanel(14)
+
+    const alert = await unplacedReport(panel)
+    expect(alert.find('[data-slot="title"]').text()).toBe('2 job rows cannot be placed on this revision')
+    expect(alert.find('[data-slot="description"]').text()).toMatch(/^Step 7 — /)
   })
 
   it('says the revision shown may not be the one that ran', async () => {
@@ -588,5 +684,61 @@ describe('a job row naming no step of the revision described', () => {
       expect(panel.find('[data-testid="workflow-node-2"]').exists()).toBe(true)
     })
     expect(panel.find('[data-testid="unplaced-jobs"]').exists()).toBe(false)
+  })
+
+  it('is said once, between the graph it bears on and the jobs list it bears on', async () => {
+    // R8 of !231's review. The issue left "where it is said" to decide, and
+    // this MR decides: under the graph, whose marks place what they can,
+    // and above the jobs list, which names a job by the described
+    // revision's tool. Pinned by document order, so moving the alert past
+    // either surface fails.
+    const panel = await mountPanel(11)
+
+    const alert = await unplacedReport(panel)
+    expect(panel.findAll('[data-testid="unplaced-jobs"]'), 'said once').toHaveLength(1)
+
+    const before = panel.find('[data-testid="workflow-graph-view"]')
+    const after = panel.findAll('[data-testid^="job-trigger-"]')[0]!
+    const precedes = (a: { element: Element }, b: { element: Element }) =>
+      Boolean(a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(precedes(before, alert), 'the graph comes first, the report beside it').toBe(true)
+    expect(precedes(alert, after), 'the report comes before the jobs list').toBe(true)
+  })
+})
+
+/**
+ * #120, R1. A job row naming a step the revision declares as an input is
+ * placed nowhere either: an input step runs no job of its own and is drawn
+ * unmarked whatever its rows say, so the row influences no mark — and it is
+ * the same evidence of a revision disagreement as a row naming no step at
+ * all, since the revision that ran had a tool at that index.
+ */
+describe('a job row naming an input step of the revision described', () => {
+  it('is reported, since an input step cannot have run it', async () => {
+    const panel = await mountPanel(12)
+
+    const alert = await unplacedReport(panel)
+    expect(alert.find('[data-slot="title"]').text()).toBe('1 job row cannot be placed on this revision')
+    expect(alert.find('[data-slot="description"]').text()).toMatch(/^Step 1 — /)
+  })
+
+  it('names that job by its step id in the list below, and the tool step\'s job by its tool', async () => {
+    const panel = await mountPanel(12)
+
+    // The tool's name arrives with the description, which is also what the
+    // list needs before it can say a step is not of the revision shown.
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="job-trigger-99"]').text()).toBe('seqtk_seq - 1.3')
+    })
+    expect(panel.find('[data-testid="job-trigger-88"]').text()).toBe('step 1 - not of the revision shown')
+  })
+
+  it('still draws the input step unmarked, and the tool step with its own job', async () => {
+    const panel = await mountPanel(12)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="workflow-node-2"]').attributes('data-state')).toBe('succeeded')
+    })
+    expect(panel.find('[data-testid="workflow-node-1"]').attributes('data-state')).toBe('unmarked')
   })
 })
