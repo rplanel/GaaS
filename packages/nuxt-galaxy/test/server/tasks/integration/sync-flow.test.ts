@@ -1,7 +1,7 @@
 import type * as bt from 'blendtype'
 import { Effect } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { create503GalaxyLayer, createRoutedGalaxyLayer, createStatefulSupabase } from '../../fixtures'
+import { create503GalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer, createStatefulSupabase } from '../../fixtures'
 
 const mockCreateServiceRoleSupabaseClient = vi.hoisted(() => vi.fn())
 const mockUseGalaxyLayer = vi.hoisted(() => vi.fn())
@@ -399,5 +399,171 @@ describe('sync-flow integration', () => {
       errors: [{ analysisId: 1, message: expect.stringContaining('analysis_outputs insert failed') }],
     })
     expect(calls.delete).toHaveLength(2)
+  })
+
+  it('counts an analysis synced without uploading an output dataset already recorded unchanged', async () => {
+    const ownerId = 'owner-uuid-1'
+    const analysisId = 1
+    const historyId = 10
+    const galaxyInvocationId = 'galaxy-invocation-1'
+    const galaxyJobId = 'galaxy-job-1'
+    const galaxyDatasetId = 'dataset-1'
+    const galaxyHistoryId = 'galaxy-history-1'
+    const dbJobId = 7
+    const dbDatasetId = 20
+    const dbOutputId = 30
+    const storageObjectId = 'storage-object-1'
+
+    // A world a previous sync already recorded: the job row the invocation's
+    // step names, and — through `analysis_outputs`, embedding its dataset —
+    // the output dataset the sync would otherwise download and upload again.
+    const { supabase, calls, rows } = createStatefulSupabase({
+      analyses: [
+        {
+          id: analysisId,
+          state: 'scheduled',
+          galaxy_id: galaxyInvocationId,
+          history_id: historyId,
+          owner_id: ownerId,
+          sync_attempts: 0,
+        },
+      ],
+      histories: [{ id: historyId, galaxy_id: galaxyHistoryId }],
+      jobs: [
+        { id: dbJobId, galaxy_id: galaxyJobId, analysis_id: analysisId, state: 'ok', update_time: '2024-01-01T00:00:00.000Z' },
+      ],
+      datasets: [
+        {
+          id: dbDatasetId,
+          galaxy_id: galaxyDatasetId,
+          dataset_name: 'Test Dataset',
+          owner_id: ownerId,
+          history_id: historyId,
+          storage_object_id: storageObjectId,
+          storage_path: 'path/to/file.txt',
+        },
+      ],
+      // PostgREST embeds the dataset row an output points at, and the sync's
+      // `eq('datasets.galaxy_id', …)` reads through that embedding.
+      analysis_outputs: [
+        {
+          id: dbOutputId,
+          analysis_id: analysisId,
+          dataset_id: dbDatasetId,
+          job_id: dbJobId,
+          state: 'ok',
+          datasets: { id: dbDatasetId, galaxy_id: galaxyDatasetId, storage_object_id: storageObjectId },
+        },
+      ],
+      objects: [{ id: storageObjectId, owner: ownerId }],
+    })
+
+    const completedInvocation: bt.GalaxyInvocation = {
+      model_class: 'WorkflowInvocation',
+      id: galaxyInvocationId,
+      state: 'completed',
+      update_time: '2024-01-01T00:00:00.000Z',
+      create_time: '2024-01-01T00:00:00.000Z',
+      workflow_id: 'galaxy-workflow-1',
+      history_id: galaxyHistoryId,
+      uuid: 'invocation-uuid-1',
+      steps: [
+        {
+          model_class: 'WorkflowInvocationStep',
+          id: 'step-1',
+          update_time: '2024-01-01T00:00:00.000Z',
+          job_id: galaxyJobId,
+          workflow_step_id: 'ws-1',
+          subworkflow_invocation_id: null,
+          state: 'scheduled',
+          order_index: 0,
+          workflow_step_label: 'step-one',
+          workflow_step_uuid: 'wsu-1',
+        },
+      ],
+      outputs: {
+        out1: { id: galaxyDatasetId, src: 'hda', label: 'out1', workflow_step_id: 'ws-1' },
+      },
+    }
+
+    const galaxyJob: bt.ShowFullJobResponse = {
+      model_class: 'Job',
+      id: galaxyJobId,
+      state: 'ok',
+      create_time: '2024-01-01T00:00:00.000Z',
+      update_time: '2024-01-01T00:00:00.000Z',
+      tool_id: 'test-tool-id',
+      exit_code: 0,
+      stderr: '',
+      stdout: 'Job completed',
+      params: {} as Record<string, never>,
+    }
+
+    const galaxyDataset: bt.GalaxyDataset = {
+      dataset_id: galaxyDatasetId,
+      type: 'txt',
+      extension: 'txt',
+      purged: false,
+      deleted: false,
+      name: 'Test Dataset',
+      file_size: 1024,
+      tags: ['tag1', 'tag2'],
+      resubmitted: false,
+      create_time: '2024-01-01T00:00:00.000Z',
+      state: 'ok',
+      creating_job: galaxyJobId,
+      visible: true,
+      history_id: galaxyHistoryId,
+      accessible: true,
+      uuid: 'dataset-uuid-1',
+      metadata_comment_lines: 0,
+      metadata_data_lines: 100,
+      misc_blurb: '100 lines',
+      peek: 'first line of data',
+    }
+
+    // No display route: a sync that wrongly downloads has nothing to
+    // download from, and the recording layer lets the test say what Galaxy
+    // was asked for.
+    const { layer: galaxyLayer, requests } = createRecordingRoutedGalaxyLayer({
+      [`api/invocations/${galaxyInvocationId}`]: completedInvocation,
+      [`api/jobs/${galaxyJobId}`]: galaxyJob,
+      [`api/histories/${galaxyHistoryId}/contents/${galaxyDatasetId}`]: galaxyDataset,
+    })
+
+    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
+    mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId }, context: {} })
+
+    // The sync still counts the analysis as synced
+    expect(result.result).toEqual({ synced: 1, failed: 0, skipped: 0, errors: [] })
+    expect(rows('analyses')).toEqual([expect.objectContaining({ id: analysisId, state: 'completed', is_sync: true })])
+
+    // It read the dataset from Galaxy — the skip comes after that read, so
+    // this is what says the output sync ran at all — but asked for its
+    // contents once, and never for its display route.
+    const datasetRequests = requests.filter(({ url }) => url.includes(`contents/${galaxyDatasetId}`))
+    expect(datasetRequests).toHaveLength(1)
+    expect(datasetRequests[0]!.url).not.toContain('display')
+
+    // The lookup found the recorded output through the dotted filter
+    expect(calls.eq).toContainEqual(['datasets.galaxy_id', galaxyDatasetId])
+
+    // No new dataset row, no new output row, and no storage object written
+    expect(rows('datasets')).toEqual([
+      {
+        id: dbDatasetId,
+        galaxy_id: galaxyDatasetId,
+        dataset_name: 'Test Dataset',
+        owner_id: ownerId,
+        history_id: historyId,
+        storage_object_id: storageObjectId,
+        storage_path: 'path/to/file.txt',
+      },
+    ])
+    expect(rows('analysis_outputs')).toHaveLength(1)
+    expect(rows('objects')).toEqual([{ id: storageObjectId, owner: ownerId }])
   })
 })
