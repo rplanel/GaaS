@@ -5,7 +5,7 @@
  * Should live in the same package as the components (i.e. gaas-ui)
  */
 
-import type { GalaxyTool, GalaxyToolParameters } from 'blendtype'
+import type { GalaxyTool, GalaxyToolParameters, GalaxyToolParameterType } from 'blendtype'
 import type { ComputedRef, MaybeRef, MaybeRefOrGetter } from 'vue'
 
 import {
@@ -31,19 +31,25 @@ export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolP
   inputComponentsObject: ComputedRef<Record<string, GalaxyToolInputComponent> | undefined>
 } {
   /**
-   * Which widget renders which parameter type — the map that has to cover
-   * `GalaxyToolParameterType`, because a type without an entry here resolves
-   * to `undefined` and `Step.vue` renders that as nothing at all.
+   * Which widget renders which parameter type — keyed by the union, so a key
+   * that is not a parameter type does not compile — and a `Partial` record,
+   * because the map does not cover the union on purpose: a type without an
+   * entry here resolves to `undefined` and `Step.vue` renders that as
+   * nothing at all.
    *
    * `section` and `repeat` joined it with #101. Neither is a widget: both are
    * containers that render their own children through this same map, which is
    * how a parameter at any depth reaches a component. `text` joined it with
    * #113, having been missing from both sides — three of `ccqtl-today`'s
-   * top-level parameters rendered as nothing. `data_collection` is the one
-   * still missing, and on purpose: it is fed by an edge, so the filter drops
-   * it before this map is consulted (#114).
+   * top-level parameters rendered as nothing. `data_collection` joined the
+   * union with #114 and stays unmapped, deliberately: a dataset input is fed
+   * by an edge (#97), so `offeredToolInputs` drops it at every depth before
+   * this map is consulted, and a widget for it would tell a reader they may
+   * set what only an edge can supply. Its type-level absence from
+   * `ToolInputParameter` is pinned in `nuxt-galaxy`'s
+   * `offeredToolInputs.test-d`.
    */
-  const classToComponent = shallowRef({
+  const classToComponent = shallowRef<Partial<Record<GalaxyToolParameterType, unknown>>>({
     select: GalaxySelectToolParameter,
     boolean: GalaxyBooleanToolParameter,
     float: GalaxyFloatToolParameter,

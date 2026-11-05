@@ -1,4 +1,4 @@
-import type { GalaxyDataToolParameter, GalaxyToolParameters } from 'blendtype'
+import type { GalaxyDataCollectionToolParameter, GalaxyDataToolParameter, GalaxyToolParameters } from 'blendtype'
 import { DATASET_INPUT_TYPES } from './unconnectedDatasetInputs'
 
 /**
@@ -12,8 +12,15 @@ import { DATASET_INPUT_TYPES } from './unconnectedDatasetInputs'
  * widget on the step panel to do about it. A data parameter with no edge at
  * all is not this filter's business either; `unconnectedInputsByStep` names
  * those instead.
+ *
+ * The exclusion is a type-level statement since #114 declared
+ * `data_collection`: both halves of the judgement were runtime sets until
+ * then, and the runtime half alone is what drifted in the first place. The
+ * guard below still reads `DATASET_INPUT_TYPES`, whose literal is
+ * `satisfies`-checked against the union's dataset members and whose exact
+ * contents are pinned by test, so the two spellings cannot disagree again.
  */
-export type ToolInputParameter = Exclude<GalaxyToolParameters, GalaxyDataToolParameter>
+export type ToolInputParameter = Exclude<GalaxyToolParameters, GalaxyDataToolParameter | GalaxyDataCollectionToolParameter>
 
 function isOffered(input: GalaxyToolParameters): input is ToolInputParameter {
   return !DATASET_INPUT_TYPES.has(input.type)

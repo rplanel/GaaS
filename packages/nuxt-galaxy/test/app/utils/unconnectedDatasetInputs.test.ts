@@ -24,12 +24,13 @@ import { DATASET_INPUT_TYPES, unconnectedDatasetInputs } from '../../../src/runt
 /**
  * A tool input, named locally rather than taken from `blendtype`.
  *
- * Narrower than it was: #101 added `repeat` and `section` to
- * `GalaxyToolParameters`, so only `data_collection` is still outside it
- * (#114) — and a `data_collection` parameter is half of what there is to test
- * here, so a fixture typed against the union still could not express the
- * cases. `name` and `type` are what the subject reads, and are what this
- * checks.
+ * The union declares a `data_collection` parameter since #114, but this
+ * suite's subject reads the tree **structurally** — `unknown` nodes against
+ * saved state, for the same reason `walk`'s own comment gives: the shape
+ * under test is what a payload says, not what a type permits — so a fixture
+ * typed against the union would have to satisfy every member's full
+ * declaration to say less than this does. `name` and `type` are what the
+ * subject reads, and are what this checks.
  */
 interface AToolInput { name: string, type: string, [key: string]: unknown }
 
@@ -348,8 +349,10 @@ describe('the set the widget filter shares', () => {
     // unconnected, telling the reader both that they may set it and that
     // nothing feeds it.
     //
-    // `data_collection` is absent from `GalaxyToolParameterType`, so no type
-    // error was ever going to catch that; this assertion is what does.
+    // The union names both kinds since #114, and the set's literal is
+    // `satisfies`-checked against the union's dataset members by
+    // construction; this assertion is the other direction — that no declared
+    // dataset kind is missing from the runtime set.
     expect([...DATASET_INPUT_TYPES].sort()).toEqual(['data', 'data_collection'])
   })
 })

@@ -225,9 +225,11 @@ export function useGalaxyWorkflowDescription(
    * parameter was offered a widget — which `Step.vue` renders as a blank,
    * since no component is mapped for it — *and* reported as unconnected by
    * the mark, telling the reader both that they may set it and that nothing
-   * is feeding it. `data_collection` is still absent from
-   * `GalaxyToolParameterType`, so the type system still has nothing to say
-   * (#114); the shared set is what holds the two sides together meanwhile.
+   * is feeding it. Since #114 declared `data_collection`, both sides are
+   * type-level statements too: the filter narrows to `ToolInputParameter`,
+   * an `Exclude` of both dataset kinds, and the set it reads is tied to
+   * the union's dataset members from both directions — a `satisfies` check
+   * on the literal, and a pinned contents assertion in its test.
    */
   const toolInputParameters = computed(() => {
     return Object.entries(toValue(toolsObj)).reduce<Record<string, ToolInputParameter[]>>((acc, [key, tool]) => {

@@ -46,17 +46,18 @@
  * widened the tool-side walk from `data` parameters to _every_ parameter,
  * which is what would have caught them and why #102's narrower walk did not.
  *
- * **Still out of scope.** Three parameter _kinds_ are walked past rather than
- * checked. `repeat` and `section` are groups, typed by #101 but carrying no
- * `value` of their own, which is why the walk below goes *through* them to
- * reach what is nested inside without typing the group itself.
- * `data_collection` is absent from `GalaxyToolParameterType` altogether
- * (#114). `UNCHECKED_KINDS` is where that set is pinned, so a recording
- * bringing a fourth announces itself.
+ * **Still out of scope.** Two parameter _kinds_ are walked past rather than
+ * checked: `repeat` and `section`, which are groups, typed by #101 but
+ * carrying no `value` of their own, which is why the walk below goes
+ * through them, untyped, to reach what is nested inside. `data_collection`
+ * joined the checked kinds with #114, which declared it; `UNCHECKED_KINDS`
+ * is where the unchecked set is pinned, so a recording bringing a new kind
+ * announces itself.
  */
 
 import type {
   GalaxyBooleanToolParameter,
+  GalaxyDataCollectionToolParameter,
   GalaxyDataToolParameter,
   GalaxyDataToolValue,
   GalaxyFloatToolParameter,
@@ -255,6 +256,22 @@ function admitDataParameterValue(where: string, value: unknown): GalaxyDataToolP
     return value
   }
   throw new TypeError(`${where}: GalaxyDataToolParameter['value'] does not admit ${preview(value)}`)
+}
+
+/**
+ * One recorded data collection parameter's `value`, retyped as the declared
+ * type (#114). The same two shapes a data parameter's admits, because the
+ * parameter inherits `BaseDataToolParameter.to_json` — it defines no
+ * override of its own — which writes `{"values": […]}` or `None`.
+ */
+function admitDataCollectionParameterValue(where: string, value: unknown): GalaxyDataCollectionToolParameter['value'] {
+  if (value === null) {
+    return value
+  }
+  if (isDatasetValue(value)) {
+    return value
+  }
+  throw new TypeError(`${where}: GalaxyDataCollectionToolParameter['value'] does not admit ${preview(value)}`)
 }
 
 /**
@@ -470,9 +487,9 @@ function declaredParameters(tool: unknown, prefix = ''): DeclaredParameter[] {
  * Named rather than skipped: asserted as an exact set below, so a recording
  * that brings a *new* unchecked kind fails a test instead of being walked
  * past in silence. `Repeat` and `Section` are groups with no `value` to
- * check, and `DataCollectionToolParameter` has no type at all (#114).
+ * check. `DataCollectionToolParameter` is checked since #114 declared it.
  */
-const UNCHECKED_KINDS = ['DataCollectionToolParameter', 'Repeat', 'Section']
+const UNCHECKED_KINDS = ['Repeat', 'Section']
 
 /** A `model_class` whose `value` this walk did not check, or `undefined` when it was checked. */
 type UncheckedKind = string | undefined
@@ -498,6 +515,11 @@ function admitDeclaredValue(where: string, node: Record<string, unknown>, tally:
   switch (kind) {
     case 'DataToolParameter':
       admitDataParameterValue(where, value)
+      return undefined
+    case 'DataCollectionToolParameter':
+      // The `input` child of `__MERGE_COLLECTION__` 1.0.0's `inputs` repeat,
+      // `conditional-repeat-runtime`'s recording, whose `value` is `null`.
+      admitDataCollectionParameterValue(where, value)
       return undefined
     case 'BooleanToolParameter': {
       const admitted = admitBooleanParameterValue(where, value)
@@ -627,20 +649,19 @@ describe('a text parameter recorded as `text`', () => {
 })
 
 describe('the kinds the recordings carry that this walk does not check', () => {
-  it('are the two groups and the data collection, and no others', () => {
-    // The constant is pinned to the three names it may hold, and the walk's
+  it('are the two groups, and no others', () => {
+    // The constant is pinned to the two names it may hold, and the walk's
     // answer to the constant, so neither can drift past the other: adding a
     // kind to the constant alone used to pass, because the assertion read
     // the constant it was meant to police. The walk runs across every
     // recording at once, where the suite above asks per fixture, because
-    // the union is the whole set: `conditional-repeat-runtime` carries all
-    // three on its own today, but which recording carries what is not
+    // the union is the whole set: which recording carries what is not
     // something to rely on, and a kind only one recording brings must still
     // be pinned. Read off the recordings rather than listed by hand, so a
-    // re-recording bringing a fourth kind fails here rather than being
+    // re-recording bringing a third kind fails here rather than being
     // walked past. `Section` and `Repeat` carry no `value`, and
-    // `DataCollectionToolParameter` is #114's — see `UNCHECKED_KINDS`.
-    expect(UNCHECKED_KINDS).toEqual(['DataCollectionToolParameter', 'Repeat', 'Section'])
+    // `DataCollectionToolParameter` is checked since #114 declared it.
+    expect(UNCHECKED_KINDS).toEqual(['Repeat', 'Section'])
 
     const { unchecked } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 
