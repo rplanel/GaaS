@@ -28,8 +28,12 @@ beforeEach(async () => {
   await vi.waitFor(() => expect(stepButton('form')).toBeTruthy())
 })
 
-afterEach(() => {
+afterEach(async () => {
   wrapper.unmount()
+  // Without one turn of the event loop between this unmount and the next
+  // mount, each unmounted chart stays in memory (about 28 MB a test), and
+  // CI's worker ran out of memory before the file ended
+  await new Promise(resolve => setTimeout(resolve))
 })
 
 function stepNode(id: string): HTMLElement {
