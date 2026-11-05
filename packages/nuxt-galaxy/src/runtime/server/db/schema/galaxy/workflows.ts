@@ -1,10 +1,9 @@
 import { sql } from 'drizzle-orm'
-import { boolean, integer, json, pgPolicy, primaryKey, serial, timestamp, unique, uuid, varchar } from 'drizzle-orm/pg-core'
+import { boolean, integer, json, pgPolicy, serial, timestamp, unique, uuid, varchar } from 'drizzle-orm/pg-core'
 import { authenticatedRole } from 'drizzle-orm/supabase'
 
 import { users as owners } from '../auth/users'
 import { galaxy, galaxyItem } from '../galaxy'
-import { tags } from './tags'
 import { users } from './users'
 
 /**
@@ -79,17 +78,3 @@ export const workflows = galaxy.table(
     }),
   ],
 )
-
-/**
- * workflowsToTags. Nothing has written this table since ADR 0004 made tags a
- * pre-fill, but a development database may still hold associations from
- * before; they go with the version they were attached to (#72), so that a
- * stale one never stands in the way of a delete the way an analysis does.
- * Row security with no policy: nothing reads it either.
- */
-export const workflowsToTags = galaxy.table.withRLS('workflows_to_tags', {
-  workflowId: integer('workflow_id').notNull().references(() => workflows.id, { onDelete: 'cascade' }),
-  tagId: integer('tag_id').notNull().references(() => tags.id),
-}, t => [
-  primaryKey({ columns: [t.workflowId, t.tagId] }),
-])

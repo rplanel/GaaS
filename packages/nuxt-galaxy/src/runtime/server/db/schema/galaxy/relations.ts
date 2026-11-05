@@ -12,7 +12,7 @@ import { maintenanceWindows } from './maintenanceWindows'
 import { tags } from './tags'
 import { uploadedDatasets } from './uploadedDatasets'
 import { users } from './users'
-import { workflows, workflowsToTags } from './workflows'
+import { workflows } from './workflows'
 
 export const jobsRelations = defineRelations({ jobs, analysisOutputs, analyses }, r => ({
   jobs: {
@@ -151,32 +151,15 @@ export const analysesRelations = defineRelations(
   }),
 )
 
-export const workflowsRelations = defineRelations({ workflows, users, workflowsToTags, analyses }, r => ({
+export const workflowsRelations = defineRelations({ workflows, users, analyses }, r => ({
   workflows: {
     user: r.one.users({
       from: r.workflows.userId,
       to: r.users.id,
     }),
-    workflowTags: r.many.workflowsToTags({
-      from: r.workflows.id,
-      to: r.workflowsToTags.workflowId,
-    }),
     analyses: r.many.analyses({
       from: r.workflows.id,
       to: r.analyses.workflowId,
-    }),
-  },
-}))
-
-export const workflowsToTagsRelations = defineRelations({ workflowsToTags, workflows, tags }, r => ({
-  workflowsToTags: {
-    workflow: r.one.workflows({
-      from: r.workflowsToTags.workflowId,
-      to: r.workflows.id,
-    }),
-    tag: r.one.tags({
-      from: r.workflowsToTags.tagId,
-      to: r.tags.id,
     }),
   },
 }))
@@ -219,13 +202,9 @@ export const uploadedDatasetsRelations = defineRelations({ uploadedDatasets, own
 }))
 
 export const tagsRelations = defineRelations(
-  { tags, workflowsToTags, datasetsToTags, analysisOutputsToTags },
+  { tags, datasetsToTags, analysisOutputsToTags },
   r => ({
     tags: {
-      workflows: r.many.workflowsToTags({
-        from: r.tags.id,
-        to: r.workflowsToTags.tagId,
-      }),
       datasets: r.many.datasetsToTags({
         from: r.tags.id,
         to: r.datasetsToTags.tagId,

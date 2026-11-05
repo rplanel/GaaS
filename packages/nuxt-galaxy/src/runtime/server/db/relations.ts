@@ -13,7 +13,6 @@ import {
   tagsRelations,
   uploadedDatasetsRelations,
   workflowsRelations,
-  workflowsToTagsRelations,
 } from './schema/galaxy/relations'
 import {
   rolePermissionsRelations,
@@ -40,7 +39,6 @@ export const relations = {
   ...userRolesRelations,
   ...galaxyUsersRelations,
   ...workflowsRelations,
-  ...workflowsToTagsRelations,
   ...authUsersRelations,
   ...objectsRelations,
   ...bucketsRelations,

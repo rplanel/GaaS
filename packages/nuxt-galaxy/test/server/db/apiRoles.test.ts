@@ -199,11 +199,6 @@ const WRITES = {
     update: (tx, w) => tx`update galaxy.analysis_outputs_to_tags set tag_id = tag_id where analysis_output_id = ${w.mine.outputId}`,
     delete: (tx, w) => tx`delete from galaxy.analysis_outputs_to_tags where analysis_output_id = ${w.mine.outputId}`,
   },
-  workflows_to_tags: {
-    insert: (tx, w) => tx`insert into galaxy.workflows_to_tags (workflow_id, tag_id) values (${w.versionId}, ${w.mine.inputTagId})`,
-    update: (tx, w) => tx`update galaxy.workflows_to_tags set tag_id = tag_id where workflow_id = ${w.versionId}`,
-    delete: (tx, w) => tx`delete from galaxy.workflows_to_tags where workflow_id = ${w.versionId}`,
-  },
   analyses: {
     insert: (tx, w) => tx`
       insert into galaxy.analyses (name, state, parameters, owner_id, history_id, workflow_id, workflow_revision, galaxy_id, invocation)
@@ -274,7 +269,7 @@ function writesOn(tables: Table[]) {
   return tables.flatMap(table => (['insert', 'update', 'delete'] as const).map(op => [op, table, WRITES[table][op]] as const))
 }
 
-const TAG_TABLES: Table[] = ['tags', 'datasets_to_tags', 'analysis_outputs_to_tags', 'workflows_to_tags']
+const TAG_TABLES: Table[] = ['tags', 'datasets_to_tags', 'analysis_outputs_to_tags']
 
 /** The labels of the tags this select returns, sorted. */
 async function labels(rows: Promise<postgres.RowList<postgres.Row[]>>) {
@@ -347,29 +342,17 @@ describe.skipIf(!live)('the tag tables', () => {
 
   it('shows an anonymous caller no tag and no tag link', async () => {
     await withRollback(async (tx) => {
-      const world = await twoOwners(tx)
-      await tx`insert into galaxy.workflows_to_tags (workflow_id, tag_id) values (${world.versionId}, ${world.mine.inputTagId})`
+      // rows of the owner's exist for the counts to fail to find
+      await twoOwners(tx)
       await actAs(tx, 'anon', { sub: OWNER })
 
       const [seen] = await tx`
         select
           (select count(*)::int from galaxy.tags) as tags,
           (select count(*)::int from galaxy.datasets_to_tags) as datasets_to_tags,
-          (select count(*)::int from galaxy.analysis_outputs_to_tags) as analysis_outputs_to_tags,
-          (select count(*)::int from galaxy.workflows_to_tags) as workflows_to_tags`
+          (select count(*)::int from galaxy.analysis_outputs_to_tags) as analysis_outputs_to_tags`
 
-      expect(seen).toEqual({ tags: 0, datasets_to_tags: 0, analysis_outputs_to_tags: 0, workflows_to_tags: 0 })
-    })
-  })
-
-  // Nothing reads the tags linked to a version since ADR 0004 made tags a pre-fill.
-  it('shows a signed-in user no tag linked to a version', async () => {
-    await withRollback(async (tx) => {
-      const world = await twoOwners(tx)
-      await tx`insert into galaxy.workflows_to_tags (workflow_id, tag_id) values (${world.versionId}, ${world.mine.inputTagId})`
-      await actAs(tx, 'authenticated', { sub: OWNER, user_role: 'admin' })
-
-      expect(await tx`select workflow_id from galaxy.workflows_to_tags`).toEqual([])
+      expect(seen).toEqual({ tags: 0, datasets_to_tags: 0, analysis_outputs_to_tags: 0 })
     })
   })
 })
