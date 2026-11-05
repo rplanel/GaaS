@@ -1,4 +1,3 @@
-import type { SeedConfig } from '../../../src/runtime/server/lib/seed'
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { is } from 'drizzle-orm'
@@ -31,12 +30,14 @@ const { validateSeedConfig } = await import('../../../src/runtime/server/lib/see
  * on its own, so one test reads all three and fails naming what moved:
  * the permission, the role, or the page that copied the seed.
  *
- * No database: the policies are read from the drizzle schema — the files
- * `drizzle.config.ts` reads, every `.ts` file under
- * `src/runtime/server/db/schema/galaxy/` and
- * `src/runtime/server/db/schema/galaxyRbac/` — by rendering every
- * policy's `using` and `withCheck` and collecting the arguments of
+ * No database: the policies are read from the drizzle schema — every `.ts`
+ * file under `src/runtime/server/db/schema/`, as the issue's probe did, not
+ * only the two directories `drizzle.config.ts` names, so `auth/` and
+ * `storage/` policies are read too — by rendering every policy's `using`
+ * and `withCheck` and collecting the arguments of
  * `galaxy_rbac.authorize('…')`, exactly as the generated SQL carries them.
+ * An `authorize(…)` call this test cannot parse fails it, so a new spelling
+ * of the call never passes silently.
  *
  * Limits, accepted (#178):
  *
@@ -68,7 +69,11 @@ async function policiesCheckedPermissions(): Promise<Set<string>> {
         // `galaxy_rbac.authorize('workflows.insert')`; a fragment that
         // carried it as a parameter would render `authorize($1)` instead.
         const { sql, params } = dialect.sqlToQuery(fragment)
-        for (const match of sql.matchAll(/galaxy_rbac\.authorize\((?:'([^']*)'|\$(\d+))\)/g)) {
+        const calls = sql.match(/galaxy_rbac\.authorize\(/g) ?? []
+        const arguments_ = sql.matchAll(/galaxy_rbac\.authorize\((?:'([^']*)'(?:::[\w.]+)?|\$(\d+))\)/g)
+        let parsed = 0
+        for (const match of arguments_) {
+          parsed++
           const inline = match[1]
           if (inline !== undefined) {
             checked.add(inline)
@@ -79,6 +84,9 @@ async function policiesCheckedPermissions(): Promise<Set<string>> {
             checked.add(String(params[Number(param) - 1]))
           }
         }
+        if (parsed < calls.length) {
+          throw new Error(`a policy checks a permission through an authorize call this test cannot parse: ${sql}`)
+        }
       }
     }
   }
@@ -86,22 +94,20 @@ async function policiesCheckedPermissions(): Promise<Set<string>> {
   return checked
 }
 
-/** Every exported `PgTable` in the schema files `drizzle.config.ts` reads. */
+/** Every exported `PgTable` in the drizzle schema directory. */
 async function schemaTables(): Promise<PgTable[]> {
   const root = fileURLToPath(new URL('../../../src/runtime/server/db/schema', import.meta.url))
   const tables = new Map<string, PgTable>()
 
-  for (const dir of ['galaxy', 'galaxyRbac']) {
-    for (const file of readdirSync(`${root}/${dir}`, { recursive: true })) {
-      if (!String(file).endsWith('.ts')) {
-        continue
-      }
-      const module = await import(pathToFileURL(`${root}/${dir}/${file}`).href)
-      for (const value of Object.values(module)) {
-        if (is(value, PgTable)) {
-          const { name, schema } = getTableConfig(value)
-          tables.set(`${schema}.${name}`, value)
-        }
+  for (const file of readdirSync(root, { recursive: true })) {
+    if (!String(file).endsWith('.ts')) {
+      continue
+    }
+    const module = await import(pathToFileURL(`${root}/${file}`).href)
+    for (const value of Object.values(module)) {
+      if (is(value, PgTable)) {
+        const { name, schema } = getTableConfig(value)
+        tables.set(`${schema}.${name}`, value)
       }
     }
   }
@@ -109,12 +115,16 @@ async function schemaTables(): Promise<PgTable[]> {
   return [...tables.values()]
 }
 
-/** The example seed's instances, users and rolePermissions, header keys aside. */
-function readExampleSeed(): SeedConfig {
-  return validateSeedConfig(stripHeaderKeys(JSON.parse(readFileSync(
+/**
+ * The example seed as written, header keys aside: compared raw, because
+ * `validateSeedConfig` strips keys the schema does not know, and the docs'
+ * copies are compared as written too.
+ */
+function readExampleSeed(): Record<string, unknown> {
+  return stripHeaderKeys(JSON.parse(readFileSync(
     fileURLToPath(new URL('../../../src/runtime/server/db/seed.example.json', import.meta.url)),
     'utf8',
-  ))))
+  )))
 }
 
 /** `$schema`, `title` and `description` are ignored: the copies carry different ones. */
@@ -123,17 +133,28 @@ function stripHeaderKeys(seed: Record<string, unknown>) {
   return rest
 }
 
-/** Every ```json [seed.json]``` block of a docs page, parsed. */
-function readSeedBlocks(page: string) {
-  const markdown = readFileSync(fileURLToPath(new URL(`../../../../../docs/content/3.packages/2.nuxt-galaxy/${page}`, import.meta.url)), 'utf8')
-  return [...markdown.matchAll(/```json \[seed\.json\]\n([\s\S]*?)```/g)]
+/**
+ * A docs code block may carry line highlighting after its label, as
+ * `2.code-blocks.md` teaches: `[seed.json]{12-13}` is the same block as
+ * `[seed.json]`.
+ */
+const seedBlockPattern = /```json \[seed\.json\][^\n]*\n([\s\S]*?)```/g
+
+/** Every `[seed.json]` block of a markdown page, parsed. */
+function readSeedBlocks(markdown: string) {
+  return [...markdown.matchAll(seedBlockPattern)]
     // A capture that matched nothing parses the empty string and fails,
     // rather than skipping a block no reader can see.
     .map(match => JSON.parse(match[1] ?? ''))
 }
 
+function readDocsPage(page: string) {
+  return readFileSync(fileURLToPath(new URL(`../../../../../docs/content/3.packages/2.nuxt-galaxy/${page}`, import.meta.url)), 'utf8')
+}
+
 describe('the example seed and the docs copies match the policies', () => {
-  const seed = readExampleSeed()
+  const rawSeed = readExampleSeed()
+  const seed = validateSeedConfig(rawSeed)
 
   it('gives admin exactly the permissions the policies check, and no other role an entry', async () => {
     const checked = await policiesCheckedPermissions()
@@ -142,7 +163,9 @@ describe('the example seed and the docs copies match the policies', () => {
       expect(roleName, 'the example seed gives a role other than admin an entry').toBe('admin')
     }
 
-    const seeded = new Set<string>(seed.rolePermissions.find(rp => rp.roleName === 'admin')?.permissions ?? [])
+    // Every admin entry, not just the first: the seed CLI inserts each one,
+    // so a permission can hide in a second entry the first alone misses.
+    const seeded = new Set<string>(seed.rolePermissions.filter(rp => rp.roleName === 'admin').flatMap(rp => rp.permissions))
     const drift = [
       ...[...seeded].filter(p => !checked.has(p)).map(p => `${p} is seeded but no policy checks it`),
       ...[...checked].filter(p => !seeded.has(p)).map(p => `${p} is checked by a policy but not seeded`),
@@ -152,23 +175,37 @@ describe('the example seed and the docs copies match the policies', () => {
 
   it('copies the example seed on the CLI tools and Database pages', () => {
     for (const page of ['7.cli-tools.md', '4.database.md']) {
-      const blocks = readSeedBlocks(page)
+      const blocks = readSeedBlocks(readDocsPage(page))
       expect(blocks.length, `${page} shows no [seed.json] block`).toBeGreaterThan(0)
 
       for (const block of blocks) {
         expect(
           stripHeaderKeys(block),
           `${page}'s [seed.json] block has drifted from seed.example.json`,
-        ).toEqual(seed)
+        ).toEqual(rawSeed)
       }
     }
   })
 
   it('shows seed blocks that all pass validateSeedConfig, the RBAC page\'s Customizing variant included', () => {
-    for (const page of ['7.cli-tools.md', '4.database.md', '5.rbac.md']) {
-      for (const block of readSeedBlocks(page)) {
-        expect(() => validateSeedConfig(block), `${page}'s [seed.json] block fails the seed schema`).not.toThrow()
+    expect(readSeedBlocks(readDocsPage('5.rbac.md')).length, '5.rbac.md shows no [seed.json] block').toBeGreaterThan(0)
+
+    // Every `[seed.json]` block in the docs, on any page: a block moved to a
+    // new page or added on one keeps nothing from validating it.
+    const content = fileURLToPath(new URL('../../../../../docs/content', import.meta.url))
+    const blocks: Array<[page: string, block: unknown]> = []
+    for (const file of readdirSync(content, { recursive: true })) {
+      if (!String(file).endsWith('.md')) {
+        continue
       }
+      for (const block of readSeedBlocks(readFileSync(`${content}/${file}`, 'utf8'))) {
+        blocks.push([String(file), block])
+      }
+    }
+    expect(blocks.length, 'the docs show no [seed.json] block at all').toBeGreaterThan(0)
+
+    for (const [page, block] of blocks) {
+      expect(() => validateSeedConfig(block), `${page}'s [seed.json] block fails the seed schema`).not.toThrow()
     }
   })
 })
