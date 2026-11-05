@@ -85,9 +85,16 @@ export interface StepMark {
  * Which kinds of step run a job of their own.
  *
  * `satisfies Record<WorkflowStepType, boolean>` is the point of the shape:
- * the day `blendtype` learns Galaxy's `pause` step type (#118) this fails to
- * compile rather than quietly drawing it as Not started, which is the one
- * thing a paused step must not be drawn as.
+ * a step type the map forgets fails to compile rather than quietly drawing
+ * it as Not started. `pause` was the one it caught, in #118 — a review
+ * point must be drawn unmarked, because what it waits on is a person, and
+ * Not started is the one thing a step holding the run for review must not
+ * read as.
+ *
+ * Unmarked is not the last word on one either: whether the run is held at
+ * a review point right now is the invocation step's `action`, which this
+ * does not read — it lives in `analyses.invocation`, which #107 is the
+ * ticket to read.
  */
 const RUNS_JOBS = {
   data_input: false,
@@ -95,6 +102,7 @@ const RUNS_JOBS = {
   parameter_input: false,
   tool: true,
   subworkflow: false,
+  pause: false,
 } as const satisfies Record<WorkflowStepType, boolean>
 
 /**

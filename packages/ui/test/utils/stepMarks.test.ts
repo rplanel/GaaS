@@ -24,7 +24,7 @@ function aJob(stepId: number, state: JobState): MarkableJob {
 }
 
 /** A tool step at 0 and whatever else the case needs. */
-function steps(...over: { id: number, type?: 'tool' | 'data_input' | 'parameter_input' | 'data_collection_input' | 'subworkflow' }[]) {
+function steps(...over: { id: number, type?: 'tool' | 'data_input' | 'parameter_input' | 'data_collection_input' | 'subworkflow' | 'pause' }[]) {
   const described: Record<string, ReturnType<typeof aStep>> = {}
   for (const { id, type } of over) {
     described[String(id)] = aStep(id, type === undefined ? {} : { type })
@@ -50,12 +50,16 @@ describe('stepMarks', () => {
     // than a tool, and the rows #119 records under its index are the jobs of
     // the steps inside it, not its own. Whether it should stay unmarked now
     // that those rows exist is #124's question, and the glossary's to
-    // answer; until it does, this is what `CONTEXT.md` says.
+    // answer; until it does, this is what `CONTEXT.md` says. A review point
+    // (#118) reaches it the first way again: it is a step of the workflow,
+    // not a job, and it runs none — what it waits for is a person, which no
+    // job row says anything about.
     it.each([
       ['data_input'],
       ['parameter_input'],
       ['data_collection_input'],
       ['subworkflow'],
+      ['pause'],
     ] as const)('is unmarked rather than Not started: %s', (type) => {
       const marks = stepMarks(steps({ id: 0, type }), [])
 
