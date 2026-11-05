@@ -1,0 +1,238 @@
+import type { SupabaseRow } from './fixtures'
+import { describe, expect, it } from 'vitest'
+import { createStatefulSupabase } from './fixtures'
+
+// Pins the grammar of `createStatefulSupabase` (see #225): every behaviour
+// the double answers with is exercised here directly, with the chain a
+// production query actually issues, so no behaviour is pinned only by the
+// happy path of a flow test. Each test names the line of the double it
+// keeps; break that line and the test must fail.
+
+/** Reads `column` out of every row, for an assertion on ids alone. */
+function ids(rows: SupabaseRow[] | null): number[] {
+  return (rows ?? []).map(row => row.id as number)
+}
+
+describe('the stateful Supabase double', () => {
+  describe('the batch page query', () => {
+    it('answers only unsynced, due rows: a synced-and-terminal row and a not-yet-due row stay out', async () => {
+      const now = new Date().toISOString()
+      const dueNow = { id: 1, is_sync: false, state: 'scheduled', next_sync_at: null }
+      const dueByLte = { id: 2, is_sync: false, state: 'ready', next_sync_at: '2000-01-01T00:00:00.000Z' }
+      // Fails both conditions of the first group (`or(...)` is a
+      // disjunction), so no answer of the second can save it.
+      const syncedAndTerminal = { id: 3, is_sync: true, state: 'ok', next_sync_at: null }
+      // Passes the first group but neither condition of the second, so the
+      // groups AND together and it stays out.
+      const notDueYet = { id: 4, is_sync: false, state: 'scheduled', next_sync_at: `2999-01-01T00:00:00.000Z` }
+      const { supabase } = createStatefulSupabase({
+        analyses: [dueNow, dueByLte, syncedAndTerminal, notDueYet],
+      })
+
+      const { data, error } = await supabase
+        .schema('galaxy')
+        .from('analyses')
+        .select('id, owner_id')
+        .or('is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
+        .or(`next_sync_at.is.null,next_sync_at.lte.${now}`)
+        .order('next_sync_at', { ascending: true })
+        .range(0, 19)
+
+      expect(error).toBeNull()
+      // `dueByLte` sorts before `dueNow` because a null `next_sync_at` goes
+      // last under an ascending order, as Postgres puts it.
+      expect(data).toEqual([dueByLte, dueNow])
+    })
+  })
+
+  describe('range', () => {
+    it('answers a second window with different rows than the first', async () => {
+      const { supabase } = createStatefulSupabase({
+        analyses: [
+          { id: 1 },
+          { id: 2 },
+          { id: 3 },
+          { id: 4 },
+        ],
+      })
+
+      const page = (from: number, to: number) =>
+        supabase.schema('galaxy').from('analyses').select().order('id', { ascending: true }).range(from, to)
+
+      const first = await page(0, 1)
+      const second = await page(2, 3)
+
+      expect(ids(first.data)).toEqual([1, 2])
+      expect(ids(second.data)).toEqual([3, 4])
+    })
+  })
+
+  describe('rpc', () => {
+    it('answers options.rpc one call per entry, in call order', async () => {
+      const { supabase } = createStatefulSupabase(
+        { analyses: [] },
+        {
+          rpc: [
+            { data: { locked: true }, error: null },
+            { data: null, error: { message: 'lock refused' } },
+          ],
+        },
+      )
+
+      const first = await supabase.schema('galaxy').rpc('acquire_sync_lock', { p_analysis_id: 1, p_ttl_seconds: 900 })
+      const second = await supabase.schema('galaxy').rpc('acquire_sync_lock', { p_analysis_id: 2, p_ttl_seconds: 900 })
+
+      expect(first).toEqual({ data: { locked: true }, error: null })
+      expect(second).toEqual({ data: null, error: { message: 'lock refused' } })
+    })
+
+    it('refuses an rpc call once the answer queue runs out, naming the rpc', async () => {
+      const { supabase } = createStatefulSupabase(
+        { analyses: [] },
+        { rpc: [{ data: { locked: true }, error: null }] },
+      )
+
+      await supabase.schema('galaxy').rpc('acquire_sync_lock')
+      expect(() => supabase.schema('galaxy').rpc('acquire_sync_lock')).toThrow(/acquire_sync_lock/)
+    })
+
+    it('grants every rpc call when no answers are configured, as acquire_sync_lock is', async () => {
+      const { supabase } = createStatefulSupabase({ analyses: [] })
+
+      await expect(supabase.schema('galaxy').rpc('acquire_sync_lock')).resolves.toEqual({ data: true, error: null })
+    })
+  })
+
+  describe('a dotted eq', () => {
+    it('matches an embedded row through \'datasets.galaxy_id\', as the output sync reads it', async () => {
+      const matching = {
+        id: 1,
+        analysis_id: 10,
+        job_id: 20,
+        state: 'ok',
+        datasets: { galaxy_id: 'dataset-1', storage_object_id: 'storage-object-1' },
+      }
+      const other = {
+        id: 2,
+        analysis_id: 10,
+        job_id: 20,
+        state: 'ok',
+        datasets: { galaxy_id: 'dataset-2', storage_object_id: 'storage-object-2' },
+      }
+      const { supabase } = createStatefulSupabase({ analysis_outputs: [matching, other] })
+
+      const { data, error } = await supabase
+        .schema('galaxy')
+        .from('analysis_outputs')
+        .select('id, dataset_id, state, datasets!inner(id, galaxy_id, storage_object_id)')
+        .eq('analysis_id', 10)
+        .eq('job_id', 20)
+        .eq('datasets.galaxy_id', 'dataset-1')
+        .maybeSingle()
+
+      expect(error).toBeNull()
+      expect(data).toEqual(matching)
+    })
+  })
+
+  describe('numeric comparisons', () => {
+    it('orders ids numerically: 9 sorts before 100, not after it', async () => {
+      const { supabase } = createStatefulSupabase({
+        analyses: [
+          { id: 100 },
+          { id: 9 },
+          { id: 50 },
+        ],
+      })
+
+      const { data } = await supabase.schema('galaxy').from('analyses').select().order('id', { ascending: true })
+
+      expect(ids(data)).toEqual([9, 50, 100])
+    })
+
+    it('compares a numeric or bound numerically, not as a string', async () => {
+      const { supabase } = createStatefulSupabase({
+        analyses: [
+          { id: 9, sync_attempts: 9 },
+          { id: 100, sync_attempts: 100 },
+          { id: 101, sync_attempts: 101 },
+        ],
+      })
+
+      const { data } = await supabase.schema('galaxy').from('analyses').select().or('sync_attempts.lte.100')
+
+      // As strings, '9' would read greater than '100' and stay out.
+      expect(ids(data)).toEqual([9, 100])
+    })
+  })
+
+  describe('not, neq and limit', () => {
+    it('answers the stderr query: the first row whose stderr is neither null nor empty', async () => {
+      const { supabase } = createStatefulSupabase({
+        jobs: [
+          { id: 1, analysis_id: 10, owner_id: 'owner-uuid-1', stderr: null },
+          { id: 2, analysis_id: 10, owner_id: 'owner-uuid-1', stderr: '' },
+          { id: 3, analysis_id: 10, owner_id: 'owner-uuid-1', stderr: 'the failure' },
+          { id: 4, analysis_id: 10, owner_id: 'owner-uuid-1', stderr: 'another failure' },
+          { id: 5, analysis_id: 11, owner_id: 'owner-uuid-1', stderr: 'another analysis' },
+        ],
+      })
+
+      const { data, error } = await supabase
+        .schema('galaxy')
+        .from('jobs')
+        .select('stderr')
+        .eq('analysis_id', 10)
+        .eq('owner_id', 'owner-uuid-1')
+        .not('stderr', 'is', null)
+        .neq('stderr', '')
+        .order('id', { ascending: true })
+        .limit(1)
+
+      expect(error).toBeNull()
+      // The double answers whole rows: `select('stderr')` projects nothing,
+      // which the fixture documents as deliberate.
+      expect(data).toEqual([{
+        id: 3,
+        analysis_id: 10,
+        owner_id: 'owner-uuid-1',
+        stderr: 'the failure',
+      }])
+    })
+  })
+
+  describe('the unseeded-table refusal', () => {
+    it('refuses a table it was not seeded with, naming the table', () => {
+      const { supabase } = createStatefulSupabase({ analyses: [] })
+      const from = supabase.from as unknown as (table: string) => unknown
+
+      expect(() => from('no_such_table')).toThrow(/no_such_table/)
+    })
+
+    it('holds sync_locks and analysis_monitoring empty, since every sync needs them', async () => {
+      const { supabase } = createStatefulSupabase({ analyses: [] })
+
+      const locks = await supabase.schema('galaxy').from('sync_locks').select()
+      const monitoring = await supabase.schema('galaxy').from('analysis_monitoring').select()
+
+      expect(locks.data).toEqual([])
+      expect(monitoring.data).toEqual([])
+    })
+  })
+
+  describe('descending order', () => {
+    it('puts nulls first, as Postgres does under DESC', async () => {
+      const { supabase } = createStatefulSupabase({
+        analyses: [
+          { id: 1, next_sync_at: '2001-01-01T00:00:00.000Z' },
+          { id: 2, next_sync_at: null },
+          { id: 3, next_sync_at: '2000-01-01T00:00:00.000Z' },
+        ],
+      })
+
+      const { data } = await supabase.schema('galaxy').from('analyses').select().order('next_sync_at', { ascending: false })
+
+      expect(ids(data)).toEqual([2, 1, 3])
+    })
+  })
+})
