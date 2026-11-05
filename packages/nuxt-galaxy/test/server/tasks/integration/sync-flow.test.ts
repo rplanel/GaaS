@@ -1,6 +1,7 @@
 import type * as bt from 'blendtype'
 import { Effect } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { uploadStreamToStorage } from '../../../../src/runtime/server/utils/grizzle/supabase.js'
 import { create503GalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer, createStatefulSupabase } from '../../fixtures'
 
 const mockCreateServiceRoleSupabaseClient = vi.hoisted(() => vi.fn())
@@ -522,12 +523,15 @@ describe('sync-flow integration', () => {
       peek: 'first line of data',
     }
 
-    // No display route: a sync that wrongly downloads has nothing to
-    // download from, and the recording layer lets the test say what Galaxy
+    // The display route answers with a named refusal: the router matches
+    // URLs by substring, so leaving the route out would let a wrongly
+    // attempted download be answered from the dataset's own route and fail
+    // far from the skip. The recording layer lets the test say what Galaxy
     // was asked for.
     const { layer: galaxyLayer, requests } = createRecordingRoutedGalaxyLayer({
       [`api/invocations/${galaxyInvocationId}`]: completedInvocation,
       [`api/jobs/${galaxyJobId}`]: galaxyJob,
+      [`api/histories/${galaxyHistoryId}/contents/${galaxyDatasetId}/display`]: new Error('display route asked: the unchanged output was downloaded'),
       [`api/histories/${galaxyHistoryId}/contents/${galaxyDatasetId}`]: galaxyDataset,
     })
 
@@ -563,7 +567,20 @@ describe('sync-flow integration', () => {
         storage_path: 'path/to/file.txt',
       },
     ])
-    expect(rows('analysis_outputs')).toHaveLength(1)
+    expect(rows('analysis_outputs')).toEqual([
+      {
+        id: dbOutputId,
+        analysis_id: analysisId,
+        dataset_id: dbDatasetId,
+        job_id: dbJobId,
+        state: 'ok',
+        datasets: { id: dbDatasetId, galaxy_id: galaxyDatasetId, storage_object_id: storageObjectId },
+      },
+    ])
     expect(rows('objects')).toEqual([{ id: storageObjectId, owner: ownerId }])
+    // No upload was asked for. The module mock is what makes this sayable:
+    // the double never sees a storage write, so the rows above cannot fail
+    // on a wrong upload by themselves.
+    expect(vi.mocked(uploadStreamToStorage)).not.toHaveBeenCalled()
   })
 })

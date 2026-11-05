@@ -206,6 +206,58 @@ describe('syncOutputDatasetEffect', () => {
     expect(calls.select).toContainEqual(['id, dataset_id, state, datasets!inner(id, galaxy_id, storage_object_id)'])
   })
 
+  it('re-stores an unchanged output dataset that has no stored object', async () => {
+    // A previous sync recorded the output as ok — the same state Galaxy
+    // reports now — but the display route answered no stream, so the dataset
+    // row holds no storage object. The skip must not fire on it: the file
+    // has never been stored, and skipping it would leave the output out of
+    // analysis_outputs_with_storage_path, which inner-joins the objects,
+    // forever.
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
+    const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: 'uuid/terminal.txt' }))
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: {
+          id: 5,
+          dataset_id: 9,
+          state: 'ok',
+          datasets: { id: 9, galaxy_id: 'gdid', storage_object_id: null },
+        },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputUpdateResult: { data: null, error: null },
+    })
+
+    await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer))
+
+    expect(mockStorageUpload).toHaveBeenCalled()
+
+    const calls = (supabase as any).__calls
+    expect(calls.insert).toBeUndefined()
+    expect(calls.insertSelect).toBeUndefined()
+
+    expect(calls.update).toHaveLength(3)
+    expect(calls.update[0]).toEqual([{ owner: 'owner-uuid-1' }])
+    expect(calls.update[1]).toEqual([
+      {
+        dataset_name: terminalDataset.name,
+        galaxy_metadata: {
+          extension: terminalDataset.extension,
+          data_lines: terminalDataset.metadata_data_lines,
+          misc_blurb: terminalDataset.misc_blurb,
+          peek: terminalDataset.peek,
+        },
+        storage_object_id: 'storage-id',
+        storage_path: 'uuid/terminal.txt',
+      },
+    ])
+    expect(calls.update[2]).toEqual([{ state: terminalDataset.state }])
+    expect(calls.updateEq).toEqual([['id', 'storage-id'], ['id', 9], ['id', 5]])
+  })
+
   it('streams terminal-ok dataset to storage', async () => {
     const chunks = [new TextEncoder().encode('hello'), new TextEncoder().encode(' world')]
     const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
