@@ -8,7 +8,7 @@ import { createStatefulSupabase } from './fixtures'
 // happy path of a flow test. Each test names the line of the double it
 // keeps; break that line and the test must fail.
 
-/** Reads `column` out of every row, for an assertion on ids alone. */
+/** Reads `id` out of every row, for an assertion on ids alone. */
 function ids(rows: SupabaseRow[] | null): number[] {
   return (rows ?? []).map(row => row.id as number)
 }
@@ -25,8 +25,18 @@ describe('the stateful Supabase double', () => {
       // Passes the first group but neither condition of the second, so the
       // groups AND together and it stays out.
       const notDueYet = { id: 4, is_sync: false, state: 'scheduled', next_sync_at: `2999-01-01T00:00:00.000Z` }
+      // Each of these is admitted to the first group by one condition
+      // alone, as PostgREST's disjunction reads them, so a broken
+      // condition has a row that notices: `state.in.(…)` for the first,
+      // `is_sync.eq.false` for the second.
+      const admittedByState = { id: 5, is_sync: true, state: 'scheduled', next_sync_at: null }
+      const admittedBySync = { id: 6, is_sync: false, state: 'ok', next_sync_at: null }
+      // No `next_sync_at` column at all: Postgres would answer null for
+      // an unset column, and the double reads a missing one the same way,
+      // so this row is due by the same `is.null`.
+      const dueWithoutColumn = { id: 7, is_sync: false, state: 'scheduled' }
       const { supabase } = createStatefulSupabase({
-        analyses: [dueNow, dueByLte, syncedAndTerminal, notDueYet],
+        analyses: [dueNow, dueByLte, syncedAndTerminal, notDueYet, admittedByState, admittedBySync, dueWithoutColumn],
       })
 
       const { data, error } = await supabase
@@ -39,9 +49,10 @@ describe('the stateful Supabase double', () => {
         .range(0, 19)
 
       expect(error).toBeNull()
-      // `dueByLte` sorts before `dueNow` because a null `next_sync_at` goes
-      // last under an ascending order, as Postgres puts it.
-      expect(data).toEqual([dueByLte, dueNow])
+      // `dueByLte` sorts before the null `next_sync_at`s, which go last
+      // under an ascending order and keep their seed order under a
+      // stable sort.
+      expect(data).toEqual([dueByLte, dueNow, admittedByState, admittedBySync, dueWithoutColumn])
     })
   })
 
@@ -119,7 +130,12 @@ describe('the stateful Supabase double', () => {
         state: 'ok',
         datasets: { galaxy_id: 'dataset-2', storage_object_id: 'storage-object-2' },
       }
-      const { supabase } = createStatefulSupabase({ analysis_outputs: [matching, other] })
+      const { supabase } = createStatefulSupabase({
+        // `other` first: the double's `maybeSingle` answers the first
+        // matching row however many match, so a dotted `eq` that matches
+        // every row must answer `other` and fail this test.
+        analysis_outputs: [other, matching],
+      })
 
       const { data, error } = await supabase
         .schema('galaxy')
@@ -188,6 +204,8 @@ describe('the stateful Supabase double', () => {
         .neq('stderr', '')
         .order('id', { ascending: true })
         .limit(1)
+      // `getAnalysisStderrEffect` ends with `.maybeSingle()`, dropped
+      // here so the row count stays observable and `limit` is pinned.
 
       expect(error).toBeNull()
       // The double answers whole rows: `select('stderr')` projects nothing,
@@ -220,19 +238,29 @@ describe('the stateful Supabase double', () => {
     })
   })
 
-  describe('descending order', () => {
-    it('puts nulls first, as Postgres does under DESC', async () => {
-      const { supabase } = createStatefulSupabase({
-        analyses: [
-          { id: 1, next_sync_at: '2001-01-01T00:00:00.000Z' },
-          { id: 2, next_sync_at: null },
-          { id: 3, next_sync_at: '2000-01-01T00:00:00.000Z' },
-        ],
-      })
+  describe('order with nulls', () => {
+    // A null, a later and an earlier timestamp, so a null-first and a
+    // null-last sort each have two rows that could disagree.
+    const rows = [
+      { id: 1, next_sync_at: '2001-01-01T00:00:00.000Z' },
+      { id: 2, next_sync_at: null },
+      { id: 3, next_sync_at: '2000-01-01T00:00:00.000Z' },
+    ]
+
+    it('puts nulls first under a descending order, as Postgres does under DESC', async () => {
+      const { supabase } = createStatefulSupabase({ analyses: rows })
 
       const { data } = await supabase.schema('galaxy').from('analyses').select().order('next_sync_at', { ascending: false })
 
       expect(ids(data)).toEqual([2, 1, 3])
+    })
+
+    it('puts nulls last under an ascending order, as Postgres does under ASC', async () => {
+      const { supabase } = createStatefulSupabase({ analyses: rows })
+
+      const { data } = await supabase.schema('galaxy').from('analyses').select().order('next_sync_at', { ascending: true })
+
+      expect(ids(data)).toEqual([3, 1, 2])
     })
   })
 })
