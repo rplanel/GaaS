@@ -16,7 +16,7 @@ import type { JobState } from 'blendtype'
 import type { MarkableJob } from '../../app/utils/stepMarks'
 import { describe, expect, it } from 'vitest'
 import { aStep } from '../../../nuxt-galaxy/test/describedSteps'
-import { stepMarks, stepMarkSummary } from '../../app/utils/stepMarks'
+import { stepMarks, stepMarkSummary, unplacedJobs } from '../../app/utils/stepMarks'
 
 /** One recorded job row, reduced to the two fields a mark is derived from. */
 function aJob(stepId: number, state: JobState): MarkableJob {
@@ -191,6 +191,41 @@ describe('stepMarks', () => {
     const marks = stepMarks(steps({ id: 0 }), undefined)
 
     expect(marks['0']?.state).toBe('notStarted')
+  })
+})
+
+describe('unplacedJobs', () => {
+  it('reports the rows naming a step the described revision does not declare, by row count and step id', () => {
+    // `stepMarks` drops these rows on purpose (#120): losing the whole canvas
+    // over one unplaceable row would cost a reader far more. What must not
+    // happen is the drop going unmentioned, because a non-zero count is the
+    // evidence that the revision shown is not the one that ran — which is
+    // exactly when the rows that *are* placed mark the wrong steps.
+    const unplaced = unplacedJobs(steps({ id: 0 }, { id: 1 }), [
+      aJob(0, 'ok'),
+      aJob(7, 'ok'),
+      aJob(9, 'error'),
+      aJob(7, 'running'),
+    ])
+
+    expect(unplaced?.count).toBe(3)
+    expect(unplaced?.stepIds).toEqual(['7', '9'])
+  })
+
+  it('says nothing when every row names a step the revision declares', () => {
+    expect(unplacedJobs(steps({ id: 0 }, { id: 1 }), [aJob(1, 'ok'), aJob(0, 'error')])).toBeNull()
+  })
+
+  it('says nothing while the job list is still being read', () => {
+    expect(unplacedJobs(steps({ id: 0 }), undefined)).toBeNull()
+  })
+
+  it('says nothing when no revision could be described at all', () => {
+    // While the one request is in flight, or when it failed, the steps read
+    // `{}` and every row would name an undeclared step; a report there would
+    // blame a revision that could not be shown — the description failure has
+    // its own alert.
+    expect(unplacedJobs({}, [aJob(7, 'ok')])).toBeNull()
   })
 })
 

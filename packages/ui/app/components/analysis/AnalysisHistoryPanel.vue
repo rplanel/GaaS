@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AnalysisDetail, Database, EncodedGalaxyWorkflowParameter, JobRow } from 'nuxt-galaxy'
 import { useSupabaseClient } from '#imports'
-import { stepMarks } from '../../utils/stepMarks'
+import { stepMarks, unplacedJobs } from '../../utils/stepMarks'
 
 const props = withDefaults(defineProps<{
   analysisId: number
@@ -133,6 +133,21 @@ const jobs = computed<JobRow[] | undefined>(() => toValue(detailedAnalysis)?.job
  * source or a poll.
  */
 const marks = computed(() => stepMarks(toValue(workflowSteps), toValue(jobs)))
+
+/**
+ * The job rows naming no step of the described revision, said rather than
+ * left out in silence (#120).
+ *
+ * Leaving them out is right — losing the canvas over one unplaceable row
+ * would cost a reader far more — but a non-zero count is the evidence that
+ * the revision shown is not the one that ran, and that is when the rows
+ * that are placed mark the wrong steps and the list below names a job with
+ * another step's tool, because a step id is an `order_index` and the same
+ * number names a different step in another revision. Said here, once,
+ * because this panel holds both surfaces the count bears on: the graph
+ * above and the jobs list below.
+ */
+const unplaced = computed(() => unplacedJobs(toValue(workflowSteps), toValue(jobs)))
 
 /**
  * The rows recorded against one step, for the panel beside the canvas.
@@ -280,6 +295,25 @@ const sortedOutputs = computed(() => {
           </template>
         </GalaxyWorkflowGraphView>
       </UPageCard>
+      <!--
+        `unplacedJobs` itself says nothing until a revision has been
+        described, so the description-failure alert above keeps that case;
+        this placement is what puts the report under the graph, beside the
+        marks that place what they can, and above the jobs list that names a
+        job by the described revision's tool.
+      -->
+      <UAlert
+        v-if="unplaced"
+        data-testid="unplaced-jobs"
+        :title="`${unplaced.count} job row${unplaced.count === 1 ? '' : 's'} `
+          + `name${unplaced.count === 1 ? 's a step' : ' steps'} this revision does not declare`"
+        :description="`Steps ${unplaced.stepIds.join(', ')} — the revision shown may not be the one that ran, `
+          + 'so a step may be drawn with another step\'s job and a job listed under another step\'s tool.'"
+        color="warning"
+        variant="soft"
+        icon="i-mdi:alert-circle-outline"
+        class="mt-3"
+      />
     </template>
 
     <USeparator label="Inputs" />

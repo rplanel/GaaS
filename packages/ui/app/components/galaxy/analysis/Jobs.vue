@@ -80,6 +80,13 @@ const entries = computed(() => {
 
   const tools = toValue(toolsObj)
   const byStep = toValue(stepToTool)
+  // The steps of the described revision, so a job of a step it does not
+  // declare can be named as that rather than as a tool this server lost.
+  // Only when the description arrived: while it is loading or has failed the
+  // steps read `{}`, and every job flashing "not of the revision shown"
+  // would be a claim no revision has been asked to back (#120).
+  const declaredSteps = toValue(workflowSteps)
+  const described = Object.keys(declaredSteps).length > 0
   const seen = new Map<number, number>()
   return ordered.map((job) => {
     const stepId = String(job.step_id)
@@ -91,11 +98,18 @@ const entries = computed(() => {
     // versions (#100). Its `step_id` is the step's order index, which is what
     // the revision pins a version by, so the step is the way round.
     const tool = tools[byStep[stepId] ?? '']
+    // A step of another revision has no tool here to name it by, and "no
+    // tool name - no tool version" would read as data this server lost. The
+    // panel's report names step ids (#120); the list answers with the same
+    // vocabulary, so a reader can tell the two apart.
+    const named = described && declaredSteps[stepId] === undefined
+      ? `step ${stepId} - not of the revision shown`
+      : `${tool?.name ?? 'no tool name'} - ${tool?.version ?? 'no tool version'}`
     return {
       job,
       stepId,
       value: String(job.id),
-      label: `${tool?.name ?? 'no tool name'} - ${tool?.version ?? 'no tool version'}${total > 1 ? ` · ${position} of ${total}` : ''}`,
+      label: `${named}${total > 1 ? ` · ${position} of ${total}` : ''}`,
       icon: 'i-mdi:tools',
     }
   })

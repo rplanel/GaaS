@@ -186,6 +186,62 @@ export function stepMarks(
 }
 
 /**
+ * The job rows naming no step of the described revision, as the panel beside
+ * the canvas says them (#120).
+ *
+ * `stepMarks` above leaves those rows out of the marks on purpose, and this
+ * names what was left out rather than letting it pass unmentioned. A
+ * non-zero count is evidence that the revision being described is not the
+ * one that ran — reachable when an analysis started before #48 recorded none
+ * and the workflow row's pinned revision stands in — and that is exactly
+ * when the rows that *are* placed are marking the wrong steps too, because a
+ * step id is an `order_index` and the same number names a different step in
+ * another revision. Nothing can detect a misplaced row from the row alone;
+ * the count of unplaced ones is the honest thing to say.
+ *
+ * `null` when there is nothing to say: every row placeable, no jobs yet, or
+ * **no revision described at all** — with no steps nothing has been
+ * described, and a count there would name every row unplaced and say "the
+ * revision shown may not be the one that ran" about a revision that could
+ * not be shown.
+ */
+export interface UnplacedJobs {
+  /** How many job rows name a step the described revision does not declare. */
+  readonly count: number
+  /** The distinct step ids those rows name, smallest id first. */
+  readonly stepIds: string[]
+}
+
+/**
+ * The job rows naming no step of the described revision, or `null` when
+ * there is nothing to say — an analysis whose recorded revision matches
+ * declares nothing.
+ */
+export function unplacedJobs(
+  steps: Record<string, DescribedStep>,
+  jobs: readonly MarkableJob[] | undefined,
+): UnplacedJobs | null {
+  if (Object.keys(steps).length === 0) {
+    return null
+  }
+  const declared = new Set(Object.keys(steps))
+  const rowsByStep = new Map<string, number>()
+  for (const job of jobs ?? []) {
+    const stepId = String(job.step_id)
+    if (!declared.has(stepId)) {
+      rowsByStep.set(stepId, (rowsByStep.get(stepId) ?? 0) + 1)
+    }
+  }
+
+  if (rowsByStep.size === 0) {
+    return null
+  }
+  // Numerically: a step id is an `order_index`, so 9 sorts before 100.
+  const stepIds = [...rowsByStep.keys()].sort((left, right) => Number(left) - Number(right))
+  return { count: [...rowsByStep.values()].reduce((total, rows) => total + rows, 0), stepIds }
+}
+
+/**
  * What a mapped step's badge says, or `null` for a step that needs none.
  *
  * In the glossary's words, never Galaxy's: `12/15 Succeeded, 3 Running`, not

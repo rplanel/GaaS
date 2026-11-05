@@ -72,6 +72,10 @@ _Avoid_: Parallel step, batch step, scattered step, collection step
 What one step of one analysis has come to, read per step and never aggregated: Not started, Queued, Running, Paused, Succeeded, Failed, Cancelled or Skipped. A step state is not an Outcome — an analysis has exactly one Outcome, and it is not the sum of its step states. Not started covers a step nothing has run yet. Queued covers one whose job Galaxy has accepted but not begun; Paused covers one whose job Galaxy paused because its input failed or was itself paused. A step that runs no job of its own — an input step, or a subworkflow step — has no step state at all, and is drawn without one rather than as Not started.
 _Avoid_: Job state, node status, step outcome, progress, phase
 
+**Unplaced job row**:
+A recorded job row whose step index names no step of the revision being described. It is left out of the marks on purpose — losing the whole canvas over one row would cost a reader far more — but never silently: a count of them is the evidence that the revision shown is not the one that ran, which is when the rows that are placed name the wrong steps and the jobs list names a job with another step's tool, because one index names a different step in another revision.
+_Avoid_: Orphan job, dropped job, invalid row
+
 **Input**:
 One place a workflow takes a dataset from the user, declared as a `data_input` or `data_collection_input` step and named by the label its author gave it, or by its step index where there is none. An input is the place, not the dataset that fills it: an analysis supplies one dataset per input the workflow declares, except the optional ones. Galaxy counts a parameter step as an input too, so where the two must be told apart the phrase is *dataset input*.
 _Avoid_: Parameter (a value the workflow takes, not a dataset), input step, data input

@@ -42,6 +42,19 @@ const MAPPED_JOBS = [
 /** The tools the description reports as unusable, and why. */
 let unavailableTools: UnavailableTool[] = []
 
+/**
+ * Jobs naming steps the described revision does not declare: what an
+ * analysis records whose rows came from another revision than the one being
+ * described — the shape #120 exists for. Steps 7 and 9 name nothing in the
+ * description `registerDescription` answers with (steps 1, 2 and 3), and
+ * step 7 carries two rows so the report has a count to be wrong about.
+ */
+const UNDECLARED_JOBS = [
+  { id: 55, step_id: 7, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 11 },
+  { id: 66, step_id: 7, tool_id: TOOL.id, state: 'running', stdout: '', stderr: '', analysis_id: 11 },
+  { id: 77, step_id: 9, tool_id: TOOL.id, state: 'error', stdout: '', stderr: '', analysis_id: 11 },
+]
+
 mockNuxtImport('useSupabaseClient', () => () => ({} as never))
 /** The panel's realtime subscriptions play no part here; none reaches Supabase. */
 mockNuxtImport('useSupabaseRealtime', () => () => {})
@@ -71,7 +84,7 @@ function analysisRow(id: number) {
     workflow_revision: id === 7 ? RAN_REVISION : (id === 9 ? 404 : null),
     workflows: { id: 1, name: 'A workflow', galaxy_id: GALAXY_WORKFLOW_ID, revision: PINNED_REVISION, name_key: 'aWorkflow', version_key: '1.0' },
     histories: { id: 1, state: 'ok', galaxy_id: 'galaxy-history-1' },
-    jobs: id === 10 ? MAPPED_JOBS : [{ id: 1, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: id }],
+    jobs: id === 10 ? MAPPED_JOBS : (id === 11 ? UNDECLARED_JOBS : [{ id: 1, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: id }]),
     analysis_outputs: [],
   }
 }
@@ -512,5 +525,68 @@ describe('the graph following a running invocation', () => {
     })
     expect(detail(panel).findAll('[data-testid^="job-trigger-"]')).toHaveLength(0)
     expect(detail(panel).find('[data-testid="no-jobs"]').exists()).toBe(false)
+  })
+})
+
+/**
+ * #120. A job row naming no step of the revision being described is dropped
+ * from the marks on purpose — losing the whole canvas over one unplaceable
+ * row would cost a reader far more — but the drop may not go unmentioned: a
+ * non-zero count is the evidence that the revision shown is not the one that
+ * ran, which is exactly when the rows that *are* placed mark the wrong
+ * steps and the jobs list names a job with another step's tool.
+ */
+describe('a job row naming no step of the revision described', () => {
+  it('is reported rather than dropped in silence, saying how many rows and which step ids', async () => {
+    const panel = await mountPanel(11)
+
+    const alert = await vi.waitFor(() => {
+      const found = panel.find('[data-testid="unplaced-jobs"]')
+      expect(found.exists(), 'the report is on the page').toBe(true)
+      return found
+    })
+    expect(alert.text(), 'how many rows').toContain('3 job rows')
+    expect(alert.text(), 'which step ids').toContain('7, 9')
+  })
+
+  it('says the revision shown may not be the one that ran', async () => {
+    const panel = await mountPanel(11)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="unplaced-jobs"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="unplaced-jobs"]').text()).toContain('may not be the one that ran')
+  })
+
+  it('names such a job by its step id in the list below, not by a missing tool', async () => {
+    // A step the described revision does not declare has no tool to be named
+    // by (`stepToTool[stepId]` misses), and "no tool name - no tool version"
+    // would read as data this server lost rather than as a step of another
+    // revision — the report above names step ids, so the list answers with
+    // the same vocabulary. Still "1 of 2": the step that mapped still ran
+    // twice, whatever revision its rows came from.
+    const panel = await mountPanel(11)
+
+    // The description has to arrive before the list can know the step is not
+    // of it; until then every row keeps the long-standing fallback, which is
+    // what a reader of a still-loading page sees.
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="unplaced-jobs"]').exists()).toBe(true)
+    })
+    const triggers = panel.findAll('[data-testid^="job-trigger-"]')
+    expect(triggers).toHaveLength(3)
+    expect(triggers[0]!.text()).toContain('step 7 - not of the revision shown · 1 of 2')
+    expect(triggers[1]!.text()).toContain('step 7 - not of the revision shown · 2 of 2')
+    expect(triggers[2]!.text()).toContain('step 9 - not of the revision shown')
+    expect(triggers[2]!.text()).not.toContain('of 3')
+  })
+
+  it('declares nothing when the analysis\'s recorded revision matches its rows', async () => {
+    const panel = await mountPanel(7)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="workflow-node-2"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="unplaced-jobs"]').exists()).toBe(false)
   })
 })
