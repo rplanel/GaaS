@@ -112,8 +112,10 @@ describe('what a section puts on screen', () => {
 
   it('hands a widget the value the revision saved for it, not the tool default', async () => {
     // `dist_thresh` is saved as the **string** `"4000"` — every integer
-    // parameter is, since `IntegerToolParameter` inherits
-    // `ToolParameter.to_json`, which is `unicodify(value)` (#112).
+    // parameter is: both releases persist an integer through `unicodify`,
+    // 22.05's `SimpleTextToolParameter.to_json` (`basic.py:335-341`, the
+    // override `IntegerToolParameter` inherits there) and 26.1's bare
+    // `ToolParameter.to_json` (`:278-280`) (#112, its 2026-09-30 note).
     const wrapper = await mountSettings()
     const distThresh = wrapper.findAllComponents(IntegerToolParameter)
       .find(input => input.props('name') === 'dist_thresh')

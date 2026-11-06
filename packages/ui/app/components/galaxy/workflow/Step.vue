@@ -66,20 +66,17 @@ const parametersInputsComponent = toRef(() => props.parametersInputsComponent)
  * nothing reads it.
  *
  * `BooleanToolParameter` has been through that second half (#111),
- * `TextToolParameter` was written through it (#113), and `GalaxyConditional`
- * went through it in #182. The other four are
- * untouched and none of their declarations has been measured against a
- * recording: `modelValue` is `string` on `FloatToolParameter`,
- * `number` on `IntegerToolParameter`, `any` on `DataToolParameter`, and
+ * `TextToolParameter` was written through it (#113), `GalaxyConditional`
+ * went through it in #182, and `IntegerToolParameter` in #112, which also
+ * measured the one payload this list was wrong about: the recordings
+ * save every integer as a **string** — `n_perm` as `'5'` on step 4 of
+ * `ccqtl-today`, `dist_thresh` as `"4000"` on step 1 of
+ * `conditional-repeat-runtime`. The other three are untouched and none of
+ * their declarations has been measured against a recording: `modelValue`
+ * is `string` on `FloatToolParameter`, `any` on `DataToolParameter`, and
  * `string` / `string[]` on `SelectToolParameter` — the last of which #111
  * did check, and a select's saved value really is a string or a list of
  * them on both releases.
- *
- * At least one of the rest is already contradicted by the payloads: the
- * recordings save every integer parameter as a **string**, `calin_threshold`
- * as `"2"` and `dist_thresh` as `"4000"` on step 1 of
- * `conditional-repeat-runtime`, against `IntegerToolParameter`'s `number`.
- * Unaudited here because #111 scoped itself to the boolean.
  */
 function getComponent(toolInput: GalaxyToolParameters) {
   return toValue(parametersInputsComponent)?.[toolInput.name]?.component

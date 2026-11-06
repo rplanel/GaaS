@@ -1265,7 +1265,9 @@ describe('the cached description and what the reader edits', () => {
   }
 
   /** Type a value into it, the way the widget's own `v-model` writes back. */
-  async function edit(widget: Awaited<ReturnType<typeof widgetFor>>, value: string) {
+  async function edit(widget: Awaited<ReturnType<typeof widgetFor>>, value: number) {
+    // A number: reka-ui's `NumberField` parses the box into one, and the
+    // widget's emit carries it on (#112).
     widget.vm.$emit('update:modelValue', value)
     await nextTick()
   }
@@ -1273,7 +1275,7 @@ describe('the cached description and what the reader edits', () => {
   it('does not write the reader\'s edit back into the cache', async () => {
     workflowSteps = { 2: aToolStep(2, TOOL_A) }
     const first = await mountForm()
-    await edit(await widgetFor(first, TOOL_A), '30')
+    await edit(await widgetFor(first, TOOL_A), 30)
 
     // Mounted again, as navigating away and back does. The cached answer is
     // served — no second request — so if the edit reached it, it is now the
@@ -1293,7 +1295,7 @@ describe('the cached description and what the reader edits', () => {
     workflowSteps = { 2: aToolStep(2, TOOL_A), 3: aToolStep(3, TOOL_B) }
     unavailableTools = [{ toolId: TOOL_B.id, toolVersion: TOOL_B.version, reason: 'unreachable' }]
     const form = await mountForm()
-    await edit(await widgetFor(form, TOOL_A), '30')
+    await edit(await widgetFor(form, TOOL_A), 30)
 
     unavailableTools = []
     // The retry lives in the unavailable step's own panel, and opening that
@@ -1312,7 +1314,9 @@ describe('the cached description and what the reader edits', () => {
     })
     await nextTick()
 
-    expect((await widgetFor(form, TOOL_A)).props('modelValue')).toBe('30')
+    // The edit as the widget wrote it — a number, reka-ui's parse of the
+    // box (#112).
+    expect((await widgetFor(form, TOOL_A)).props('modelValue')).toBe(30)
   })
 })
 
