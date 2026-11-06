@@ -38,7 +38,9 @@ describe('a table the drizzle schema no longer declares', () => {
   const DROPPED = ['galaxy.workflows_to_tags'] as const
 
   it.each(DROPPED)('is dropped by the last migration that names %s', (table) => {
-    const [schema, name] = table.split('.')
+    // Every entry of `DROPPED` names a schema and a table apart, so the
+    // split always yields both.
+    const [schema, name] = table.split('.') as [string, string]
     const naming = readMigrations().filter(m => namesTable(schema, name).test(m.sql))
     expect(naming.length).toBeGreaterThan(0)
 
