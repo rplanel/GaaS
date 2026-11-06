@@ -17,6 +17,13 @@
  * with a recorded `text` parameter as the positive control, so the absence
  * is the key set and not a broken map.
  *
+ * Both of the composable's outputs are read, because only one of them
+ * reaches the app: every real caller reads `inputComponentsObject`
+ * (`useGalaxyToolsInputComponents`, `Conditional`, `RepeatToolParameter`,
+ * `SectionToolParameter`), and until !236 R9 this test read the other one —
+ * so a `data_collection` aliased to `data` in the record alone, beside the
+ * list, passed everything.
+ *
  * Both parameters are `__MERGE_COLLECTION__`'s, from the same recording as
  * the repeat and section tests: `input` is the `data_collection` nested in
  * its `inputs` repeat, and `suffix_pattern` the `text` nested in its
@@ -30,24 +37,33 @@ import { useGalaxyToolInputComponent } from '../../app/composables/galaxy/useGal
 
 const nested = loadFixture(FIXTURES.conditionalRepeatRuntime)
 
-/** The component the composable answers for one parameter, handed over unfiltered. */
-function componentForParameter(parameter: GalaxyToolParameters): unknown {
-  const { inputComponents } = useGalaxyToolInputComponent([parameter])
-  const entry = inputComponents.value?.[0]
-  if (entry === undefined) {
+/**
+ * The components the composable answers for one parameter, handed over
+ * unfiltered, on both of its outputs: the list `inputComponents` and the
+ * by-name record `inputComponentsObject`, which is the one the app reads.
+ */
+function componentsForParameter(parameter: GalaxyToolParameters): { fromList: unknown, fromRecord: unknown } {
+  const { inputComponents, inputComponentsObject } = useGalaxyToolInputComponent([parameter])
+  const fromList = inputComponents.value?.[0]
+  const fromRecord = inputComponentsObject.value?.[parameter.name]
+  if (fromList === undefined || fromRecord === undefined) {
     throw new TypeError('the composable answered no entry for a parameter it was handed')
   }
-  return entry.component
+  return { fromList: fromList.component, fromRecord: fromRecord.component }
 }
 
 describe('useGalaxyToolInputComponent', () => {
   it('answers no component for a data_collection parameter, however it reaches the map (#114)', () => {
     const input = declaredParameter(nested, '3', 'input', 'data_collection')
-    expect(componentForParameter(input)).toBeUndefined()
+    const { fromList, fromRecord } = componentsForParameter(input)
+    expect(fromList).toBeUndefined()
+    expect(fromRecord).toBeUndefined()
   })
 
   it('answers the text widget for a text parameter, so the absence above is the key set', () => {
     const suffixPattern = declaredParameter(nested, '3', 'suffix_pattern', 'text')
-    expect(componentForParameter(suffixPattern)).toBeDefined()
+    const { fromList, fromRecord } = componentsForParameter(suffixPattern)
+    expect(fromList).toBeDefined()
+    expect(fromRecord).toBeDefined()
   })
 })
