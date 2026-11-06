@@ -108,9 +108,15 @@ export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolP
 } {
   /**
    * Which widget renders which parameter type: the map
-   * `galaxyToolInputComponents` builds, whose key set its test-d pins.
-   * Built here, at setup, and not at module scope, for the import cycle
-   * that function's comment describes.
+   * `galaxyToolInputComponents` builds, whose returned keys its test-d
+   * pins. Built here, at setup, and not at module scope, for the import
+   * cycle that function's comment describes.
+   *
+   * The ref itself, and not only the function it reads, is pinned: the
+   * runtime test `test/composables/useGalaxyToolInputComponent.test.ts`
+   * hands the composable a recorded `data_collection` parameter unfiltered
+   * and expects no component (!236 R8) — so an entry added here rather
+   * than in the function fails there, whatever builds this map.
    */
   const classToComponent = shallowRef(galaxyToolInputComponents())
 
@@ -120,9 +126,10 @@ export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolP
    * record, not the map: a `data_collection` parameter does reach it when
    * a caller hands over an unfiltered list, and answers `undefined`,
    * which renders nothing — the very behaviour the key set keeps. What
-   * may not widen is the map's own key set, which
-   * `galaxyToolInputComponents`' `satisfies` and the test-d's read of its
-   * actual keys pin.
+   * may not widen is the map's own key set, which is pinned twice: the
+   * function's returned keys by the test-d's read of them, and this ref —
+   * the map in use, built from them — by the runtime test in
+   * `test/composables/useGalaxyToolInputComponent.test.ts`.
    */
   const componentFor = (type: GalaxyToolParameterType): unknown =>
     (classToComponent.value as Partial<Record<GalaxyToolParameterType, unknown>>)?.[type]
