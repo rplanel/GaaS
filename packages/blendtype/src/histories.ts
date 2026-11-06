@@ -378,7 +378,7 @@ export function downloadDatasetEffect(historyId: string, datasetId: string) {
             statusCode: extractStatusCode(caughtError),
             cause: caughtError,
           }),
-      })
+      }).pipe(withRetry)
       return yield* dataset
     }
   })
@@ -443,8 +443,9 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
           cause: caughtError,
         }),
       ),
+      withRetry,
     )
     yield* log('info', 'stream fetched successfully', { streamType: stream.constructor.name })
     return stream
-  }).pipe(withRetry)
+  })
 }
