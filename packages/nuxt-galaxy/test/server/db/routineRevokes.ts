@@ -14,7 +14,6 @@ export interface RoutineNotRevokedFromPublic {
 
 type RoutineKind = 'function' | 'procedure'
 
-const SCHEMA = 'galaxy'
 const STATEMENT_BREAKPOINT = '--> statement-breakpoint'
 
 // The patterns read statements whose whitespace is collapsed to single spaces.
@@ -200,6 +199,7 @@ function objectsRevokedFromPublic(statement: string): string | undefined {
 }
 
 const MIGRATIONS = fileURLToPath(new URL('../../../src/runtime/server/db/migrations', import.meta.url))
+const CONFIG = fileURLToPath(new URL('../../../supabase/config.toml', import.meta.url))
 
 // In the order drizzle applies them: its readMigrationFiles sorts the folders
 // by name with localeCompare and reads the migration.sql of each.
@@ -211,47 +211,105 @@ export function readMigrations(): Migration[] {
 }
 
 /**
- * The `galaxy` routines the migrations create and no later revoke from PUBLIC
- * covers, each with the migration that last created it (#173).
+ * The schemas `supabase/config.toml` exposes through the API, read from its
+ * `[api]` `schemas` list (#222). The list may span lines; a reformat that hides
+ * it throws rather than reading none, so CI fails visibly.
+ */
+export function readExposedSchemas(): string[] {
+  const schemas: string[] = []
+  let inApi = false
+  let collecting = false
+  for (const line of readFileSync(CONFIG, 'utf8').split('\n')) {
+    const trimmed = line.trim()
+    const section = /^\[([^\]]+)\]$/.exec(trimmed)
+    if (section) {
+      inApi = section[1] === 'api'
+      collecting = false
+      continue
+    }
+    if (!inApi) {
+      continue
+    }
+    let text = trimmed
+    if (!collecting) {
+      const start = /^schemas\s*=\s*\[(.*)$/.exec(text)
+      if (!start) {
+        continue
+      }
+      collecting = true
+      text = start[1]!
+    }
+    for (const item of text.split(',')) {
+      const quoted = /"([^"]*)"/.exec(item.trim())
+      if (quoted) {
+        schemas.push(quoted[1]!)
+      }
+    }
+    if (text.includes(']')) {
+      collecting = false
+    }
+  }
+  if (schemas.length === 0) {
+    throw new Error(`No [api] schemas list found in ${CONFIG}`)
+  }
+  return schemas
+}
+
+/**
+ * The routines the migrations create in a schema the API exposes and no later
+ * revoke from PUBLIC covers, each with the migration that last created it
+ * (#173). The exposed schemas come from `supabase/config.toml` (#222).
  *
  * Postgres lets PUBLIC execute a routine from the moment it is created, and no
  * default privilege per schema takes that back (20261019120528_api_role_grants
  * says why), so each migration that adds a routine revokes it itself. A revoke
  * covers a routine when it takes EXECUTE or ALL from PUBLIC and either names
- * the routine or is ON ALL … IN SCHEMA galaxy, which covers only the routines
- * that exist when it runs. Every CREATE OR REPLACE counts as a new routine,
- * and an aggregate counts as a function, as GRANT reads it.
+ * the routine or is ON ALL … IN SCHEMA one of the exposed schemas, which
+ * covers only the routines that exist when it runs. Every CREATE OR REPLACE
+ * counts as a new routine, and an aggregate counts as a function, as GRANT
+ * reads it.
  *
  * This reads SQL text, so that CI can run it without a database.
  * apiRoles.test.ts reads the privileges themselves and stays the authority
  * wherever a database runs. What the text does not show:
  * - overloads share their name here, so a revoke of one covers the others;
  * - a routine named without its schema, one created inside a DO block or by
- *   dynamic SQL, and one moved into galaxy by ALTER … SET SCHEMA go unseen;
+ *   dynamic SQL, and one moved into an exposed schema by ALTER … SET SCHEMA go
+ *   unseen;
  * - a later GRANT … TO PUBLIC is not read;
  * - DROP and RENAME are not read either, so a routine dropped or renamed
  *   before any revoke is still named, which errs the safe way.
  */
 export function routinesNotRevokedFromPublic(migrations: readonly Migration[]): RoutineNotRevokedFromPublic[] {
-  const uncovered = new Map<string, RoutineNotRevokedFromPublic & { kind: RoutineKind }>()
+  const schemas = readExposedSchemas()
+  const uncovered = new Map<string, RoutineNotRevokedFromPublic & { kind: RoutineKind, schema: string }>()
   for (const migration of migrations) {
     // As drizzle does, which runs each chunk on its own.
     for (const statement of migration.sql.split(STATEMENT_BREAKPOINT).flatMap(statements)) {
       const created = CREATE_ROUTINE.exec(statement)?.groups
-      if (created && foldIdentifier(created.schema!) === SCHEMA) {
-        const routine = qualifiedName(created)
-        uncovered.set(routine, { migration: migration.name, routine, kind: KIND_CREATED[created.kind!.toLowerCase()]! })
-        continue
+      if (created) {
+        const schema = foldIdentifier(created.schema!)
+        if (schemas.includes(schema)) {
+          const routine = qualifiedName(created)
+          uncovered.set(routine, {
+            migration: migration.name,
+            routine,
+            kind: KIND_CREATED[created.kind!.toLowerCase()]!,
+            schema,
+          })
+          continue
+        }
       }
       const objects = objectsRevokedFromPublic(statement)
       if (objects === undefined) {
         continue
       }
       const inSchema = ON_SCHEMA.exec(objects)?.groups
-      if (inSchema && listItems(inSchema.schemas!).map(foldIdentifier).includes(SCHEMA)) {
+      if (inSchema) {
+        const revoked = listItems(inSchema.schemas!).map(foldIdentifier)
         const kinds = KINDS_COVERED[inSchema.kinds!.toLowerCase()]!
-        for (const [routine, { kind }] of uncovered) {
-          if (kinds.includes(kind)) {
+        for (const [routine, { kind, schema }] of uncovered) {
+          if (revoked.includes(schema) && kinds.includes(kind)) {
             uncovered.delete(routine)
           }
         }

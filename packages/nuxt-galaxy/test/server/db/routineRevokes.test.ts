@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { readMigrations, routinesNotRevokedFromPublic } from './routineRevokes'
+import { readExposedSchemas, readMigrations, routinesNotRevokedFromPublic } from './routineRevokes'
 
-describe('the galaxy routines the migrations create', () => {
+describe('the routines the migrations create in a schema the API exposes', () => {
   const migrations = readMigrations()
 
   it('are each revoked from PUBLIC', () => {
@@ -15,6 +15,15 @@ describe('the galaxy routines the migrations create', () => {
     expect(routinesNotRevokedFromPublic(beforeApiRoleGrants)).toEqual([
       { migration: '20260808071319_smart_tyrannus', routine: 'galaxy.acquire_sync_lock' },
     ])
+  })
+})
+
+describe('readExposedSchemas', () => {
+  // galaxy_rbac among them is what #222 is about: a routine there is exposed
+  // through the API as one in galaxy is. The exact list, so a parser that
+  // reads a different one (extra_search_path holds both schemas too) fails.
+  it('reads the schemas supabase/config.toml exposes', () => {
+    expect(readExposedSchemas()).toEqual(['public', 'graphql_public', 'galaxy', 'galaxy_rbac', 'storage'])
   })
 })
 
@@ -33,6 +42,14 @@ describe('routinesNotRevokedFromPublic', () => {
     ])
 
     expect(found).toEqual([{ migration: '20270101000000_count_jobs', routine: 'galaxy.count_jobs' }])
+  })
+
+  it('names a galaxy_rbac routine no revoke follows, and the migration that created it', () => {
+    const found = routinesNotRevokedFromPublic([
+      { name: '20270101000000_is_admin', sql: `CREATE OR REPLACE FUNCTION galaxy_rbac.is_admin() RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN RETURN false; END $$;` },
+    ])
+
+    expect(found).toEqual([{ migration: '20270101000000_is_admin', routine: 'galaxy_rbac.is_admin' }])
   })
 
   it('names a procedure no revoke follows', () => {
@@ -141,6 +158,18 @@ REVOKE EXECUTE ON FUNCTION "galaxy"."count,jobs"() FROM PUBLIC;`,
     ])
 
     expect(found).toEqual([{ migration: '20270101000000_count_jobs', routine: 'galaxy.count;jobs' }])
+  })
+
+  it('does not let a schema-wide revoke cover a routine in another exposed schema', () => {
+    const found = routinesNotRevokedFromPublic([
+      {
+        name: '20270101000000_counts',
+        sql: `CREATE FUNCTION galaxy_rbac.count_roles() RETURNS integer LANGUAGE sql AS $$ SELECT count(*)::integer FROM galaxy_rbac.roles $$;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA "galaxy" FROM PUBLIC;`,
+      },
+    ])
+
+    expect(found).toEqual([{ migration: '20270101000000_counts', routine: 'galaxy_rbac.count_roles' }])
   })
 
   it('passes a routine followed by its own revoke from PUBLIC', () => {
