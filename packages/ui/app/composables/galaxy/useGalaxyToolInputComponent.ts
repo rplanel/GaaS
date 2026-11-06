@@ -48,9 +48,9 @@ export interface GalaxyToolInputComponent {
  * the other half, that no UI maps a widget for it anyway.
  *
  * `Partial`, because the map does not cover its key set: a type without
- * an entry resolves to `undefined` and `Step.vue` renders that as nothing
- * at all — which is how a missing member showed up as a defect before
- * (#101, #113).
+ * an entry resolves to `undefined` and the group's child rendering draws
+ * that as nothing at all — which is how a missing member showed up as a
+ * defect before (#101, #113).
  */
 export type GalaxyToolInputComponentMap = Partial<
   Record<Exclude<GalaxyToolParameterType, 'data_collection'>, unknown>

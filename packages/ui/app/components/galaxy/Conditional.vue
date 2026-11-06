@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { GalaxyConditionalParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
-import { conditionalCaseInputs, parameterGroupValue, parameterGroupWithChild, parametersSavedIn } from '#imports'
+import { conditionalCaseInputs, parameterGroupValue } from '#imports'
 import { useGalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface GalaxyConditionalParameterProps
@@ -42,15 +42,6 @@ const saved = computed(() => parameterGroupValue(props.modelValue))
  * so from 26.1 on (`FormInputs.vue`); 22.05 shows the label alone (#182).
  */
 const heading = computed(() => props.test_param.label || props.test_param.name)
-
-/**
- * An edit inside the case, written back as a new bag rather than into the one
- * this widget was handed: `nuxt-galaxy`'s rule, the one the section writes
- * with, so the level above hears of it (#182).
- */
-function setChild(name: string, value: WorkflowParameterValue) {
-  emit('update:modelValue', parameterGroupWithChild(props.modelValue, name, value))
-}
 
 const selectedInputs = computed(() => conditionalCaseInputs(props, props.modelValue))
 const { inputComponentsObject: inputTestParamComponents }
@@ -97,20 +88,18 @@ const inputConditionalComponents = computed(() => {
           <!--
             Only the parameters of the case the bag names, as the section, the
             repeat and `Step.vue` offer theirs: `nuxt-galaxy`'s rule (#185,
-            #167), which says why.
+            #167), which says why. The loop itself is
+            `ParameterGroupChildren`'s (#115); what stays here is choosing the
+            case, and an edit inside it passed up as a new bag (#182).
           -->
-          <div
-            v-for="input in parametersSavedIn(selectedInputs, saved)"
-            :key="input.name"
-            class="border-b border-[var(--ui-border)] last:border-none px-4 py-5 mx-5 w-full"
-          >
-            <component
-              :is="inputConditionalComponents?.[input?.name]?.component"
-              :model-value="saved[input.name]"
-              :variant v-bind="input"
-              @update:model-value="setChild(input.name, $event)"
-            />
-          </div>
+          <GalaxyParameterGroupChildren
+            :inputs="selectedInputs"
+            :model-value="saved"
+            :parameters-inputs-component="inputConditionalComponents"
+            :variant
+            row-class="px-4 py-5 mx-5"
+            @update:model-value="emit('update:modelValue', $event)"
+          />
         </div>
       </template>
     </UAccordion>

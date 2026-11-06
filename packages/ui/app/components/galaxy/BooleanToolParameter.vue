@@ -10,11 +10,13 @@ export interface GalaxyBooleanToolParameterProps
    * string (#111).
    *
    * Declared `string` until this ticket, and it really received a `boolean`:
-   * `Step.vue` renders every widget through `<component :is>`, whose props
-   * Vue does not typecheck, so #102 widening the saved-value type produced
-   * no error here and the prop went on saying something false. It still goes
-   * unchecked at the call site — see the note on `Step.vue` — but it no
-   * longer lies about what arrives.
+   * the group's child rendering puts every widget on screen through
+   * `<component :is>` (`ParameterGroupChildren` since #115, `Step.vue`
+   * before it), whose props Vue does not typecheck, so #102 widening the
+   * saved-value type produced no error here and the prop went on saying
+   * something false. It still goes unchecked at the call site — see the
+   * note on `ParameterGroupChildren.vue` — but it no longer lies about what
+   * arrives.
    */
   modelValue: WorkflowParameterValue
   variant: 'form' | 'display'

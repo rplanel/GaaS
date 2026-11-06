@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { GalaxyRepeatToolParameter, WorkflowParameterValue } from 'blendtype'
-import { parametersSavedIn, repeatInstances, repeatWithChild } from '#imports'
+import type { GalaxyRepeatToolParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
+import { repeatInstances, repeatWithInstance } from '#imports'
 import { useGalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface GalaxyRepeatToolParameterProps
@@ -34,8 +34,15 @@ const blocks = computed(() => repeatInstances(props.modelValue))
 
 const { inputComponentsObject } = useGalaxyToolInputComponent(toRef(() => props.inputs))
 
-function setChild(position: number, name: string, value: WorkflowParameterValue) {
-  emit('update:modelValue', repeatWithChild(props.modelValue, position, name, value))
+/**
+ * One block's edit, written back as a new list: the child hands this the
+ * instance's **whole new bag** — a spread of the one it was handed, so the
+ * `__index__` that identifies the instance rides along (#115) — and the
+ * repeat trades the entry at that position for it, every other entry kept
+ * as it was, a legacy one included (#166).
+ */
+function setInstance(position: number, instance: WorkflowConditionalParametersValue) {
+  emit('update:modelValue', repeatWithInstance(props.modelValue, position, instance))
 }
 
 const { hint } = useGalaxyHint(props.help)
@@ -86,20 +93,20 @@ const { hint } = useGalaxyHint(props.help)
       <div class="text-sm font-medium opacity-70 px-2 pt-2">
         {{ title }} {{ position + 1 }}
       </div>
-      <!-- Only the parameters the instance names: `nuxt-galaxy`'s rule (#167). -->
-      <div
-        v-for="input in parametersSavedIn(inputs, instance)"
-        :key="input.name"
-        class="border-b border-[var(--ui-border)] last:border-none px-2 py-3 w-full"
-      >
-        <component
-          :is="inputComponentsObject?.[input.name]?.component"
-          :model-value="instance[input.name]"
-          :variant
-          v-bind="input"
-          @update:model-value="setChild(position, input.name, $event)"
-        />
-      </div>
+      <!--
+        Only the parameters the instance names: `nuxt-galaxy`'s rule (#167).
+        The loop itself is `ParameterGroupChildren`'s (#115); what stays
+        here is the repeat's arity — one block per saved instance, and the
+        write of one block back into the list.
+      -->
+      <GalaxyParameterGroupChildren
+        :inputs="inputs"
+        :model-value="instance"
+        :parameters-inputs-component="inputComponentsObject"
+        :variant
+        row-class="px-2 py-3"
+        @update:model-value="setInstance(position, $event)"
+      />
     </div>
   </div>
 </template>

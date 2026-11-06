@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { GalaxySectionToolParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
-import { parameterGroupValue, parameterGroupWithChild, parametersSavedIn } from '#imports'
+import { parameterGroupValue } from '#imports'
 import { useGalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface GalaxySectionToolParameterProps
@@ -10,8 +10,9 @@ export interface GalaxySectionToolParameterProps
    * then `settings.attc_settings` one level in.
    *
    * `WorkflowParameterValue` rather than the bag itself, because that is what
-   * really arrives: `Step.vue` renders every widget through `<component :is>`,
-   * whose props Vue does not typecheck, so a declaration narrower than the
+   * really arrives: the children are rendered through `<component :is>`
+   * (`ParameterGroupChildren` since #115, the step's panel before it), whose
+   * props Vue does not typecheck, so a declaration narrower than the
    * saved-value type would be one nothing enforces and nothing corrects
    * (#111). What a section is *handed* is decided by the step's saved state,
    * and nothing guarantees a section's name holds an object there.
@@ -27,17 +28,13 @@ const props = withDefaults(defineProps<GalaxySectionToolParameterProps>(), {
 const emit = defineEmits<{ 'update:modelValue': [value: WorkflowConditionalParametersValue] }>()
 
 /**
- * The bag the section saved, and the write of one child back as a new bag:
- * `nuxt-galaxy`'s rules, which say why anything else reads as empty and why
- * a nested section has to hand its parent a new value (#166).
+ * The bag the section saved, and the reason anything else reads it right:
+ * `nuxt-galaxy`'s rules, which say why a non-bag reads as empty and why a
+ * nested section has to hand its parent a new value (#166).
  */
 const saved = computed(() => parameterGroupValue(props.modelValue))
 
 const { inputComponentsObject } = useGalaxyToolInputComponent(toRef(() => props.inputs))
-
-function setChild(name: string, value: WorkflowParameterValue) {
-  emit('update:modelValue', parameterGroupWithChild(props.modelValue, name, value))
-}
 
 const { hint } = useGalaxyHint(props.help)
 </script>
@@ -67,21 +64,19 @@ const { hint } = useGalaxyHint(props.help)
     <div class="ms-4 ps-2 border-s border-[var(--ui-border)] mt-2">
       <!--
         Only the parameters the section's bag names, as `Step.vue` and the
-        repeat offer theirs: `nuxt-galaxy`'s rule (#167).
+        repeat offer theirs: `nuxt-galaxy`'s rule (#167). The loop itself is
+        `ParameterGroupChildren`'s (#115); what stays here is the section's
+        own bag, and an edit inside it passed up as a new bag, so a section
+        nested in another is heard by its parent (#166).
       -->
-      <div
-        v-for="input in parametersSavedIn(inputs, saved)"
-        :key="input.name"
-        class="border-b border-[var(--ui-border)] last:border-none px-2 py-3 w-full"
-      >
-        <component
-          :is="inputComponentsObject?.[input.name]?.component"
-          :model-value="saved[input.name]"
-          :variant
-          v-bind="input"
-          @update:model-value="setChild(input.name, $event)"
-        />
-      </div>
+      <GalaxyParameterGroupChildren
+        :inputs="inputs"
+        :model-value="saved"
+        :parameters-inputs-component="inputComponentsObject"
+        :variant
+        row-class="px-2 py-3"
+        @update:model-value="emit('update:modelValue', $event)"
+      />
     </div>
   </div>
 </template>
