@@ -118,3 +118,11 @@ begin
   return bind_permissions > 0;
 end;
 $$;
+
+revoke execute
+  on function galaxy_rbac.authorize
+  from public;
+
+grant execute
+  on function galaxy_rbac.authorize
+  to authenticated;
