@@ -82,6 +82,35 @@ export function repeatWithChild(
 }
 
 /**
+ * The saved list with the instance at `position` replaced whole, every other
+ * entry kept as it was. A new list: the saved one is not touched.
+ *
+ * What a repeat's child rendering writes back with (#115): it renders one
+ * instance's parameters and hears of an edit as the instance's **whole new
+ * bag** — a spread of the one it was handed, so the `__index__` that
+ * identifies the instance rides along — and the repeat trades the old entry
+ * for it at the position, as `repeatWithChild` writes one parameter of one
+ * instance. The instance is the bag the group's child rendering hands up,
+ * typed as that bag rather than as a `WorkflowRepeatInstanceValue` because
+ * the declaration would be a promise nothing between the two keeps: the
+ * spread is what carries the `__index__`, and a reader of the emitted value
+ * cannot tell one from a bag that lost it. What carries a legacy entry
+ * through, as `repeatWithChild` does, is the guard below.
+ */
+export function repeatWithInstance(
+  saved: WorkflowParameterValue,
+  position: number,
+  instance: WorkflowConditionalParametersValue,
+): WorkflowParameterValue[] {
+  const list = Array.isArray(saved) ? saved : []
+  return list.map((entry, index) => (
+    index === position && isWorkflowRepeatInstanceValue(entry)
+      ? instance
+      : entry
+  ))
+}
+
+/**
  * The bag a parameter group saved, read as empty when the saved value is not
  * one.
  *
