@@ -46,10 +46,14 @@ const { hint } = useGalaxyHint(props.help, props.argument)
  * unset integer, `''`, as a number: `isNaN('')` is `false`, since
  * `Number('')` is `0`, so the box would show and submit a `0` the author
  * never saved (#232). Whitespace reads the same way — `Number(' ')` is `0`
- * too — so the string is set aside as empty before it is parsed: the
- * number of it when it is one's spelling, and an empty box for the unset
- * spellings (`''` at 22.05, `null` at 26.1), for whitespace, and for
- * anything `Number` parses to no number.
+ * too — and reka-ui's box takes any spelling `Number` parses: `'5.5'`,
+ * `'1e3'` and `'0x10'` all read as numbers, though Galaxy reads a saved
+ * integer back through `int(value)`, which refuses each of them. So the
+ * box takes only a decimal integer's spelling, the one `int(value)`
+ * accepts, with the whitespace around it set aside as `int` sets it aside
+ * too — and reads everything else as empty: the unset spellings (`''` at
+ * 22.05, `null` at 26.1), a bare `abc`, and the spellings that name a
+ * number Galaxy cannot use.
  *
  * Not one of `nuxt-galaxy`'s rules (#166) and not published by `blendtype`
  * either: the plain box of the second UI shows a saved string as typed, so
@@ -63,9 +67,10 @@ const proxyValue = computed<number | null>({
     const saved = props.modelValue
     if (typeof saved === 'number')
       return saved
-    if (typeof saved === 'string' && saved.trim() !== '') {
-      const parsed = Number(saved)
-      return Number.isNaN(parsed) ? null : parsed
+    if (typeof saved === 'string') {
+      const spelling = saved.trim()
+      if (/^[+-]?\d+$/.test(spelling))
+        return Number(spelling)
     }
     return null
   },

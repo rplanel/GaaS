@@ -13,8 +13,10 @@
  * What the widget does with each spelling is asserted, not assumed
  * (#112's acceptance): the saved string shows in the box as `5` and in the
  * read-only badge, and the edit leaves as the number reka-ui parses, which
- * Galaxy reads back through `int(value)`. The unset spellings show an
- * empty box and, blurred, leave the parameter out — which closes #232,
+ * Galaxy reads back through `int(value)`. The box takes only a decimal
+ * integer's spelling — the one `int(value)` accepts — so the unset
+ * spellings and anything else read as empty, in the box and in the badge,
+ * and an empty box blurred leaves the parameter out — which closes #232,
  * where the 22.05 spelling showed and submitted a `0` nobody saved.
  */
 
@@ -43,12 +45,15 @@ describe('the recording this is about', () => {
 })
 
 describe('what an integer widget puts on screen', () => {
-  it('renders the saved string in its box without a coercion of its own', async () => {
+  it('shows the number of the saved string in its box', async () => {
     const wrapper = await mountSuspended(IntegerToolParameter, {
       props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
     })
-    // `UInputNumber` shows what reka-ui's `NumberField` formats of the value
-    // it is handed, string or number alike: the box holds `5`, not `'5'`.
+    // The widget itself reads the saved `'5'` into the number its box
+    // holds — `UInputNumber` declares `modelValue: number | null`, so the
+    // string never reaches the box as it stands. What the box holds is
+    // this widget's presentation, not what a saved integer means (ADR
+    // 0009): the second UI's plain box shows the string as typed.
     expect(wrapper.get('input').element.value).toBe('5')
   })
 
@@ -56,7 +61,8 @@ describe('what an integer widget puts on screen', () => {
     const wrapper = await mountSuspended(IntegerToolParameter, {
       props: { ...nPerm, modelValue: savedNPerm(), variant: 'display' },
     })
-    // The badge is the `span` Nuxt UI slots the value into (`data-slot="base"`).
+    // The badge is the `span` Nuxt UI slots the value into (`data-slot="base"`),
+    // and it shows the read value, not the raw saved one.
     expect(wrapper.get('span[data-slot="base"]').text()).toBe('5')
   })
 
@@ -87,16 +93,51 @@ describe('what an integer widget puts on screen', () => {
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([undefined])
   })
 
-  it('shows an empty box for a string that is not the spelling of a number', async () => {
-    // Hand-written: Galaxy's `unicodify` writes neither for an integer,
-    // but the saved-value type admits them, and `Number(' ')` is `0` —
-    // the whitespace string would put the invented `0` of #232 back in
-    // the box. `abc` parses to no number at all.
-    for (const saved of [' ', 'abc']) {
+  it('shows an empty box for a string that is no decimal integer\'s spelling', async () => {
+    // Hand-written: Galaxy's `unicodify` writes none of these for an
+    // integer, but the saved-value type admits them, and `Number(' ')` is
+    // `0` — the whitespace string would put the invented `0` of #232 back
+    // in the box. `abc` parses to no number at all, and `5.5`, `1e3` and
+    // `0x10` parse to numbers Galaxy refuses: `to_python` is `int(value)`,
+    // which takes only a decimal integer's spelling. Each reads as empty.
+    for (const saved of [' ', 'abc', '5.5', '1e3', '0x10']) {
       const wrapper = await mountSuspended(IntegerToolParameter, {
         props: { ...nPerm, modelValue: saved, variant: 'form' },
       })
       expect(wrapper.get('input').element.value).toBe('')
+    }
+  })
+
+  it('sets aside the whitespace around a spelling, as int(value) does', async () => {
+    // `int(' 7 ')` is `7`: Python sets aside surrounding whitespace, so the
+    // box does too, and the `7` under it shows.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: ' 7 ', variant: 'form' },
+    })
+    expect(wrapper.get('input').element.value).toBe('7')
+  })
+
+  it('shows an empty badge for the unset spellings in the read-only variant', async () => {
+    // Hand-written, as above. The badge shows the read value, so the unset
+    // spellings show nothing there, not `null` spelled out and not the
+    // empty string as a value Galaxy could refuse.
+    for (const saved of ['', null] as (string | null)[]) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'display' },
+      })
+      expect(wrapper.get('span[data-slot="base"]').text()).toBe('')
+    }
+  })
+
+  it('shows an empty badge for a spelling that is no decimal integer\'s', async () => {
+    // Hand-written, as above. The badge shows the read value, not the raw
+    // saved one: `abc` would show as `NaN` and `5.5` as `5.5` if the box
+    // translation were skipped for them, and Galaxy refuses both.
+    for (const saved of ['abc', '5.5']) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'display' },
+      })
+      expect(wrapper.get('span[data-slot="base"]').text()).toBe('')
     }
   })
 })
@@ -119,6 +160,12 @@ describe('what an integer widget writes back', () => {
     // same way it accepts the string it wrote: `to_python` is `int(value)`
     // (`basic.py:443` at 22.05, `:530` at 26.1).
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([6])
+
+    // And `Step.vue`'s `v-model` hands that number straight back, so the
+    // box runs on the read's number branch from then on — it must keep
+    // showing the edit, not empty.
+    await wrapper.setProps({ modelValue: 6 })
+    expect(box.element.value).toBe('6')
   })
 
   it('emits undefined for an emptied box, which the encoder leaves out', async () => {
