@@ -25,6 +25,12 @@ describe('readExposedSchemas', () => {
   it('reads the schemas supabase/config.toml exposes', () => {
     expect(readExposedSchemas()).toEqual(['public', 'graphql_public', 'galaxy', 'galaxy_rbac', 'storage'])
   })
+
+  // The doc comment promises that a list a reformat hides throws rather than
+  // reading none, so CI fails visibly instead of passing on nothing.
+  it('throws on a config whose [api] schemas list cannot be read', () => {
+    expect(() => readExposedSchemas('[api]\nport = 54321\n\n[db]\nport = 54322\n')).toThrow('No [api] schemas list found')
+  })
 })
 
 describe('routinesNotRevokedFromPublic', () => {
@@ -50,6 +56,24 @@ describe('routinesNotRevokedFromPublic', () => {
     ])
 
     expect(found).toEqual([{ migration: '20270101000000_is_admin', routine: 'galaxy_rbac.is_admin' }])
+  })
+
+  // The real galaxy_rbac migrations write their creates in lower case.
+  it('names a routine a lower-case create or replace declares', () => {
+    const found = routinesNotRevokedFromPublic([
+      { name: '20270101000000_is_admin', sql: `create or replace function galaxy_rbac.is_admin() returns boolean language plpgsql as $$ begin return false; end $$;` },
+    ])
+
+    expect(found).toEqual([{ migration: '20270101000000_is_admin', routine: 'galaxy_rbac.is_admin' }])
+  })
+
+  // Any schema the API exposes, not only galaxy and galaxy_rbac (#222's outcome).
+  it('names a routine in any exposed schema, a storage one here', () => {
+    const found = routinesNotRevokedFromPublic([
+      { name: '20270101000000_bucket_size', sql: `CREATE FUNCTION storage.bucket_size(bucket_id text) RETURNS bigint LANGUAGE sql AS $$ SELECT count(*)::bigint FROM storage.objects WHERE bucket_id = bucket_id $$;` },
+    ])
+
+    expect(found).toEqual([{ migration: '20270101000000_bucket_size', routine: 'storage.bucket_size' }])
   })
 
   it('names a procedure no revoke follows', () => {
@@ -170,6 +194,18 @@ REVOKE ALL ON ALL ROUTINES IN SCHEMA "galaxy" FROM PUBLIC;`,
     ])
 
     expect(found).toEqual([{ migration: '20270101000000_counts', routine: 'galaxy_rbac.count_roles' }])
+  })
+
+  it('passes a routine a schema-wide revoke in its own schema covers', () => {
+    const found = routinesNotRevokedFromPublic([
+      {
+        name: '20270101000000_counts',
+        sql: `CREATE FUNCTION galaxy_rbac.count_roles() RETURNS integer LANGUAGE sql AS $$ SELECT count(*)::integer FROM galaxy_rbac.roles $$;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA "galaxy", galaxy_rbac FROM PUBLIC;`,
+      },
+    ])
+
+    expect(found).toEqual([])
   })
 
   it('passes a routine followed by its own revoke from PUBLIC', () => {

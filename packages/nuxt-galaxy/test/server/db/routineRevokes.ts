@@ -215,11 +215,11 @@ export function readMigrations(): Migration[] {
  * `[api]` `schemas` list (#222). The list may span lines; a reformat that hides
  * it throws rather than reading none, so CI fails visibly.
  */
-export function readExposedSchemas(): string[] {
+export function readExposedSchemas(config: string = readFileSync(CONFIG, 'utf8')): string[] {
   const schemas: string[] = []
   let inApi = false
   let collecting = false
-  for (const line of readFileSync(CONFIG, 'utf8').split('\n')) {
+  for (const line of config.split('\n')) {
     const trimmed = line.trim()
     const section = /^\[([^\]]+)\]$/.exec(trimmed)
     if (section) {
