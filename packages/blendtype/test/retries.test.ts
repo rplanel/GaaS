@@ -12,9 +12,13 @@ import { mockGalaxyDataset } from './fixtures'
 
 /**
  * Which calls retry, pinned (packages/blendtype/AGENTS.md, "An operation's
- * shape"). A read ends in `withRetry`, so a 503 is asked again, three times
- * at most. A write runs once: a retried POST or DELETE can land twice in
- * Galaxy, starting a second invocation or creating a second history.
+ * shape"). A read retries each Galaxy request it sends with one `withRetry`
+ * and never two, so a 503 is asked again, three times at most; an effect
+ * that calls another read inherits its retries, and a second `withRetry`
+ * around it multiplies them, so a read that sends its own request wraps
+ * that request, not the whole effect. A write runs once: a retried POST or
+ * DELETE can land twice in Galaxy, starting a second invocation or
+ * creating a second history.
  *
  * Each operation is handed a fetch that always answers 503, and the test
  * counts how many times its first request was sent: once means no retry,
@@ -91,15 +95,15 @@ describe('a write is sent once, even on a 503', () => {
   })
 })
 
-/** A fetch that answers the dataset request and 503s its display request. */
-function datasetDescribedButUnavailable() {
+/** A fetch that answers the dataset request and fails its display request. */
+function datasetDescribedButDisplayRefused(statusCode: number) {
   const requests: string[] = []
   const layer = Layer.succeed(
     GalaxyFetchTag,
     (async (url: string, options?: { method?: string }) => {
       if (url.endsWith('/display')) {
         requests.push(`${options?.method ?? 'GET'} ${url}`)
-        throw Object.assign(new Error('Service Unavailable'), { statusCode: 503 })
+        throw Object.assign(new Error(`HTTP ${statusCode}`), { statusCode })
       }
       return mockGalaxyDataset
     }) as unknown as typeof GalaxyFetchTag.Service,
@@ -109,16 +113,23 @@ function datasetDescribedButUnavailable() {
 
 /**
  * How many times a download sent its display request, once the dataset
- * request it starts from succeeds.
+ * request it starts from succeeds and Galaxy answers the display request
+ * with the given status.
  */
-async function displayRequestsSentFor(operation: Operation): Promise<number> {
-  const fetch = datasetDescribedButUnavailable()
+async function displayRequestsSentFor(operation: Operation, statusCode: number): Promise<number> {
+  const fetch = datasetDescribedButDisplayRefused(statusCode)
   await Effect.runPromise(operation.pipe(Effect.provide(fetch.layer), Effect.either))
   return fetch.requests.filter(request => request.endsWith('/display')).length
 }
 
 describe('a download retries its display request on a 503', () => {
   it.concurrent.each(downloads)('%s', async (_name, operation) => {
-    expect(await displayRequestsSentFor(operation)).toBe(4)
+    expect(await displayRequestsSentFor(operation, 503)).toBe(4)
+  })
+})
+
+describe('a download sends its display request once on a 404, which the retry policy leaves alone', () => {
+  it.concurrent.each(downloads)('%s', async (_name, operation) => {
+    expect(await displayRequestsSentFor(operation, 404)).toBe(1)
   })
 })
