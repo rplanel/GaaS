@@ -1,0 +1,1 @@
+DROP TABLE "galaxy"."workflows_to_tags";

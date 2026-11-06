@@ -687,36 +687,6 @@ export type Database = {
           },
         ]
       }
-      workflows_to_tags: {
-        Row: {
-          tag_id: number
-          workflow_id: number
-        }
-        Insert: {
-          tag_id: number
-          workflow_id: number
-        }
-        Update: {
-          tag_id?: number
-          workflow_id?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "workflows_to_tags_tag_id_tags_id_fkey"
-            columns: ["tag_id"]
-            isOneToOne: false
-            referencedRelation: "tags"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "workflows_to_tags_workflow_id_workflows_id_fkey"
-            columns: ["workflow_id"]
-            isOneToOne: false
-            referencedRelation: "workflows"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
     }
     Views: {
       analysis_inputs_with_storage_path: {

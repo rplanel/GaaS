@@ -114,6 +114,13 @@ async function refusal(tx: Tx, statement: (tx: Tx) => Promise<unknown>) {
 }
 
 describe.skipIf(!live)('deleting a version row in Postgres', () => {
+  // The table that linked a version to its tags before ADR 0004, dropped
+  // since nothing wrote it and nothing read it (#77).
+  it('has no workflows_to_tags table', async () => {
+    const [gone] = await sql`select to_regclass('galaxy.workflows_to_tags') as reg`
+    expect(gone).toEqual({ reg: null })
+  })
+
   it('has the delete policy the migration carries, and no ON DELETE on the analyses foreign key', async () => {
     const [policy] = await sql`select cmd from pg_policies where schemaname = 'galaxy' and tablename = 'workflows' and policyname = 'Admin can delete workflows'`
     expect(policy).toEqual({ cmd: 'DELETE' })
@@ -122,9 +129,6 @@ describe.skipIf(!live)('deleting a version row in Postgres', () => {
     // foreign key with no ON DELETE clause means
     const [analyses] = await sql`select confdeltype from pg_constraint where conname = 'analyses_workflow_id_workflows_id_fkey'`
     expect(analyses).toEqual({ confdeltype: 'a' })
-    // the legacy tag association goes with its version instead
-    const [tags] = await sql`select confdeltype from pg_constraint where conname = 'workflows_to_tags_workflow_id_workflows_id_fkey'`
-    expect(tags).toEqual({ confdeltype: 'c' })
   })
 
   it('lets an administrator delete a version no analysis references, and the revision is publishable again under another label', async () => {
@@ -172,22 +176,6 @@ describe.skipIf(!live)('deleting a version row in Postgres', () => {
       await actAsPostgres(tx)
       const [row] = await tx`select id from galaxy.workflows where id = ${versionId}`
       expect(row).toEqual({ id: versionId })
-    })
-  })
-
-  it('takes a tag association from before ADR 0004 along with the version rather than letting it block the delete', async () => {
-    await withRollback(async (tx) => {
-      const { versionId } = await publishedVersion(tx)
-      const [tag] = await tx`insert into galaxy.tags (label) values ('legacy-72') returning id`
-      await tx`insert into galaxy.workflows_to_tags (workflow_id, tag_id) values (${versionId}, ${tag!.id})`
-      await actAs(tx, 'authenticated', { sub: OWNER, user_role: 'admin' })
-
-      const deleted = await tx`delete from galaxy.workflows where id = ${versionId} returning id`
-      expect(deleted).toEqual([{ id: versionId }])
-
-      await actAsPostgres(tx)
-      const associations = await tx`select workflow_id from galaxy.workflows_to_tags where workflow_id = ${versionId}`
-      expect(associations).toEqual([])
     })
   })
 })
