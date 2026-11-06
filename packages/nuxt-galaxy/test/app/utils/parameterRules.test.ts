@@ -9,6 +9,7 @@ import {
   parametersSavedIn,
   repeatInstances,
   repeatWithChild,
+  repeatWithInstance,
   selectOptionLabels,
   selectOptions,
 } from '../../../src/runtime/app/utils/parameterRules'
@@ -91,6 +92,43 @@ describe('repeatWithChild', () => {
   it('writes nothing to an entry with no __index__', () => {
     const legacy = { id_cond: 'legacy' }
     expect(repeatWithChild([legacy], 0, 'id_cond', 'changed')).toEqual([legacy])
+  })
+})
+
+describe('repeatWithInstance', () => {
+  // #115. The group's child rendering writes one child back by handing its
+  // whole bag up, so a repeat hears of an edit as the instance's new bag
+  // rather than as the one parameter that changed — and writes it back by
+  // replacing the entry, rather than writing into it, so a level that copies
+  // its value cannot drop an edit.
+  it('replaces the instance at a position, and leaves the other entries as saved', () => {
+    const saved = savedDatasets()
+    const written = repeatWithInstance(saved, 3, { __index__: 3, id_cond: 'changed' })
+    expect(written).toHaveLength(5)
+    expect(written[3]).toEqual({ __index__: 3, id_cond: 'changed' })
+    expect(written.filter((_, position) => position !== 3)).toEqual(saved.filter((_, position) => position !== 3))
+  })
+
+  it('hands back a new list and leaves the saved one untouched', () => {
+    const saved = savedDatasets()
+    const before = structuredClone(saved)
+    const written = repeatWithInstance(saved, 0, { __index__: 0, id_cond: 'changed' })
+    expect(written).not.toBe(saved)
+    expect(saved).toEqual(before)
+  })
+
+  it('carries an entry with no __index__ through an edit elsewhere in the list', () => {
+    // Hand-written, as above: the entry is legacy state, kept rather than dropped.
+    const [first, , third] = savedDatasets()
+    const legacy = { id_cond: 'legacy' }
+    const written = repeatWithInstance([first!, legacy, third!], 2, { __index__: 2, id_cond: 'changed' })
+    expect(written[1]).toBe(legacy)
+    expect(written[2]).toEqual({ __index__: 2, id_cond: 'changed' })
+  })
+
+  it('writes nothing to an entry with no __index__', () => {
+    const legacy = { id_cond: 'legacy' }
+    expect(repeatWithInstance([legacy], 0, { __index__: 0, id_cond: 'changed' })).toEqual([legacy])
   })
 })
 

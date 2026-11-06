@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import type { GalaxyToolParameters, WorkflowToolParameters } from 'blendtype'
+import type { GalaxyToolParameters, WorkflowConditionalParametersValue, WorkflowToolParameters } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { GalaxyToolInputComponent } from '../../../composables/galaxy/useGalaxyToolInputComponent'
-import { parametersSavedIn } from '#imports'
 
 export interface Props {
   variant?: 'form' | 'display'
@@ -31,55 +30,26 @@ const workflowParametersModel = toRef(() => props.workflowParametersModel)
 const parametersInputsComponent = toRef(() => props.parametersInputsComponent)
 
 /**
- * Which widget renders one parameter — and the reason its props are not
- * typechecked (#111).
+ * Where an edit lands: the step's panel is the leaf of the write chain.
+ * Every level below — the group's child rendering, and the section, the
+ * repeat or the conditional inside it — hands its edit up as a **new bag**
+ * (#115), and here the edit joins the rest of the model, in place, in the
+ * same object the run panel holds under the step's id and reads at submit.
  *
- * #111 asked whether this template can typecheck what it hands a widget at
- * all, since a widget declaring `modelValue: string` received a `boolean`
- * for a whole release and nothing complained. Measured, both ways:
- *
- * - annotate this return as **one** concrete component and vue-tsc does
- *   check the props — it reports the very defect #111 is about, `Type
- *   'WorkflowParameterValue | undefined' is not assignable to type 'string'`
- *   on the `v-model` below;
- * - annotate it as the **union** of the six widgets and vue-tsc reports
- *   nothing at all. Not an error about the union, nothing: the checking
- *   stops. So a union annotation would buy the look of a typed `:is` and
- *   none of the substance, which is worse than `unknown` because it reads
- *   as safe.
- *
- * And one concrete component is not available here. Which widget renders a
- * parameter is decided at run time from `param.type`, in
- * `useGalaxyToolInputComponent`; a `v-for` over `GalaxyToolParameters[]`
- * cannot narrow that discriminant per iteration into a distinct static
- * component, and `v-bind="toolInput"` spreads the whole union regardless.
- * Spelling the six out as a `v-if` chain would typecheck them, and would put
- * back in this template the mapping #87 pulled out of two screens — and this
- * component renders both of them.
- *
- * **Decision: this class of bug stays test-caught.** What holds instead is
- * that a widget is driven from recorded payloads in test rather than from
- * hand-written values — a hand-written value is checked against the
- * declaration and so can only carry shapes the declaration already admits,
- * which is exactly how #111 went unseen — and that its `modelValue` declares
- * the type it really receives, so the declaration is honest even where
- * nothing reads it.
- *
- * `BooleanToolParameter` has been through that second half (#111),
- * `TextToolParameter` was written through it (#113), `GalaxyConditional`
- * went through it in #182, and `IntegerToolParameter` in #112, which also
- * measured the one payload this list was wrong about: the recordings
- * save every integer as a **string** — `n_perm` as `'5'` on step 4 of
- * `ccqtl-today`, `dist_thresh` as `"4000"` on step 1 of
- * `conditional-repeat-runtime`. The other three are untouched and none of
- * their declarations has been measured against a recording: `modelValue`
- * is `string` on `FloatToolParameter`, `any` on `DataToolParameter`, and
- * `string` / `string[]` on `SelectToolParameter` — the last of which #111
- * did check, and a select's saved value really is a string or a list of
- * them on both releases.
+ * Applying the emitted bag as a replacement instead would need every screen
+ * that renders this panel to wire a handler for it, for no reader-visible
+ * difference: `Step.test.ts` drives the whole chain from the step down and
+ * reads the edit out of the model object, and is #115's acceptance
+ * criterion for passing unchanged. The bag replaces the model's own keys
+ * only — it is a spread of the model plus one written child — so the
+ * assign is the one write the loop used to make, under every name at once
+ * rather than one.
  */
-function getComponent(toolInput: GalaxyToolParameters) {
-  return toValue(parametersInputsComponent)?.[toolInput.name]?.component
+function writeBack(bag: WorkflowConditionalParametersValue) {
+  const model = props.workflowParametersModel
+  if (model !== undefined) {
+    Object.assign(model, bag)
+  }
 }
 </script>
 
@@ -90,21 +60,20 @@ function getComponent(toolInput: GalaxyToolParameters) {
   >
     <!--
       Only the parameters the step's saved values name, one a reader has
-      emptied included: `nuxt-galaxy`'s rule (#167), which says why.
+      emptied included: `nuxt-galaxy`'s rule (#167), which says why. The
+      loop itself — the children of a parameter group, each through the
+      map — is `ParameterGroupChildren`'s alone, shared with the section,
+      the repeat and the conditional's case (#115), and the note on why
+      its `<component :is>` props are not typechecked moved with it (#111).
     -->
-    <template v-if="workflowParametersModel">
-      <div
-        v-for="toolInput in parametersSavedIn(toolParameters, workflowParametersModel)"
-        :key="toolInput.name"
-        class="border-b border-[var(--ui-border)] last:border-none px-4 py-5 w-full grow-1"
-      >
-        <component
-          :is="getComponent(toolInput)"
-          v-model="workflowParametersModel[toolInput.name]"
-          :variant
-          v-bind="toolInput"
-        />
-      </div>
-    </template>
+    <GalaxyParameterGroupChildren
+      v-if="workflowParametersModel"
+      :model-value="workflowParametersModel"
+      :inputs="toolParameters"
+      :parameters-inputs-component
+      :variant
+      row-class="px-4 py-5 grow-1"
+      @update:model-value="writeBack"
+    />
   </div>
 </template>
