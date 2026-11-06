@@ -31,9 +31,13 @@ export interface GalaxyToolInputComponent {
  * member of `GalaxyToolParameterType` except `data_collection`.
  *
  * Exported, though nothing else imports it, so that
- * `test/useGalaxyToolInputComponent.test-d.ts` can pin the key set: the
- * map itself is a local inside the composable, and before the type had a
- * name nothing said which keys compile.
+ * `test/useGalaxyToolInputComponent.test-d.ts` can pin what it permits.
+ * That is half of the pin only: a type says which keys *may* be mapped,
+ * and `galaxyToolInputComponents` below — which `satisfies` this type
+ * rather than being annotated with it — says which keys *are*. The test-d
+ * reads both, because a pin on the type alone held nothing once the map
+ * stopped naming it: with the annotation dropped and `data_collection`
+ * mapped anyway, typecheck, lint and every ui test still passed (!236 R4).
  *
  * `data_collection` is excluded on purpose — the one member of the union
  * nothing may be mapped for (#114): a dataset input is fed by an edge
@@ -52,23 +56,40 @@ export type GalaxyToolInputComponentMap = Partial<
   Record<Exclude<GalaxyToolParameterType, 'data_collection'>, unknown>
 >
 
-export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolParameters[] | undefined>): {
-  inputComponents: ComputedRef<GalaxyToolInputComponent[] | undefined>
-  inputComponentsObject: ComputedRef<Record<string, GalaxyToolInputComponent> | undefined>
-} {
-  /**
-   * Which widget renders which parameter type — typed as the exported
-   * `GalaxyToolInputComponentMap`, so its test-d pins the key set: a key
-   * that is not a parameter type does not compile, and neither does the
-   * one member nothing may be mapped for.
-   *
-   * `section` and `repeat` are not widgets: both are containers that
-   * render their own children through this same map, which is how a
-   * parameter at any depth reaches a component (#101). `text` joined the
-   * map with #113, having been missing from both sides — three of
-   * `ccqtl-today`'s top-level parameters rendered as nothing.
-   */
-  const classToComponent = shallowRef<GalaxyToolInputComponentMap>({
+/**
+ * Which widget renders which parameter type: the map itself, built fresh
+ * on each call.
+ *
+ * `satisfies GalaxyToolInputComponentMap`, not annotated with it, so a
+ * key the type excludes does not compile here *and* the returned object
+ * keeps its own literal keys. Exported so that
+ * `test/useGalaxyToolInputComponent.test-d.ts` can read those keys off
+ * `ReturnType<typeof galaxyToolInputComponents>`: `data_collection` must
+ * not be among them, and every key that is must be one the type permits.
+ * That is the pin #114's "no widget is mapped for it" rests on (!236 R4):
+ * drop the `satisfies` and map `data_collection` anyway, and typecheck
+ * fails in the test-d rather than nowhere.
+ *
+ * A function, and not a module-scope `const`, because the import cycle is
+ * real: `RepeatToolParameter` and `SectionToolParameter` render their
+ * children through this map, so they import this module, which imports
+ * them back from `#components`. A `const` would read those bindings while
+ * `#components` is still mid-initialization, where they answer
+ * `undefined` — a repeat's or a section's children then render as
+ * nothing, and `RepeatToolParameter.test.ts` and
+ * `SectionToolParameter.test.ts` fail while every leaf widget's test
+ * still passes. The composable calls this at setup, the moment the map
+ * was always built when it was a local inside it, and by then the cycle
+ * has settled.
+ *
+ * `section` and `repeat` are not widgets: both are containers that render
+ * their own children through this same map, which is how a parameter at
+ * any depth reaches a component (#101). `text` joined the map with #113,
+ * having been missing from both sides — three of `ccqtl-today`'s
+ * top-level parameters rendered as nothing.
+ */
+export function galaxyToolInputComponents() {
+  return {
     select: GalaxySelectToolParameter,
     boolean: GalaxyBooleanToolParameter,
     float: GalaxyFloatToolParameter,
@@ -78,7 +99,20 @@ export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolP
     text: GalaxyTextToolParameter,
     section: GalaxySectionToolParameter,
     repeat: GalaxyRepeatToolParameter,
-  })
+  } satisfies GalaxyToolInputComponentMap
+}
+
+export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolParameters[] | undefined>): {
+  inputComponents: ComputedRef<GalaxyToolInputComponent[] | undefined>
+  inputComponentsObject: ComputedRef<Record<string, GalaxyToolInputComponent> | undefined>
+} {
+  /**
+   * Which widget renders which parameter type: the map
+   * `galaxyToolInputComponents` builds, whose key set its test-d pins.
+   * Built here, at setup, and not at module scope, for the import cycle
+   * that function's comment describes.
+   */
+  const classToComponent = shallowRef(galaxyToolInputComponents())
 
   /**
    * A parameter's widget, reading the map by the parameter's own type —
@@ -86,8 +120,9 @@ export function useGalaxyToolInputComponent(toolParameters: MaybeRef<GalaxyToolP
    * record, not the map: a `data_collection` parameter does reach it when
    * a caller hands over an unfiltered list, and answers `undefined`,
    * which renders nothing — the very behaviour the key set keeps. What
-   * may not widen is the map's own key set, which the exported
-   * `GalaxyToolInputComponentMap` and its test-d pin.
+   * may not widen is the map's own key set, which
+   * `galaxyToolInputComponents`' `satisfies` and the test-d's read of its
+   * actual keys pin.
    */
   const componentFor = (type: GalaxyToolParameterType): unknown =>
     (classToComponent.value as Partial<Record<GalaxyToolParameterType, unknown>>)?.[type]
