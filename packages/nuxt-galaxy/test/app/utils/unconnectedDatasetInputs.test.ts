@@ -281,17 +281,25 @@ describe('a nested data parameter', () => {
   it('says nothing about a conditional whose saved case names no case at all', () => {
     // A conditional with no `__current_case__` is a state this function cannot
     // resolve, and guessing a case would report a parameter that may not run.
-    const unsupplied = unconnectedDatasetInputs(
-      tool([{
-        name: 'source',
-        type: 'conditional',
-        test_param: { name: 'kind', type: 'select', options: [] },
-        cases: [{ value: 'history', inputs: [dataParam('from_history')] }],
-      }]),
-      step({ source: { kind: 'history', from_history: runtime() } }),
-    )
+    const conditional = {
+      name: 'source',
+      type: 'conditional',
+      test_param: { name: 'kind', type: 'select', options: [] },
+      cases: [{ value: 'history', inputs: [dataParam('from_history')] }],
+    }
 
-    expect(unsupplied).toEqual([])
+    expect(unconnectedDatasetInputs(
+      tool([conditional]),
+      step({ source: { kind: 'history', from_history: runtime() } }),
+    )).toEqual([])
+
+    // And one whose `__current_case__` is not the number Galaxy wrote,
+    // which this walk refuses to coerce as `conditionalCaseInputs` does
+    // (#112): a string names no case the tool chose.
+    expect(unconnectedDatasetInputs(
+      tool([conditional]),
+      step({ source: { kind: 'history', __current_case__: '0', from_history: runtime() } }),
+    )).toEqual([])
   })
 
   it('is reported for a repeat instance even where a sibling is connected', () => {
