@@ -7,10 +7,12 @@
  * What the four sites keep is their own — the step's model lookup, the
  * conditional's case selection, the section's bag, the repeat's arity — and
  * what each site's tests pin. What this pins is what they share, and one
- * thing the loop must never do: write into the bag it was handed. A frozen
- * bag is the proof (#115's acceptance criterion) — an edit reaches the level
- * above as an emitted value or this does not pass, where mutating would
- * throw.
+ * thing the loop must never do: write into the bag it was handed. Two tests
+ * hold that. The frozen bag is #115's acceptance criterion, and an edit
+ * must still reach the level above from a bag the component cannot write
+ * into; and an unfrozen copy, measured against the recording after an edit,
+ * catches a write the freeze cannot see — one made after the emit throws on
+ * a frozen bag, and Vue's error handler swallows the error (R1).
  *
  * Recorded payloads throughout, for the reason `BooleanToolParameter.test.ts`
  * gives: what a widget is handed is not typechecked, so a hand-written
@@ -64,13 +66,14 @@ function attcComponents() {
   return toValue(useGalaxyToolInputComponent(attcSection().inputs).inputComponentsObject)
 }
 
-async function mountChildren(modelValue: WorkflowParameterValue) {
+async function mountChildren(modelValue: WorkflowParameterValue, rowClass?: string) {
   return mountSuspended(ParameterGroupChildren, {
     props: {
       inputs: attcSection().inputs,
       modelValue,
       parametersInputsComponent: attcComponents(),
       variant: 'form',
+      rowClass,
     },
   })
 }
@@ -120,14 +123,36 @@ describe('what a group renders', () => {
     const wrapper = await mountChildren(null)
     expect(wrapper.findAllComponents(IntegerToolParameter)).toHaveLength(0)
   })
+
+  it('carries the row spacing its site hands it, beside the border every group shares', async () => {
+    // R2. Each site's only visual stake in this component is the spacing it
+    // hands over: the step's panel and the conditional's case pad wider
+    // than a section's or a repeat's box. A dropped or misspelt `row-class`
+    // loses it with nothing else failing, so the rows are read back here.
+    // The rows are told from any widget's own markup by the border class
+    // every group's rows share and a widget never carries.
+    const wrapper = await mountChildren(savedAttc(), 'px-2 py-3')
+
+    const rows = wrapper.findAll('div').filter(row => row.classes('last:border-none'))
+    expect(rows).toHaveLength(5)
+    for (const row of rows) {
+      expect(row.classes('border-b')).toBe(true)
+      expect(row.classes('w-full')).toBe(true)
+      expect(row.classes('px-2')).toBe(true)
+      expect(row.classes('py-3')).toBe(true)
+    }
+  })
 })
 
 describe('what a group writes back', () => {
-  it('emits an edit as a new bag, and never writes into the one it was handed', async () => {
-    // #115's acceptance criterion. The bag is frozen: writing into it throws,
-    // so the edit reaching the parent as an emitted value is the only way
-    // this passes. Every level above hears of an edit only through the emit,
-    // and a level that copies its value would drop one written in place.
+  it('emits an edit as a new bag, from a bag it cannot write into', async () => {
+    // #115's acceptance criterion, as its words say: a **frozen** bag in, the
+    // emitted value read out. Every level above hears of an edit only through
+    // the emit, and a level that copies its value would drop one written in
+    // place. The companion test below reads the other half, because the
+    // freeze alone cannot: a write the component makes after the emit throws
+    // here, Vue's error handler swallows the error, and a frozen bag cannot
+    // change — so this test alone would pass it (R1).
     const handed = Object.freeze({ ...savedAttc() })
     const wrapper = await mountChildren(handed)
     const target = wrapper.findAllComponents(BooleanToolParameter)
@@ -142,6 +167,24 @@ describe('what a group writes back', () => {
     // spelling, which `string_as_bool` reads on both releases (#111). The
     // rest of the bag, the runtime marker included, rides along untouched.
     expect(emitted![0]).toEqual([{ ...savedAttc(), keep_palindromes: 'true' }])
-    expect(handed.keep_palindromes).toBe(false)
+  })
+
+  it('leaves the bag it was handed alone', async () => {
+    // R1's companion, the half the freeze cannot read: an unfrozen copy,
+    // measured against the recording after an edit, as
+    // `SectionToolParameter.test.ts` reads it. A component that writes into
+    // the bag it was handed — before the emit, which the frozen test above
+    // catches by throwing, or after it, which only this catches — has the
+    // edit in the copy.
+    const handed = { ...savedAttc() }
+    const wrapper = await mountChildren(handed)
+    const target = wrapper.findAllComponents(BooleanToolParameter)
+      .find(input => input.props('name') === 'keep_palindromes')
+    expect(target).toBeDefined()
+
+    await target!.get('[role="switch"]').trigger('click')
+
+    expect(wrapper.emitted('update:modelValue')).toHaveLength(1)
+    expect(handed).toEqual(savedAttc())
   })
 })
