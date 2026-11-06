@@ -19,6 +19,12 @@ export interface GalaxyIntegerToolParameterProps
    * prop type (#111, the measurement on `Step.vue`'s `getComponent`) — was
    * passing every recorded integer against a declaration the payloads
    * contradict and nothing corrected.
+   *
+   * And wide on purpose, as the boolean's is (#111) and the section's and
+   * the conditional's are (#182): what a step hands a widget is decided by
+   * the step's saved state, and no narrower member is enforced at the
+   * `<component :is>` call site, so a declaration narrower than the
+   * saved-value type would be a promise nothing keeps.
    */
   modelValue: WorkflowParameterValue
   variant: 'form' | 'display'
@@ -39,8 +45,11 @@ const { hint } = useGalaxyHint(props.help, props.argument)
  * stands — and should not be, because reka-ui reads the 22.05 spelling of an
  * unset integer, `''`, as a number: `isNaN('')` is `false`, since
  * `Number('')` is `0`, so the box would show and submit a `0` the author
- * never saved (#232). Both unset spellings read as an empty box, and a
- * string that parses to no number reads as one too.
+ * never saved (#232). Whitespace reads the same way — `Number(' ')` is `0`
+ * too — so the string is set aside as empty before it is parsed: the
+ * number of it when it is one's spelling, and an empty box for the unset
+ * spellings (`''` at 22.05, `null` at 26.1), for whitespace, and for
+ * anything `Number` parses to no number.
  *
  * Not one of `nuxt-galaxy`'s rules (#166) and not published by `blendtype`
  * either: the plain box of the second UI shows a saved string as typed, so
@@ -54,7 +63,7 @@ const proxyValue = computed<number | null>({
     const saved = props.modelValue
     if (typeof saved === 'number')
       return saved
-    if (typeof saved === 'string' && saved !== '') {
+    if (typeof saved === 'string' && saved.trim() !== '') {
       const parsed = Number(saved)
       return Number.isNaN(parsed) ? null : parsed
     }

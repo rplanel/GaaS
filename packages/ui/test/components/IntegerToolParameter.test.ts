@@ -86,6 +86,19 @@ describe('what an integer widget puts on screen', () => {
     await wrapper.get('input').trigger('blur')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([undefined])
   })
+
+  it('shows an empty box for a string that is not the spelling of a number', async () => {
+    // Hand-written: Galaxy's `unicodify` writes neither for an integer,
+    // but the saved-value type admits them, and `Number(' ')` is `0` —
+    // the whitespace string would put the invented `0` of #232 back in
+    // the box. `abc` parses to no number at all.
+    for (const saved of [' ', 'abc']) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'form' },
+      })
+      expect(wrapper.get('input').element.value).toBe('')
+    }
+  })
 })
 
 describe('what an integer widget writes back', () => {
