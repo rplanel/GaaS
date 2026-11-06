@@ -1,4 +1,12 @@
-import type { GalaxyFetch, GalaxyTool, GalaxyWorkflowExport, ToolError } from 'blendtype'
+import type {
+  GalaxyDataCollectionToolParameter,
+  GalaxyDataToolParameter,
+  GalaxyFetch,
+  GalaxyTool,
+  GalaxyToolParameters,
+  GalaxyWorkflowExport,
+  ToolError,
+} from 'blendtype'
 import type { GalaxyCache } from '../galaxyCache'
 import * as bt from 'blendtype'
 import { Effect } from 'effect'
@@ -155,8 +163,23 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * A select parameter also has `options`, and those are the tool's own
  * choices — an array, and the whole point of the parameter — so the rule is
  * scoped by type rather than by key name.
+ *
+ * The same dataset kinds as `DATASET_INPUT_TYPES`, stated for a third
+ * reason — the first two, the widget filter and the unconnected-inputs
+ * report, drifted apart once exactly because nothing tied them (#114's own
+ * bug). The literal below is `satisfies`-checked against the union's
+ * dataset members, which #114 declared `data_collection` for, so a name
+ * that is not a declared dataset parameter type does not compile; the
+ * other direction — that no declared kind is missing — is pinned by the
+ * served-definition tests in `workflowTools.test.ts`, which empty a
+ * `data` and a `data_collection` parameter's `options` at every depth.
  */
-const HISTORY_SOURCED_OPTIONS: ReadonlySet<string> = new Set(['data', 'data_collection'])
+const HISTORY_SOURCED_OPTIONS: ReadonlySet<string> = new Set(
+  ['data', 'data_collection'] as const satisfies readonly Extract<
+    GalaxyToolParameters,
+    GalaxyDataToolParameter | GalaxyDataCollectionToolParameter
+  >['type'][],
+)
 
 /**
  * A tool definition with the `options` of every data and data collection
@@ -176,8 +199,10 @@ const HISTORY_SOURCED_OPTIONS: ReadonlySet<string> = new Set(['data', 'data_coll
  *
  * The walk is structural rather than typed because the nesting is: a data
  * parameter can sit inside a conditional's case, a repeat block or a
- * section, and only the first of those three is in `GalaxyToolParameters` at
- * all.
+ * section, and reaching through `GalaxyToolParameters` would mean narrowing
+ * to each member's own spelling of "children". The union has carried all
+ * three since #101; it is the traversal's shape, not the union's coverage,
+ * that keeps the walk structural.
  */
 export function withoutDatasetOptions<T>(node: T): T {
   if (Array.isArray(node)) {

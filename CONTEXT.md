@@ -104,6 +104,10 @@ _Avoid_: Poll, refresh, update, import
 A value a step takes, as against an input, which is a dataset it takes. A workflow's author fixes a parameter when they save the workflow, and an analysis may submit its own value for any of them; for a parameter nobody supplies, Galaxy uses the tool's own default. A tool may declare a parameter *optional*, and the form says so beside its label. Being optional only excuses an empty string from the tool's own checks, so a parameter not declared optional is not marked required: whether an empty one is refused is up to those checks.
 _Avoid_: Setting, option, argument, field
 
+**Dataset parameter**:
+A tool input that takes a dataset rather than a value — the counterpart of a Parameter, which is a value. A step's tool declares the slot and an edge from another step fills it, so no form offers one: what only the graph can supply is not a thing a reader may set. Galaxy declares two kinds, one that takes a single dataset and one that takes a whole collection of them. Distinct from an Input, which is where a user supplies the dataset an analysis starts from.
+_Avoid_: Dataset input (that phrase tells an Input from a parameter step — the **Input** entry's own), data input, data parameter
+
 **Conditional**:
 One of a step's parameters whose value is a group of further parameters, with a test parameter choosing which group applies. Galaxy names a parameter inside one by joining the two with a `|`, and records the chosen branch as `__current_case__`, which it recomputes on every run rather than trusting what it was sent. A conditional's alternatives are its *cases*.
 _Avoid_: Nested parameter, sub-parameter, group

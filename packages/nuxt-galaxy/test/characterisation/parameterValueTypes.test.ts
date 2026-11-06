@@ -46,17 +46,18 @@
  * widened the tool-side walk from `data` parameters to _every_ parameter,
  * which is what would have caught them and why #102's narrower walk did not.
  *
- * **Still out of scope.** Three parameter _kinds_ are walked past rather than
- * checked. `repeat` and `section` are groups, typed by #101 but carrying no
- * `value` of their own, which is why the walk below goes *through* them to
- * reach what is nested inside without typing the group itself.
- * `data_collection` is absent from `GalaxyToolParameterType` altogether
- * (#114). `UNCHECKED_KINDS` is where that set is pinned, so a recording
- * bringing a fourth announces itself.
+ * **Still out of scope.** Two parameter _kinds_ are walked past rather than
+ * checked: `repeat` and `section`, which are groups, typed by #101 but
+ * carrying no `value` of their own, which is why the walk below goes
+ * through them, untyped, to reach what is nested inside. `data_collection`
+ * joined the checked kinds with #114, which declared it; `UNCHECKED_KINDS`
+ * is where the unchecked set is pinned, so a recording bringing a new kind
+ * announces itself.
  */
 
 import type {
   GalaxyBooleanToolParameter,
+  GalaxyDataCollectionToolParameter,
   GalaxyDataToolParameter,
   GalaxyDataToolValue,
   GalaxyFloatToolParameter,
@@ -123,6 +124,13 @@ interface Tally {
    * admit at all (#129).
    */
   textPlaced: number
+  /**
+   * How many data collection parameters the walk checked, counted inside
+   * the admit for the same reason: the recordings hold one declared
+   * `data_collection` parameter between them, so the count says whether
+   * the arm checked anything at all (#114).
+   */
+  dataCollectionPlaced: number
 }
 
 /**
@@ -258,6 +266,25 @@ function admitDataParameterValue(where: string, value: unknown): GalaxyDataToolP
 }
 
 /**
+ * One recorded data collection parameter's `value`, retyped as the declared
+ * type (#114), counted into the walk's tally so the suite can pin the one
+ * recorded declaration. The same two shapes a data parameter's admits,
+ * because the parameter inherits `BaseDataToolParameter.to_json` — it
+ * defines no override of its own — which writes `{"values": […]}` or
+ * `None`.
+ */
+function admitDataCollectionParameterValue(where: string, value: unknown, tally: Tally): GalaxyDataCollectionToolParameter['value'] {
+  tally.dataCollectionPlaced += 1
+  if (value === null) {
+    return value
+  }
+  if (isDatasetValue(value)) {
+    return value
+  }
+  throw new TypeError(`${where}: GalaxyDataCollectionToolParameter['value'] does not admit ${preview(value)}`)
+}
+
+/**
  * One recorded boolean parameter's `value`.
  *
  * Both spellings, because the wire type changed between the two releases and
@@ -349,7 +376,7 @@ function admitTextParameterValue(where: string, value: unknown, tally: Tally): G
  */
 function walkStates(states: Found[]): { refused: string[], placed: number } {
   const refused: string[] = []
-  const tally: Tally = { placed: 0, textPlaced: 0 }
+  const tally: Tally = { placed: 0, textPlaced: 0, dataCollectionPlaced: 0 }
   for (const { where, value: state } of states) {
     if (state === null || state === undefined) {
       // `null` on a subworkflow step, which ran no tool and saved no state.
@@ -423,12 +450,15 @@ interface DeclaredParameter {
  * Every parameter a recorded tool declares, nesting included.
  *
  * The walk is structural and over `unknown` for the reason
- * `unconnectedDatasetInputs` is: a parameter sits inside a conditional's case,
- * a repeat block or a section, and none of those three is in
- * `GalaxyToolParameters` at all (#101 owns that). Walking *through* them
- * without typing them is what lets this reach the nine parameters under
- * `integron_finder`'s `settings` section, which is where half the recorded
- * booleans and every recorded integer live.
+ * `unconnectedDatasetInputs` is: a parameter sits inside a conditional's
+ * case, a repeat block or a section, and reaching through
+ * `GalaxyToolParameters` would mean narrowing to each member's own
+ * spelling of "children". The union has carried all three since #101
+ * and `data_collection` since #114; it is the traversal's shape, not the
+ * union's coverage, that keeps the walk structural. Walking *through*
+ * the groups without typing them is what lets this reach the nine
+ * parameters under `integron_finder`'s `settings` section, which is
+ * where half the recorded booleans and every recorded integer live.
  *
  * A conditional's `test_param` is visited too, and it is not an afterthought:
  * Galaxy requires it to be a `select` or a `boolean`, so it is exactly one of
@@ -470,9 +500,9 @@ function declaredParameters(tool: unknown, prefix = ''): DeclaredParameter[] {
  * Named rather than skipped: asserted as an exact set below, so a recording
  * that brings a *new* unchecked kind fails a test instead of being walked
  * past in silence. `Repeat` and `Section` are groups with no `value` to
- * check, and `DataCollectionToolParameter` has no type at all (#114).
+ * check. `DataCollectionToolParameter` is checked since #114 declared it.
  */
-const UNCHECKED_KINDS = ['DataCollectionToolParameter', 'Repeat', 'Section']
+const UNCHECKED_KINDS = ['Repeat', 'Section']
 
 /** A `model_class` whose `value` this walk did not check, or `undefined` when it was checked. */
 type UncheckedKind = string | undefined
@@ -498,6 +528,11 @@ function admitDeclaredValue(where: string, node: Record<string, unknown>, tally:
   switch (kind) {
     case 'DataToolParameter':
       admitDataParameterValue(where, value)
+      return undefined
+    case 'DataCollectionToolParameter':
+      // The `input` child of `__MERGE_COLLECTION__` 1.0.0's `inputs` repeat,
+      // `conditional-repeat-runtime`'s recording, whose `value` is `null`.
+      admitDataCollectionParameterValue(where, value, tally)
       return undefined
     case 'BooleanToolParameter': {
       const admitted = admitBooleanParameterValue(where, value)
@@ -537,9 +572,10 @@ function walkDeclaredValues(fixtures: WorkflowFixture[]): {
   refused: string[]
   placed: number
   textPlaced: number
+  dataCollectionPlaced: number
   unchecked: string[]
 } {
-  const tally: Tally = { placed: 0, textPlaced: 0 }
+  const tally: Tally = { placed: 0, textPlaced: 0, dataCollectionPlaced: 0 }
   const refused: string[] = []
   const unchecked = new Set<string>()
   for (const fixture of fixtures) {
@@ -557,7 +593,7 @@ function walkDeclaredValues(fixtures: WorkflowFixture[]): {
       }
     }
   }
-  return { refused, placed: tally.placed, textPlaced: tally.textPlaced, unchecked: [...unchecked].sort() }
+  return { refused, placed: tally.placed, textPlaced: tally.textPlaced, dataCollectionPlaced: tally.dataCollectionPlaced, unchecked: [...unchecked].sort() }
 }
 
 // ----------------------------------------------------------------- the suite
@@ -606,7 +642,7 @@ describe('a text parameter recorded as `text`', () => {
     // admit because no fixture carries a shape to refuse: a number, a list,
     // an object, a boolean and `undefined` are shapes no release's
     // serializer writes, so they must throw rather than pass in silence.
-    const fresh = (): Tally => ({ placed: 0, textPlaced: 0 })
+    const fresh = (): Tally => ({ placed: 0, textPlaced: 0, dataCollectionPlaced: 0 })
     expect(admitTextParameterValue('one text parameter', '', fresh())).toBe('')
     expect(admitTextParameterValue('one text parameter', null, fresh())).toBeNull()
     expect(admitTextParameterValue('one text parameter', '_#', fresh())).toBe('_#')
@@ -626,21 +662,63 @@ describe('a text parameter recorded as `text`', () => {
   })
 })
 
+describe('a data collection parameter recorded as `data_collection`', () => {
+  const fresh = (): Tally => ({ placed: 0, textPlaced: 0, dataCollectionPlaced: 0 })
+
+  it('is a {values: […]} dataset literal or null, and anything else is refused', () => {
+    // No recording carries a shape to refuse — the one recorded declaration
+    // holds `null` — so the refusal is exercised straight from the admit,
+    // as the text admit's test does: the two shapes
+    // `BaseDataToolParameter.to_json` writes, and the shapes no release's
+    // serializer writes, which must throw rather than pass in silence.
+    expect(admitDataCollectionParameterValue('one data collection parameter', null, fresh())).toBeNull()
+    const hdca = { values: [{ id: '1', src: 'hdca' }] }
+    expect(admitDataCollectionParameterValue('one data collection parameter', hdca, fresh())).toBe(hdca)
+    for (const bad of ['x', [], {}, true, undefined]) {
+      expect(() => admitDataCollectionParameterValue('one data collection parameter', bad, fresh())).toThrow(TypeError)
+    }
+  })
+
+  it('checks the value its declaration carries, and not a constant', () => {
+    // The arm could hand its admit anything: the one recorded value is
+    // `null`, so on the recordings alone a constant is indistinguishable
+    // from the value. A hand-built declaration whose value the declared
+    // type refuses is the one input that tells them apart — the arm must
+    // pass the recorded value over, and the admit must refuse it. That
+    // the admit ran is the count it leaves behind.
+    const tally = fresh()
+    expect(() => admitDeclaredValue('a hand-built declaration', {
+      model_class: 'DataCollectionToolParameter',
+      value: 'x',
+    }, tally)).toThrow(TypeError)
+    expect(tally.dataCollectionPlaced).toBe(1)
+  })
+
+  it('is checked for the one recorded declaration, and not fewer', () => {
+    // The `input` child of `__MERGE_COLLECTION__` 1.0.0's `inputs` repeat
+    // in `conditional-repeat-runtime` — the only `data_collection`
+    // parameter any recording declares. Counted inside the admit, so an
+    // arm that stops calling it answers zero here (#114).
+    const { dataCollectionPlaced } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
+
+    expect(dataCollectionPlaced).toBe(1)
+  })
+})
+
 describe('the kinds the recordings carry that this walk does not check', () => {
-  it('are the two groups and the data collection, and no others', () => {
-    // The constant is pinned to the three names it may hold, and the walk's
+  it('are the two groups, and no others', () => {
+    // The constant is pinned to the two names it may hold, and the walk's
     // answer to the constant, so neither can drift past the other: adding a
     // kind to the constant alone used to pass, because the assertion read
     // the constant it was meant to police. The walk runs across every
     // recording at once, where the suite above asks per fixture, because
-    // the union is the whole set: `conditional-repeat-runtime` carries all
-    // three on its own today, but which recording carries what is not
+    // the union is the whole set: which recording carries what is not
     // something to rely on, and a kind only one recording brings must still
     // be pinned. Read off the recordings rather than listed by hand, so a
-    // re-recording bringing a fourth kind fails here rather than being
+    // re-recording bringing a third kind fails here rather than being
     // walked past. `Section` and `Repeat` carry no `value`, and
-    // `DataCollectionToolParameter` is #114's — see `UNCHECKED_KINDS`.
-    expect(UNCHECKED_KINDS).toEqual(['DataCollectionToolParameter', 'Repeat', 'Section'])
+    // `DataCollectionToolParameter` is checked since #114 declared it.
+    expect(UNCHECKED_KINDS).toEqual(['Repeat', 'Section'])
 
     const { unchecked } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 

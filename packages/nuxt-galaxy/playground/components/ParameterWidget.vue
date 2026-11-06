@@ -14,9 +14,9 @@ import TextWidget from './TextWidget.vue'
  * `@gaas/ui`'s map in `@gaas/ui`, so a UI built on `nuxt-galaxy` alone
  * writes its own.
  *
- * A `data` parameter has no widget, here or in `@gaas/ui`'s form: it is fed
- * by an edge, and `offeredToolInputs` drops it at every depth before any
- * widget is chosen.
+ * A `data` or `data_collection` parameter has no widget, here or in
+ * `@gaas/ui`'s form: both are fed by an edge, and `offeredToolInputs`
+ * drops them at every depth before any widget is chosen (#97, #114).
  *
  * Each widget is labelled `label || name`. Galaxy sends `label: ''` for a
  * parameter the tool declares without one, and its form shows the name then

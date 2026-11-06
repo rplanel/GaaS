@@ -1,6 +1,7 @@
 export type GalaxyToolParameters = GalaxySelectToolParameter
   | GalaxyBooleanToolParameter
   | GalaxyDataToolParameter
+  | GalaxyDataCollectionToolParameter
   | GalaxyConditionalParameter
   | GalaxyIntegerToolParameter
   | GalaxyFloatToolParameter
@@ -18,13 +19,18 @@ export type GalaxyToolParameterValue = string | string[] | GalaxyDataToolValue
 /**
  * The `type` a tool's `to_dict` writes for a parameter or a group.
  *
- * Not the whole of Galaxy's list, and never was: `data_collection` is
- * declared by recorded tools and is not here (#114). What is here is what a
- * component is mapped for — `useGalaxyToolInputComponent` reads this union as
- * its key set, so a member without a component renders a parameter as
- * nothing at all, which is the defect #101 was and #113 was again for `text`.
+ * Not the whole of Galaxy's list: a kind a recording brings that is not
+ * here reaches this project as a string no type can see, which is how
+ * `data_collection` went uncaught until #114 declared it. The two things
+ * that read this union are the widget map and the dataset-input filter.
+ * `useGalaxyToolInputComponent` keys its map by it, so a member nothing is
+ * mapped for renders a parameter as nothing at all — the defect #101 was,
+ * and #113 was again for `text` — and `data_collection`, here since #114,
+ * is the one member deliberately unmapped: a dataset input is fed by an
+ * edge (#97), so `offeredToolInputs` drops it at every depth before the
+ * map is ever consulted.
  */
-export type GalaxyToolParameterType = 'select' | 'boolean' | 'data' | 'float' | 'conditional' | 'integer' | 'text' | 'section' | 'repeat'
+export type GalaxyToolParameterType = 'select' | 'boolean' | 'data' | 'data_collection' | 'float' | 'conditional' | 'integer' | 'text' | 'section' | 'repeat'
 interface BaseToolParameter {
   name: string
   label: string
@@ -183,6 +189,96 @@ export interface GalaxyDataToolParameter extends BaseToolParameter {
 
     }[]
   }
+}
+
+/**
+ * A parameter that takes a **dataset collection** rather than one dataset
+ * (#114), and so is fed by an edge exactly as a `data` one is — Galaxy's
+ * own test is the `is_data` list `["data", "data_collection"]`, which both
+ * `add_dummy_datasets` and `ToolModule.execute`'s callback make
+ * (`workflow/modules.py`) — which is why `DATASET_INPUT_TYPES` in
+ * `nuxt-galaxy` names the same two.
+ *
+ * Measured once: the `input` child of the `inputs` repeat of
+ * `__MERGE_COLLECTION__` 1.0.0 in `conditional-repeat-runtime`, the only
+ * recorded declaration, and a 26.1 one; no 22.05 tool in the set declares
+ * one. `DataCollectionToolParameter.to_dict` writes the shape
+ * (`basic.py:2694` at 26.0.1, the checkout this project reads): the
+ * visible keys and `value` every `ToolParameter.to_dict` writes (`:347`),
+ * then `collection_types`, `fields`, `column_definitions`, `extensions`,
+ * `multiple`, `options` and `tag`, over `BaseDataToolParameter.to_dict`
+ * (`:2401`). Two divergences between that source and the 26.1 recording
+ * are both left undeclared: the recording carries no `edam`, which that
+ * base `to_dict` does set at 26.0.1, and it carries `pinned` and
+ * `options_meta`, which the 26.0.1 `to_dict` does not write. The declared
+ * shape is the recording's — the payload a re-recording can be checked
+ * against — and what a release adds or drops beside it is structural
+ * typing's business, not this union's.
+ */
+export interface GalaxyDataCollectionToolParameter extends BaseToolParameter {
+  model_class: 'DataCollectionToolParameter'
+  type: Extract<GalaxyToolParameterType, 'data_collection'>
+  /**
+   * Nullable by the same construction as a `data` parameter's, and the same
+   * two shapes when it is not: `ToolParameter.to_dict` fills the key with
+   * `value_to_basic(self.get_initial_value(…), …)`, and the parameter
+   * inherits `BaseDataToolParameter.to_json` — it defines no override of
+   * its own — which writes `{"values": […]}` or `None`
+   * (`basic.py:1935` at 26.0.1). `null` on the recording, like every
+   * recorded `data` parameter.
+   */
+  value: Extract<GalaxyToolParameterValue, GalaxyDataToolValue> | null
+  /**
+   * The collection types the parameter accepts, comma-split from the
+   * tool's `collection_type=`, and `null` when it declares none. A
+   * property over a field initialised to `None`, so nullable by
+   * construction (`basic.py:2573-2581` at 26.0.1). The recording declares
+   * none: `__MERGE_COLLECTION__` takes its structure from the collection
+   * it is fed, `collection_type_source` on its output.
+   */
+  collection_types: string[] | null
+  /**
+   * The tool's `fields=` declaration, written back out as the parameter
+   * was parsed with it and read by nothing in Galaxy itself. `null` on the
+   * one recording, so the non-null shape is unmeasured and `unknown` says
+   * so rather than a guess.
+   */
+  fields: unknown
+  /**
+   * The columns a sample-sheet collection must declare for the parameter
+   * to accept it (`column_definitions_compatible`, over the column model
+   * at `sample_sheet_util.py:31` at 26.0.1; the column type is Galaxy's
+   * own literal, `sample_sheet.py:26`). Trimmed to its required keys, as
+   * `options`' entries are trimmed. `null` on the recording.
+   */
+  column_definitions: { name: string, type: 'string' | 'int' | 'float' | 'boolean' | 'element_identifier', optional: boolean }[] | null
+  /** The extensions the parameter accepts, as `to_dict` writes them. */
+  extensions: string[]
+  /**
+   * Always `false`: the constructor sets it so and nothing else touches it
+   * (`basic.py:2576` at 26.0.1 — "Accessed on DataToolParameter a lot, may
+   * want in future").
+   */
+  multiple: false
+  /**
+   * Per-request, per-account content the description endpoint strips as
+   * `withoutDatasetOptions`, declared because the raw answer carries it.
+   *
+   * Three lists and not a `data` parameter's four — no `ldda`: `to_dict`
+   * seeds exactly `{"hda": [], "hdca": [], "dce": []}` (`basic.py:2700` at
+   * 26.0.1) and appends only to `dce` and `hdca`, so `hda` never gains an
+   * entry at that release. Every list the recording carries is empty, so
+   * the entry shapes are read off the serializer's appends with `tags`
+   * and `column_definitions` trimmed, as `GalaxyDataToolParameter`'s
+   * `options` trims its own.
+   */
+  options: {
+    hda: never[]
+    hdca: { id: string, hid: number, name: string, src: 'hdca' }[]
+    dce: { id: string, hid: number, name: string, src: 'dce' }[]
+  }
+  /** The tool's `tag=`, nullable by construction (`input_source.get("tag")`). */
+  tag: string | null
 }
 
 export interface GalaxyFloatToolParameter extends BaseToolParameter {

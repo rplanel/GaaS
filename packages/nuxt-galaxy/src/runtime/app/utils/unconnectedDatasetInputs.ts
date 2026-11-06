@@ -1,4 +1,4 @@
-import type { GalaxyTool, WorkflowStepConnections, WorkflowToolParameters } from 'blendtype'
+import type { GalaxyDataCollectionToolParameter, GalaxyDataToolParameter, GalaxyTool, GalaxyToolParameters, WorkflowStepConnections, WorkflowToolParameters } from 'blendtype'
 import { isWorkflowRepeatInstanceValue, isWorkflowRuntimeValue } from 'blendtype'
 
 /**
@@ -27,13 +27,27 @@ export interface UnconnectedDatasetInput {
  * graph, so offer no widget" and "this is fed by the graph, and nothing is
  * feeding it" — and stated twice they drifted: the filter tested
  * `type !== 'data'` alone, so a `data_collection` parameter was at once given a
- * widget slot *and* reported as unconnected. `data_collection` is not in
- * `GalaxyToolParameterType` at all, which is why nothing caught it.
+ * widget slot *and* reported as unconnected, and nothing caught it because
+ * `data_collection` was in no type at all.
+ *
+ * It is now, and the agreement holds from both sides: the literal below
+ * is `satisfies`-checked against the dataset members of
+ * `GalaxyToolParameters`, which #114 declared `data_collection` for, so a
+ * name that is not a declared dataset parameter type does not compile —
+ * and the set's exact contents are pinned by test, so a declared dataset
+ * kind the set misses fails there. The type-level half of the same
+ * judgement is `ToolInputParameter`, the `Exclude<…, dataset inputs>` of
+ * `offeredToolInputs`.
  *
  * Galaxy's own list is `["data", "data_collection"]`, in the `is_data` test
  * both `add_dummy_datasets` and `ToolModule.execute`'s callback make.
  */
-export const DATASET_INPUT_TYPES: ReadonlySet<string> = new Set(['data', 'data_collection'])
+export const DATASET_INPUT_TYPES: ReadonlySet<string> = new Set(
+  ['data', 'data_collection'] as const satisfies readonly Extract<
+    GalaxyToolParameters,
+    GalaxyDataToolParameter | GalaxyDataCollectionToolParameter
+  >['type'][],
+)
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -140,10 +154,14 @@ function inputsOf(node: Record<string, unknown>): unknown[] {
  * definition instead would find the blueprint and have no idea how many of it
  * there are.
  *
- * `unknown` rather than `GalaxyToolParameters` for the same reason
+ * `unknown` rather than `GalaxyToolParameters`, for the same reason
  * `withoutDatasetOptions` is structural: a data parameter can sit inside a
- * conditional's case, a repeat block or a section, and only the first of
- * those three is in that union at all.
+ * conditional's case, a repeat block or a section, and reaching through
+ * the union would mean narrowing to each member's own spelling of
+ * "children" — a second copy of the dispatch this walk already is. The
+ * union has carried every kind it visits since #101, and `data_collection`
+ * since #114; it is the traversal's shape, not the union's coverage, that
+ * keeps the nodes untyped.
  */
 function walk(
   nodes: unknown[],
