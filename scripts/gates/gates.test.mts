@@ -133,22 +133,26 @@ describe('the reuse:lint job ADR 0007 promises', () => {
   const job = (name: string) =>
     read('.gitlab-ci.yml').split(new RegExp(`^${name}:\\n`, 'm'))[1]?.split(/^\S/m)[0] ?? ''
 
-  /** A block's `- if: …` rule conditions, in order. */
-  const conditions = (block: string) =>
-    [...block.matchAll(/^ {4}- if: (.+)$/gm)].map(([, condition]) => condition.trim())
+  /** A block's `rules:` lines, in order, `when:` included. */
+  const rules = (block: string) => {
+    const body = block.split(/^ {2}rules:\n/m)[1]?.split(/^ {2}\S/m)[0] ?? ''
+    return [...body.matchAll(/^ {4}(.+)$/gm)].map(([, line]) => line!.trim())
+  }
 
   it('exists', () => {
     assert.ok(job('reuse:lint'), 'no reuse:lint job in .gitlab-ci.yml')
   })
 
-  it('runs reuse lint in the test stage, in fsfe/reuse:6', () => {
+  it('runs reuse lint in the test stage, in fsfe/reuse:6, failing the pipeline', () => {
     const block = job('reuse:lint')
     assert.match(block, /^ {2}stage: test$/m)
     assert.match(block, /^ {2}image: fsfe\/reuse:6$/m)
     assert.match(block, /^ {2}script:\n {4}- reuse lint$/m)
+    // allow_failure would turn the job's findings into a warning
+    assert.doesNotMatch(block, /^ {2}allow_failure:/m)
   })
 
-  it('runs on the merge requests and default branch test:packages runs on', () => {
-    assert.deepEqual(conditions(job('reuse:lint')), conditions(job('test:packages')))
+  it('runs on the same rules as test:packages, `when:` lines included', () => {
+    assert.deepEqual(rules(job('reuse:lint')), rules(job('test:packages')))
   })
 })
