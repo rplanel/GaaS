@@ -96,6 +96,23 @@ test:gaas-cli:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
 
+# ADR 0007: every file names its copyright holder and licence, and a merge
+# request that leaves a file without a label fails here. The three
+# conditional-repeat-runtime files are the one deliberate gap: they are
+# re-recorded under #153, not labelled, so this job is red on any branch
+# that does not carry #153 — including a merge request for this job itself.
+# Merge #153 first.
+reuse:lint:
+  stage: test
+  image: fsfe/reuse:6
+  # A new push supersedes the run it interrupts.
+  interruptible: true
+  script:
+    - reuse lint
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
+
 publish:gaas-cli:
   stage: publish
   image: ghcr.io/astral-sh/uv:$UV_VERSION-python$PYTHON_VERSION-$BASE_LAYER

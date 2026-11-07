@@ -65,6 +65,10 @@ evlog. It logs through its own `BlendTypeLogger` context tag, which
 - Import from the installed packages, never from `repos/`.
 - Leave its files as they are: every checkout on the machine shares them.
 
+## Licence labels
+
+Every file's copyright holder and licence is declared once, in the root `REUSE.toml` (ADR 0007), and CI's `reuse:lint` job fails a merge request that leaves a file without a label. GaaS's own files need nothing: the first entry covers them. A file that is another project's work — a copied component, a vendored skill, a recorded Galaxy payload that is its author's — needs its own entry in `REUSE.toml`, naming its real authors and licence, even where its upstream says otherwise: the `vue` skill is CC-BY-4.0 though antfu/skills calls it MIT. A file that cannot be labelled is parked with an entry that names it but no `SPDX-` fields, last in `REUSE.toml`, which fails the job rather than passing the file as GaaS's.
+
 ## Domain
 
 `CONTEXT.md` is the glossary and `docs/adr/` holds the decisions; `docs/agents/domain.md` says how to use them. Name every user-visible concept with a glossary term. Where the glossary has no word, ask whether to add one to `CONTEXT.md`: review sends back a coined word.

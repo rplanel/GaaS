@@ -125,3 +125,30 @@ describe('CI and release:check run the same gates', () => {
     assert.match(read('docs/nuxt.config.ts'), /^\s*failOnError: true\s*$/m)
   })
 })
+
+describe('the reuse:lint job ADR 0007 promises', () => {
+  // ADR 0007 says a REUSE check runs on every merge request; #212 found the
+  // job missing while every other gate stayed green. #154 adds it.
+  /** A job's block of .gitlab-ci.yml, or '' when no such job. */
+  const job = (name: string) =>
+    read('.gitlab-ci.yml').split(new RegExp(`^${name}:\\n`, 'm'))[1]?.split(/^\S/m)[0] ?? ''
+
+  /** A block's `- if: …` rule conditions, in order. */
+  const conditions = (block: string) =>
+    [...block.matchAll(/^ {4}- if: (.+)$/gm)].map(([, condition]) => condition.trim())
+
+  it('exists', () => {
+    assert.ok(job('reuse:lint'), 'no reuse:lint job in .gitlab-ci.yml')
+  })
+
+  it('runs reuse lint in the test stage, in fsfe/reuse:6', () => {
+    const block = job('reuse:lint')
+    assert.match(block, /^ {2}stage: test$/m)
+    assert.match(block, /^ {2}image: fsfe\/reuse:6$/m)
+    assert.match(block, /^ {2}script:\n {4}- reuse lint$/m)
+  })
+
+  it('runs on the merge requests and default branch test:packages runs on', () => {
+    assert.deepEqual(conditions(job('reuse:lint')), conditions(job('test:packages')))
+  })
+})
