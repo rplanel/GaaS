@@ -196,6 +196,16 @@ describe('conditionalCaseInputs', () => {
     expect(conditionalCaseInputs(conflict, { duplicate_options: 'keep_first' })).toBeUndefined()
     expect(conditionalCaseInputs(conflict, null)).toBeUndefined()
   })
+
+  it('reads no case for a `__current_case__` that is not the number Galaxy wrote', () => {
+    // Hand-written: Galaxy writes `__current_case__` as an int
+    // (`grouping.py:746` at 22.05, `:776` at 26.1), so a string is state no
+    // widget modelled — reading it as a case index would name a case the
+    // tool never chose. This is where #112's pin on `__current_case__`
+    // lives now that the widget's declaration is the wide saved-value type
+    // (#182): the index is taken only as a number, and never coerced.
+    expect(conditionalCaseInputs(conflict, { __current_case__: '0' })).toBeUndefined()
+  })
 })
 
 describe('parametersSavedIn', () => {

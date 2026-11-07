@@ -1,19 +1,81 @@
 <script setup lang="ts">
-import type { GalaxyIntegerToolParameter } from 'blendtype'
-import { useVModel } from '@vueuse/core'
+import type { GalaxyIntegerToolParameter, WorkflowParameterValue } from 'blendtype'
 
 export interface GalaxyIntegerToolParameterProps
   extends GalaxyIntegerToolParameter {
-  modelValue: number
+  /**
+   * What the revision saved for this parameter, which is one value of
+   * `DescribedStep.tool_inputs` — and for an integer a **string**, on both
+   * releases: neither `IntegerToolParameter` nor `FloatToolParameter`
+   * overrides `to_json`, which is `unicodify(value)` (`basic.py:278-280` at
+   * 26.1; at 22.05 the inherited `SimpleTextToolParameter.to_json`, `:335-341`,
+   * same for a value that has one). So the recordings carry `n_perm` as `'5'`
+   * on step 4 of `ccqtl-today` and `dist_thresh` as `"4000"` on step 1 of
+   * `conditional-repeat-runtime`, and an integer nothing was saved for is
+   * `''` at 22.05, `null` at 26.1. Galaxy reads either spelling back through
+   * `to_python`, which is `int(value)`.
+   *
+   * Declared `number` until #112, so `<component :is>` — which checks no
+   * prop type (#111, the measurement on `Step.vue`'s `getComponent`) — was
+   * passing every recorded integer against a declaration the payloads
+   * contradict and nothing corrected.
+   *
+   * And wide on purpose, as the boolean's is (#111) and the section's and
+   * the conditional's are (#182): what a step hands a widget is decided by
+   * the step's saved state, and no narrower member is enforced at the
+   * `<component :is>` call site, so a declaration narrower than the
+   * saved-value type would be a promise nothing keeps.
+   */
+  modelValue: WorkflowParameterValue
   variant: 'form' | 'display'
 }
 const props = withDefaults(defineProps<GalaxyIntegerToolParameterProps>(), {
   optional: false,
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits<{ 'update:modelValue': [value: number | undefined] }>()
 const { min, max, label, variant } = props
-const proxyValue = useVModel(props, 'modelValue', emit)
 const { hint } = useGalaxyHint(props.help, props.argument)
+
+/**
+ * What the box holds: the number of the saved value when it has one, and
+ * nothing when it does not.
+ *
+ * `UInputNumber` declares `modelValue: number | null` (reka-ui's
+ * `NumberFieldRootProps`), so the saved string cannot be handed to it as it
+ * stands — and should not be, because reka-ui reads the 22.05 spelling of an
+ * unset integer, `''`, as a number: `isNaN('')` is `false`, since
+ * `Number('')` is `0`, so the box would show and submit a `0` the author
+ * never saved (#232). Whitespace reads the same way — `Number(' ')` is `0`
+ * too — and reka-ui's box takes any spelling `Number` parses: `'5.5'`,
+ * `'1e3'` and `'0x10'` all read as numbers, though Galaxy reads a saved
+ * integer back through `int(value)`, which refuses each of them. So the
+ * box takes only a decimal integer's spelling, the one `int(value)`
+ * accepts, with the whitespace around it set aside as `int` sets it aside
+ * too — and reads everything else as empty: the unset spellings (`''` at
+ * 22.05, `null` at 26.1), a bare `abc`, and the spellings that name a
+ * number Galaxy cannot use.
+ *
+ * Not one of `nuxt-galaxy`'s rules (#166) and not published by `blendtype`
+ * either: the plain box of the second UI shows a saved string as typed, so
+ * this is what this widget's box holds, not what a saved integer means. An
+ * edit is written back as reka-ui parses it — the number typed, or
+ * `undefined` for a box emptied, which the encoder leaves out so Galaxy
+ * substitutes the tool's own default (#187).
+ */
+const proxyValue = computed<number | null>({
+  get: () => {
+    const saved = props.modelValue
+    if (typeof saved === 'number')
+      return saved
+    if (typeof saved === 'string') {
+      const spelling = saved.trim()
+      if (/^[+-]?\d+$/.test(spelling))
+        return Number(spelling)
+    }
+    return null
+  },
+  set: value => emit('update:modelValue', value ?? undefined),
+})
 
 const sanitizedMin = computed(() => {
   if (min === null)
