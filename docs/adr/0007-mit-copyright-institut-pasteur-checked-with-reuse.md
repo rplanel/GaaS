@@ -26,7 +26,7 @@ Revisit trigger: a concrete reason to stop closed derivatives of GaaS, such as a
 ## Consequences
 
 - **The `vue` agent skill is labelled CC-BY-4.0 although antfu/skills calls it MIT.** It is generated from vuejs/docs, which is CC-BY-4.0, and a redistributor cannot relicense that. Do not "fix" the label to match upstream.
-- **A new third-party file fails CI** until `REUSE.toml` has an entry for it.
+- **A new third-party file's `REUSE.toml` entry is its author's responsibility; CI cannot catch its absence.** The catch-all entry labels a file no entry names as GaaS's, so a forgotten third-party entry passes `reuse:lint` wrongly labelled as GaaS's work. What the job pins is what `REUSE.toml` itself declares: a file parked at the end with an entry but no `SPDX-` fields fails it. (This line corrects its first wording, which claimed the missing entry fails CI — #235.)
 - **Package releases up to `0.0.4-beta.5` keep the old `LICENSE` line.** They stay MIT; only the holder named in their notice is stale.
 - **`conditional-repeat-runtime` is re-recorded from a Galaxy workflow rebuilt for GaaS**, with the same five steps and tools, shared publicly on usegalaxy.eu under MIT. No openly licensed Galaxy workflow on usegalaxy.eu or WorkflowHub had every shape its tests rely on.
 - **The other projects stay in git history**, which was not rewritten: the release tags npm publishing from the mirror depends on (ADR 0006) would have changed hash.
