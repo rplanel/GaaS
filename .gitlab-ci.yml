@@ -97,11 +97,10 @@ test:gaas-cli:
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
 
 # ADR 0007: every file names its copyright holder and licence, and a merge
-# request that leaves a file without a label fails here. The three
-# conditional-repeat-runtime files are the one deliberate gap: they are
-# re-recorded under #153, not labelled, so this job is red on any branch
-# that does not carry #153 — including a merge request for this job itself.
-# Merge #153 first.
+# request that leaves a file without a label fails here. Work already in
+# git history that cannot be labelled is parked at the end of REUSE.toml
+# with an entry but no SPDX fields, which fails the job rather than passing
+# it as GaaS's, until it is replaced.
 reuse:lint:
   stage: test
   image: fsfe/reuse:6
