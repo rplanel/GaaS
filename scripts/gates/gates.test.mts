@@ -143,13 +143,17 @@ describe('the reuse:lint job ADR 0007 promises', () => {
     assert.ok(job('reuse:lint'), 'no reuse:lint job in .gitlab-ci.yml')
   })
 
-  it('runs reuse lint in the test stage, in fsfe/reuse:6, failing the pipeline', () => {
+  it('runs reuse lint in the test stage, in fsfe/reuse:6, failing the pipeline and superseding the run it interrupts', () => {
     const block = job('reuse:lint')
     assert.match(block, /^ {2}stage: test$/m)
     assert.match(block, /^ {2}image: fsfe\/reuse:6$/m)
     assert.match(block, /^ {2}script:\n {4}- reuse lint$/m)
     // allow_failure would turn the job's findings into a warning
     assert.doesNotMatch(block, /^ {2}allow_failure:/m)
+    // both rules take a job-level `when:`, which neither overrides
+    assert.doesNotMatch(block, /^ {2}when:/m)
+    // without it, a superseded pipeline runs to completion
+    assert.match(block, /^ {2}interruptible: true$/m)
   })
 
   it('runs on the same rules as test:packages, `when:` lines included', () => {
