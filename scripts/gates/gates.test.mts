@@ -5,7 +5,9 @@
  * (#214, !226 R2–R6).
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
@@ -159,4 +161,201 @@ describe('the reuse:lint job ADR 0007 promises', () => {
   it('runs on the same rules as test:packages, `when:` lines included', () => {
     assert.deepEqual(rules(job('reuse:lint')), rules(job('test:packages')))
   })
+})
+
+describe('REUSE.toml labels every vendored skill directory', () => {
+  // Unlike an arbitrary copied file, a vendored skill is enumerable: it is
+  // always a directory under an `.agents/skills/` folder. The catch-all
+  // entry would pass `reuse:lint` over a skill whose entry is forgotten,
+  // wrongly labelling its author's work as GaaS's (#235, #236), so this
+  // comparison closes the one enumerable part of that risk.
+  //
+  // Skill directories GaaS wrote itself: the catch-all entry labels them
+  // rightly, so no override annotation names them (REUSE.toml's header).
+  const GAAS_OWN = [
+    '.agents/skills/endpoint-blast-radius',
+    '.agents/skills/gaas-cli-dev',
+  ]
+
+  /**
+   * The skill files `reuse lint` sees under `cwd`. `git ls-files` lists
+   * exactly what git tracks or would add; the disk also holds
+   * evlog-generated, gitignored skill folders (`.gitignore`) that
+   * `reuse lint` never reads, so a disk walk would fail a local run on a
+   * folder CI never sees. The pathspec keeps the listing to skill files:
+   * CI keeps the pnpm store inside its checkout (`.gitlab-ci.yml`'s
+   * `store-dir`), unignored, and listing it would overflow the buffer
+   * (`spawnSync git ENOBUFS`).
+   */
+  const listedSkillFiles = (cwd: string) =>
+    execFileSync(
+      'git',
+      ['ls-files', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.agents/skills/**'],
+      { cwd, encoding: 'utf8' },
+    ).split('\n').filter(Boolean)
+
+  /**
+   * The skill files grouped by the skill directory each is under; a file
+   * a skills folder holds directly is a group of its own, so the check
+   * demands an annotation for it too — every child of `.agents/skills/`,
+   * a directory or a file (#236). A file in no skills folder is left
+   * out of the groups.
+   */
+  const grouped = (files: string[]): [dir: string, files: string[]][] => {
+    const groups = new Map<string, string[]>()
+    for (const file of files) {
+      const dir = file.match(/^((?:.*\/)?\.agents\/skills\/[^/]+)(?:\/.*)?$/)?.[1]
+      if (dir)
+        groups.set(dir, [...groups.get(dir) ?? [], file])
+    }
+    return [...groups]
+      .map(([dir, files]) => [dir, files.sort()] as [string, string[]])
+      .sort(([a], [b]) => a.localeCompare(b))
+  }
+  const skillFiles = grouped(listedSkillFiles(ROOT))
+
+  /** The path globs of a REUSE.toml's `precedence = "override"` annotations. */
+  const annotationGlobs = (toml: string) =>
+    toml
+      .split(/^\[\[annotations\]\]\n/m)
+      .slice(1)
+      .filter(block => /^precedence = "override"$/m.test(block))
+      .flatMap((block) => {
+        const array = block.split(/^path = \[\n/m)[1]?.split(/^\]/m)[0]
+        if (array)
+          // only a line's first quoted string counts, so a commented-out
+          // entry — `# "…"` — does not
+          return [...array.matchAll(/^\s*"([^"]+)"/gm)].map(([, glob]) => glob!)
+        return [...block.matchAll(/^path = "([^"]+)"$/gm)].map(([, glob]) => glob!)
+      })
+  const overrideGlobs = annotationGlobs(read('REUSE.toml'))
+
+  /**
+   * A REUSE.toml glob, matched whole against a workspace path: `**`
+   * spans directories, `*` stays in one. Nothing else is special to
+   * REUSE's globs, so `?` and every other character are literal.
+   */
+  const matchesGlob = (glob: string, path: string) => {
+    // One left-to-right pass: the constructs a `**` expands to contain `*`
+    // themselves, so translating them in sequence would re-scan them.
+    const pattern = glob.replace(/\*\*\/|\*\*|\*|[^*]+/g, token => token === '**/'
+      ? '(?:.*/)?'
+      : token === '**'
+        ? '.*'
+        : token === '*'
+          ? '[^/]*'
+          : token.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+    return new RegExp(`^${pattern}$`).test(path)
+  }
+
+  /**
+   * The first file of a skill that no override glob labels, `undefined`
+   * when every file is labelled.
+   */
+  const unlabelled = (globs: string[], files: string[]) =>
+    files.find(file => !globs.some(glob => matchesGlob(glob, file)))
+
+  it('lists skill directories from the files git sees', () => {
+    assert.ok(
+      skillFiles.some(([dir]) => dir.startsWith('.agents/skills/')),
+      'no skill directory found under .agents/skills/, where the skills CLI installs them',
+    )
+    assert.ok(
+      skillFiles.some(([dir]) => !dir.startsWith('.agents/skills/')),
+      'no skill directory found outside the root .agents/skills/, where packages vendor their own',
+    )
+  })
+
+  it('lists an untracked skill file, and neither a gitignored skill nor a non-skill file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gates-skill-files-'))
+    try {
+      execFileSync('git', ['init'], { cwd: dir })
+      mkdirSync(join(dir, '.agents/skills/fake-vendored-skill'), { recursive: true })
+      writeFileSync(join(dir, '.agents/skills/fake-vendored-skill/SKILL.md'), '#')
+      // a gitignored skill folder, and a file that is no skill, stay out
+      writeFileSync(join(dir, '.gitignore'), 'fake-ignored-skill/\n')
+      mkdirSync(join(dir, '.agents/skills/fake-ignored-skill'), { recursive: true })
+      writeFileSync(join(dir, '.agents/skills/fake-ignored-skill/SKILL.md'), '#')
+      writeFileSync(join(dir, 'README.md'), '#')
+      assert.deepEqual(
+        listedSkillFiles(dir),
+        ['.agents/skills/fake-vendored-skill/SKILL.md'],
+        'git ls-files lists the wrong files for reuse lint to read',
+      )
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('groups a file a skills folder holds directly', () => {
+    assert.deepEqual(
+      grouped([
+        '.agents/skills/single-file-skill.md',
+        'packages/ui/.agents/skills/nuxt-ui/SKILL.md',
+        'packages/ui/.agents/skills/nuxt-ui/references/button.md',
+        'docs/content/index.md',
+      ]),
+      [
+        ['.agents/skills/single-file-skill.md', ['.agents/skills/single-file-skill.md']],
+        ['packages/ui/.agents/skills/nuxt-ui', ['packages/ui/.agents/skills/nuxt-ui/SKILL.md', 'packages/ui/.agents/skills/nuxt-ui/references/button.md']],
+      ],
+    )
+  })
+
+  it('every declared GaaS-own skill is in the files git sees', () => {
+    for (const own of GAAS_OWN)
+      assert.ok(skillFiles.some(([dir]) => dir === own), `${own} is declared GaaS's own skill but the files git sees do not show it`)
+  })
+
+  it('leaves the catch-all out: no override glob matches a made-up skill', () => {
+    assert.ok(
+      overrideGlobs.every(glob => !matchesGlob(glob, '.agents/skills/zz-made-up-skill/SKILL.md')),
+      'an override glob matches a made-up skill path, so the annotations pin no real skill',
+    )
+  })
+
+  it('matches REUSE globs without crossing what their `*` cannot span', () => {
+    assert.ok(matchesGlob('a/*', 'a/b'))
+    assert.ok(!matchesGlob('a/*', 'a/b/c'), '`*` spans directories')
+    assert.ok(!matchesGlob('a/*', 'ab'), '`*` crosses a segment boundary without a `/`')
+    assert.ok(matchesGlob('.x/**', '.x/SKILL.md'))
+    assert.ok(!matchesGlob('.x/**', 'xx/SKILL.md'), '`.` acts as a regex wildcard')
+    assert.ok(matchesGlob('a+b/**', 'a+b/SKILL.md'))
+    assert.ok(!matchesGlob('a+b/**', 'ab/SKILL.md'), '`+` acts as a regex quantifier')
+    assert.ok(!matchesGlob('a/**', 'a'), 'a trailing `/**` labels only what is under the path')
+    assert.ok(matchesGlob('a?b/**', 'a?b/SKILL.md'))
+    assert.ok(!matchesGlob('a?b/**', 'axb/SKILL.md'), '`?` is a wildcard')
+  })
+
+  it('a glob naming only the folder labels none of its files', () => {
+    const files = ['.agents/skills/pnpm/SKILL.md', '.agents/skills/pnpm/references/best-practices-ci.md']
+    assert.ok(unlabelled(['.agents/skills/pnpm/**'], files) === undefined)
+    assert.ok(unlabelled(['.agents/skills/pnpm'], files) !== undefined, 'the folder path alone is treated as a label')
+    assert.ok(unlabelled(['.agents/skills/pnp*'], files) !== undefined, '`*` matches into the file path')
+    assert.ok(unlabelled(['.agents/skills/pnpm/*'], files) !== undefined, '`*` spans into a nested file')
+  })
+
+  it('a commented-out array entry labels nothing', () => {
+    const toml = [
+      '[[annotations]]',
+      'path = [',
+      '  ".agents/skills/a/**",',
+      '  # ".agents/skills/b/**",',
+      ']',
+      'precedence = "override"',
+      '',
+    ].join('\n')
+    assert.deepEqual(annotationGlobs(toml), ['.agents/skills/a/**'])
+  })
+
+  for (const [skillDir, files] of skillFiles) {
+    it(`${skillDir} is labelled by an override annotation, or is GaaS's skill`, () => {
+      const file = unlabelled(overrideGlobs, files)
+      assert.ok(
+        file === undefined || GAAS_OWN.includes(skillDir),
+        `${file} is matched by no override annotation, so reuse:lint would pass it labelled only as GaaS's work by the catch-all (#235): give ${skillDir} an entry in REUSE.toml, or declare it GaaS's own here`,
+      )
+    })
+  }
 })
