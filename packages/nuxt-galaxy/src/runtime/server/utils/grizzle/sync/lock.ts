@@ -8,6 +8,16 @@ export class SyncLockError extends Data.TaggedError('SyncLockError')<{
   readonly message: string
 }> {}
 
+/**
+ * Another sync holds the analysis's lock (#238). A typed error rather than a
+ * quiet success, so the task can count the analysis as skipped instead of
+ * syncing it — and so nothing downstream mistakes a held lock for a failure
+ * that needs a backoff.
+ */
+export class SyncLockHeld extends Data.TaggedError('SyncLockHeld')<{
+  readonly analysisId: string
+}> {}
+
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }

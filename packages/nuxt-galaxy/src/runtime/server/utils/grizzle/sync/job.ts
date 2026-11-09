@@ -8,6 +8,7 @@ import { Data, Effect } from 'effect'
 
 export class SyncJobError extends Data.TaggedError('SyncJobError')<{
   readonly message: string
+  readonly cause?: unknown
 }> {}
 
 /** The columns of a recorded job row a re-sync compares against Galaxy. */
@@ -161,8 +162,12 @@ export function syncJobEffect(
           }),
         ),
         Effect.mapError(error =>
+          // The cause rides along: a timed-out Galaxy call keeps its
+          // `TimeoutException` under the domain error, and the backoff
+          // decision walks that chain (#238).
           new SyncJobError({
             message: `Failed to fetch job from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
+            cause: error,
           }),
         ),
         Effect.provide(galaxyLayer),

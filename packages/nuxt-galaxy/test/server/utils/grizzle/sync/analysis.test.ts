@@ -4,12 +4,13 @@ import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
 import { Cause, Effect, Exit, Fiber, HashMap, Layer, Logger, LogLevel } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { syncJobEffect } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
+import { syncJobEffect, SyncJobError } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import {
   acquireSyncLock,
   releaseSyncLock,
+  SyncLockHeld,
 } from '../../../../../src/runtime/server/utils/grizzle/sync/lock'
-import { syncOutputDatasetEffect } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
+import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
 import { createFailingGalaxyLayer, createMockGalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer } from '../../../fixtures'
 
 // Sibling helpers are imported from the implementation under test.
@@ -17,7 +18,10 @@ const { syncAnalysisEffect, isTransientError } = await import(
   '../../../../../src/runtime/server/utils/grizzle/sync/analysis',
 )
 
-vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/lock', () => ({
+// The two lock round trips are doubled; the error classes stay real, since
+// what the task and the pipeline read off a refused lock is their type.
+vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/lock', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../../src/runtime/server/utils/grizzle/sync/lock')>(),
   acquireSyncLock: vi.fn<typeof acquireSyncLock>(),
   releaseSyncLock: vi.fn<typeof releaseSyncLock>(),
 }))
@@ -30,7 +34,8 @@ vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/job', async import
   syncJobEffect: vi.fn<typeof syncJobEffect>(),
 }))
 
-vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/output', () => ({
+vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/output', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../../src/runtime/server/utils/grizzle/sync/output')>(),
   syncOutputDatasetEffect: vi.fn<typeof syncOutputDatasetEffect>(),
 }))
 
@@ -155,9 +160,9 @@ const galaxyInvocationId = 'galaxy-invocation-1'
 const LOCKED_AT = '2026-11-09T09:15:29.123456+00:00'
 
 const defaultSyncConfig = {
-  lockTtlSeconds: 900,
+  lockTtlSeconds: 420,
   batchSize: 20,
-  maxRetries: 3,
+  analysisTimeoutSeconds: 300,
   retryBaseDelayMs: 200,
   retryMaxDelayMs: 2000,
 }
@@ -179,33 +184,7 @@ function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
       ),
     ),
     getCount: () => callCount,
-    /** When each request was sent, for the retry waits the schedule makes (#247). */
-    sentAt: () => sentAt,
   }
-}
-
-function createRetryingRoutedGalaxyLayer(
-  routes: Record<string, (unknown | Error)[]>,
-) {
-  const counters: Record<string, number> = {}
-  return Layer.effect(
-    bt.GalaxyFetch,
-    Effect.sync(() =>
-      (async (url: string) => {
-        for (const [pattern, responses] of Object.entries(routes)) {
-          if (url.includes(pattern)) {
-            const index = counters[pattern] ?? 0
-            counters[pattern] = index + 1
-            const response = responses[Math.min(index, responses.length - 1)]
-            if (response instanceof Error)
-              throw response
-            return response
-          }
-        }
-        throw new Error(`No mock route for URL: ${url}`)
-      }) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
-    ),
-  )
 }
 
 const baseAnalysisRow = {
@@ -304,14 +283,23 @@ describe('syncAnalysisEffect', () => {
     }
   }
 
-  it('skips when lock cannot be acquired', async () => {
+  it('fails with SyncLockHeld when the lock is held elsewhere, releasing nothing', async () => {
     vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(null))
     const supabase = createMockSupabase()
     const layer = createMockGalaxyLayer(scheduledInvocation)
 
-    await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+    const result = await Effect.runPromise(
+      syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+    )
 
-    expect(acquireSyncLock).toHaveBeenCalledWith(supabase, analysisId, 900)
+    expect(Exit.isFailure(result)).toBe(true)
+    const failure = Exit.match(result, {
+      onFailure: cause => Cause.squash(cause),
+      onSuccess: () => new Error('the attempt unexpectedly succeeded'),
+    })
+    expect(failure).toBeInstanceOf(SyncLockHeld)
+
+    expect(acquireSyncLock).toHaveBeenCalledWith(supabase, analysisId, 420)
     expect(releaseSyncLock).not.toHaveBeenCalled()
     expect(supabase.__calls.from).toBeUndefined()
   })
@@ -1148,37 +1136,7 @@ describe('syncAnalysisEffect', () => {
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
-  it('retries on transient Galaxy error and succeeds when the next attempt recovers', async () => {
-    const completedInvocation: bt.GalaxyInvocation = {
-      ...scheduledInvocation,
-      state: 'completed',
-      steps: [],
-    }
-    const layer = createRetryingRoutedGalaxyLayer({
-      [`api/invocations/${galaxyInvocationId}`]: [new Error('Service Unavailable'), completedInvocation],
-    })
-    const supabase = createMockSupabase({
-      analysisSelectResult: { data: baseAnalysisRow, error: null },
-    })
-
-    await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
-
-    const { __calls: calls } = supabase
-    expect(calls.update).toContainEqual([
-      {
-        state: 'completed',
-        invocation: completedInvocation,
-        is_sync: true,
-        stderr: null,
-        sync_attempts: 0,
-        last_sync_error_at: null,
-        next_sync_at: null,
-      },
-    ])
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
-  })
-
-  it('fails after maxRetries + 1 attempts when Galaxy keeps returning transient errors', async () => {
+  it('fails after a single attempt when Galaxy keeps answering transient errors', async () => {
     const { layer, getCount } = createRetryingGalaxyLayer([
       new Error('Service Unavailable'),
     ])
@@ -1188,46 +1146,11 @@ describe('syncAnalysisEffect', () => {
 
     await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Galaxy service is unavailable')
 
-    expect(getCount()).toBe(defaultSyncConfig.maxRetries + 1)
+    // One run is one attempt (#238): the in-run retry is gone. The plain
+    // error carries no status code either, so blendtype's per-call retry
+    // leaves it alone — one request, and the run fails.
+    expect(getCount()).toBe(1)
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
-  })
-
-  // #247. The waits the in-run retry schedule makes, pinned. The attempt
-  // count test above passes while every wait is 0 ms, which is what a
-  // mechanical rename of the v3 `Schedule.delayed` to v4's `modifyDelay`
-  // silently produces: the v4 callback receives a metadata object, not a
-  // duration, so the clamp reads `Math.min(undefined, …)` and waits nothing.
-  // The cap is `retryMaxDelayMs`'s clamp, pinned with a config where it
-  // binds: 200/400 from the exponential, then 500 rather than 800. The
-  // bounds leave room for a loaded machine's overshoot; a 0 ms wait fails
-  // every lower bound, the uncapped third wait (800 ms) fails the last
-  // upper one, a doubled base (400 ms on the first wait) fails the first,
-  // and a schedule that reaches the cap early (×1.5: 300/500/500) fails
-  // the second, whose bound sits under the cap.
-  it('waits about 200, 400 and the capped 500 ms between its four attempts', async () => {
-    const layer = createRetryingGalaxyLayer([new Error('Service Unavailable')])
-    const supabase = createMockSupabase({
-      analysisSelectResult: { data: baseAnalysisRow, error: null },
-    })
-
-    await expect(Effect.runPromise(syncAnalysisEffect(
-      analysisId,
-      ownerId,
-      supabase,
-      layer.layer,
-      { ...defaultSyncConfig, retryMaxDelayMs: 500 },
-    ))).rejects.toThrow('Galaxy service is unavailable')
-
-    const sentAt = layer.sentAt()
-    expect(sentAt).toHaveLength(4)
-    const waits = sentAt.slice(1).map((sent, index) => sent - sentAt[index]!)
-    const [first, second, third] = waits
-    expect(first).toBeGreaterThanOrEqual(100)
-    expect(first).toBeLessThanOrEqual(350)
-    expect(second).toBeGreaterThanOrEqual(300)
-    expect(second).toBeLessThanOrEqual(480)
-    expect(third).toBeGreaterThanOrEqual(400)
-    expect(third).toBeLessThanOrEqual(700)
   })
 
   it('does not retry when the analysis row is missing and does not update sync_attempts', async () => {
@@ -1269,7 +1192,7 @@ describe('syncAnalysisEffect', () => {
     ])
   })
 
-  it('increments sync_attempts and schedules next_sync_at after retries are exhausted', async () => {
+  it('increments sync_attempts and schedules next_sync_at after a failed transient attempt', async () => {
     const before = Date.now()
     const rowWithAttempts = { ...baseAnalysisRow, sync_attempts: 2 }
     const supabase = createMockSupabase({
@@ -1301,13 +1224,13 @@ describe('syncAnalysisEffect', () => {
     const supabase = createMockSupabase()
     const layer = createMockGalaxyLayer(scheduledInvocation)
 
-    await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit))).resolves.toSatisfy(Exit.isFailure)
 
     const { __calls: calls } = supabase
     expect(calls.update).toBeUndefined()
   })
 
-  it('retries on GalaxyApiError statusCode 503 and exhausts retries, incrementing sync_attempts', async () => {
+  it('saves a backoff when Galaxy answers 503, incrementing sync_attempts', async () => {
     const supabase = createMockSupabase({
       analysisSelectResult: { data: baseAnalysisRow, error: null },
     })
@@ -1479,51 +1402,6 @@ describe('syncAnalysisEffect', () => {
       ])
     })
 
-    it('keeps its bound at a retrying run\'s first attempt, so a request made between attempts survives the whole run', async () => {
-      const supabase = createMockSupabase({
-        analysisSelectResult: { data: baseAnalysisRow, error: null },
-      })
-      // The first attempt answers the fixed lock instant, the second one a
-      // later moment — so the bound, which must be the first attempt's
-      // answer by its exact value (R11), also catches a per-attempt reset
-      // (R4) and a bound taken from the app server's clock (R11).
-      vi.mocked(acquireSyncLock).mockClear()
-      vi.mocked(acquireSyncLock)
-        .mockImplementationOnce(() => Effect.succeed(LOCKED_AT))
-        .mockImplementationOnce(() => Effect.succeed(new Date().toISOString()))
-      let fetches = 0
-      let requestedBetweenAttempts: string | null = null
-      const layer = Layer.effect(
-        bt.GalaxyFetch,
-        Effect.sync(() =>
-          (async () => {
-            fetches++
-            if (fetches === 1) {
-              // The user asks for a sync while the first attempt fails:
-              // between this attempt's lock and the next one's.
-              requestedBetweenAttempts = new Date().toISOString()
-              throw new Error('Service Unavailable')
-            }
-            return scheduledInvocation
-          }) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
-        ),
-      )
-
-      await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
-
-      expect(vi.mocked(acquireSyncLock)).toHaveBeenCalledTimes(2)
-      const bounds = clearBounds(supabase.__calls)
-      expect(bounds).toHaveLength(1)
-      // The bound is the first attempt's lock answer, by its exact value:
-      // the second attempt re-locked later, the app clock says nothing —
-      // one run, one request, one clear.
-      expect(bounds[0]![1]).toBe(LOCKED_AT)
-      // The request made between the attempts is later than that first
-      // lock, so it survives the whole run.
-      const bound = new Date(bounds[0]![1] as string).getTime()
-      expect(bound).toBeLessThanOrEqual(new Date(requestedBetweenAttempts!).getTime())
-    })
-
     it('is not cleared when the attempt dies mid-sync', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
@@ -1565,6 +1443,82 @@ describe('syncAnalysisEffect', () => {
       expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
     })
   })
+
+  describe('the analysis time limit and the scoped lock (#238)', () => {
+    it('fails an analysis that outlives its time limit, releasing the lock and saving a backoff', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      // A Galaxy that never answers: the attempt hangs on the invocation
+      // fetch, with no per-call timeout of its own to end the hang — only
+      // the analysis's time limit can.
+      const layer = Layer.effect(
+        bt.GalaxyFetch,
+        Effect.sync(() =>
+          (async () => await new Promise<never>(() => {})) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
+        ),
+      )
+
+      const result = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layer,
+        { ...defaultSyncConfig, analysisTimeoutSeconds: 0.05 },
+      ).pipe(Effect.exit))
+
+      expect(Exit.isFailure(result)).toBe(true)
+      const failure = Exit.match(result, {
+        onFailure: cause => Cause.squash(cause),
+        onSuccess: () => new Error('the attempt unexpectedly succeeded'),
+      })
+      expect(failure).toBeInstanceOf(Cause.TimeoutException)
+
+      // The time limit wraps the scoped body, so the scope closed — the
+      // lock's finalizer ran, with the token it took — before the failure
+      // surfaced.
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
+      const { __calls: calls } = supabase
+      // A timed-out analysis counts as a failed attempt: a timeout is
+      // transient, so a backoff is saved for the next run …
+      const attemptUpdate = callsTo(calls, 'update').find((call) => {
+        const payload = call[0] as Record<string, unknown>
+        return payload && Object.prototype.hasOwnProperty.call(payload, 'sync_attempts')
+      })
+      expect(attemptUpdate).toBeDefined()
+      expect((attemptUpdate![0] as Record<string, unknown>).sync_attempts).toBe(1)
+      // … and the attempt had held the lock, so its request is spent.
+      expect(calls.update).toContainEqual([{ sync_requested_at: null }])
+    })
+
+    it('waits out an interruption that lands while the lock is being acquired, then releases the lock it took', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(scheduledInvocation)
+      let resolveAcquire!: (lockedAt: Effect.Effect<string | null, never, never>) => void
+      let acquireStarted = false
+      vi.mocked(acquireSyncLock).mockImplementationOnce(() =>
+        Effect.async<string | null>((resume) => {
+          acquireStarted = true
+          resolveAcquire = resume
+        }),
+      )
+
+      const fiber = Effect.runFork(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+      await vi.waitFor(() => expect(acquireStarted).toBe(true))
+      // The interruption lands while the acquisition is still hanging.
+      const interrupted = Effect.runPromise(Fiber.interrupt(fiber))
+      await new Promise(resolve => setTimeout(resolve, 25))
+      resolveAcquire(Effect.succeed(LOCKED_AT))
+      await interrupted
+
+      // `Effect.acquireRelease` runs the acquisition uninterruptibly: the
+      // interruption waited for it, and once it answered, the release the
+      // scope registered ran with the token — no lock left to its lease.
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
+    })
+  })
 })
 
 describe('isTransientError', () => {
@@ -1583,5 +1537,39 @@ describe('isTransientError', () => {
     expect(isTransientError(new Error('Too Many Requests'))).toBe(true)
     expect(isTransientError(new Error('network error'))).toBe(true)
     expect(isTransientError(new Error('permanent failure'))).toBe(false)
+  })
+
+  it('treats a timed-out analysis as transient, by the failure itself', () => {
+    expect(isTransientError(new Cause.TimeoutException())).toBe(true)
+  })
+
+  it('treats a timed-out call as transient, by the TimeoutException under its domain error', () => {
+    // A per-call timeout surfaces as the operation's own domain error with
+    // the TimeoutException as its cause, so the walk down the cause chain is
+    // what must find it (#238).
+    const timedOutCall = new Error('Galaxy did not answer within 60 s', {
+      cause: new Cause.TimeoutException(),
+    })
+    expect(isTransientError(timedOutCall)).toBe(true)
+  })
+
+  it('treats a timed-out job fetch as transient, by the cause a SyncJobError keeps', () => {
+    // The job path wraps a Galaxy failure in a SyncJobError: only the
+    // cause it keeps says the call timed out, so a backoff is saved (#238).
+    const timedOutFetch = new SyncJobError({
+      message: 'Failed to fetch job from Galaxy: Galaxy did not answer within 60 s',
+      cause: new Cause.TimeoutException(),
+    })
+    expect(isTransientError(timedOutFetch)).toBe(true)
+    expect(isTransientError(new SyncJobError({ message: 'Failed to update job: boom' }))).toBe(false)
+  })
+
+  it('treats a timed-out dataset fetch or download as transient, by the cause a SyncOutputError keeps', () => {
+    const timedOutDownload = new SyncOutputError({
+      message: 'Failed to download dataset stream from Galaxy: Galaxy did not answer within 60 s',
+      cause: new Cause.TimeoutException(),
+    })
+    expect(isTransientError(timedOutDownload)).toBe(true)
+    expect(isTransientError(new SyncOutputError({ message: 'History 42 not found' }))).toBe(false)
   })
 })

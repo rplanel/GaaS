@@ -42,12 +42,33 @@ describe('module task registration', () => {
     await expect(loadModuleConfig({ syncBatchSize: 0 })).rejects.toThrow('syncBatchSize must be positive')
   })
 
-  it('rejects negative syncMaxRetries', async () => {
-    await expect(loadModuleConfig({ syncMaxRetries: -1 })).rejects.toThrow('syncMaxRetries must be non-negative')
-  })
-
   it('rejects non-positive syncLockTtlSeconds', async () => {
     await expect(loadModuleConfig({ syncLockTtlSeconds: 0 })).rejects.toThrow('syncLockTtlSeconds must be positive')
+  })
+
+  it('rejects non-positive syncCallTimeoutSeconds', async () => {
+    // Effect reads a duration of zero or less as zero, so a non-positive
+    // limit would fail every call at once (#238).
+    await expect(loadModuleConfig({ syncCallTimeoutSeconds: 0 })).rejects.toThrow('syncCallTimeoutSeconds must be positive')
+  })
+
+  it('rejects non-positive syncAnalysisTimeoutSeconds', async () => {
+    await expect(loadModuleConfig({ syncAnalysisTimeoutSeconds: 0 })).rejects.toThrow('syncAnalysisTimeoutSeconds must be positive')
+  })
+
+  it('rejects a syncAnalysisTimeoutSeconds that reaches the lease', async () => {
+    // A sync that outlived its lease would release a lock another sync now
+    // holds (#238), so the analysis timeout must stay below it.
+    await expect(loadModuleConfig({ syncLockTtlSeconds: 300, syncAnalysisTimeoutSeconds: 300 })).rejects.toThrow('syncAnalysisTimeoutSeconds must be below syncLockTtlSeconds')
+  })
+
+  it('rejects a syncCallTimeoutSeconds above the analysis timeout', async () => {
+    await expect(loadModuleConfig({ syncCallTimeoutSeconds: 301, syncAnalysisTimeoutSeconds: 300 })).rejects.toThrow('syncCallTimeoutSeconds must not exceed syncAnalysisTimeoutSeconds')
+  })
+
+  it('accepts a syncCallTimeoutSeconds equal to the analysis timeout', async () => {
+    const nitro = await loadModuleConfig({ syncCallTimeoutSeconds: 300, syncAnalysisTimeoutSeconds: 300 })
+    expect(nitro.experimental?.tasks).toBe(true)
   })
 
   it('rejects negative syncRetryBaseDelayMs', async () => {

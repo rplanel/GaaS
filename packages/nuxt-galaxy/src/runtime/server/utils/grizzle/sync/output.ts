@@ -10,6 +10,7 @@ import { uploadStreamToStorage } from '../supabase'
 
 export class SyncOutputError extends Data.TaggedError('SyncOutputError')<{
   readonly message: string
+  readonly cause?: unknown
 }> {}
 
 async function updateStorageObjectOwner(
@@ -101,8 +102,12 @@ export function syncOutputDatasetEffect(
       .getDatasetEffect(galaxyDatasetId, historyGalaxyId)
       .pipe(
         Effect.mapError(error =>
+          // The cause rides along: a timed-out Galaxy call keeps its
+          // `TimeoutException` under the domain error, and the backoff
+          // decision walks that chain (#238).
           new SyncOutputError({
             message: `Failed to fetch dataset from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
+            cause: error,
           }),
         ),
         Effect.provide(galaxyLayer),
@@ -138,8 +143,11 @@ export function syncOutputDatasetEffect(
               }),
             ),
             Effect.mapError(error =>
+              // The cause rides along, as above: a timed-out download
+              // keeps its `TimeoutException` under the domain error (#238).
               new SyncOutputError({
                 message: `Failed to download dataset stream from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
+                cause: error,
               }),
             ),
             Effect.provide(galaxyLayer),

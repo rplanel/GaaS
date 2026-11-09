@@ -2,10 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
-import { Data, Duration, Effect, Schedule } from 'effect'
+import { Cause, Data, Duration, Effect } from 'effect'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, isInvocationTerminalState } from '../analysisMonitoring'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
-import { acquireSyncLock, releaseSyncLock } from './lock'
+import { acquireSyncLock, releaseSyncLock, SyncLockHeld } from './lock'
 import { syncOutputDatasetEffect } from './output'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
@@ -18,8 +18,11 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
 export interface SyncConfig {
   lockTtlSeconds: number
   batchSize: number
-  maxRetries: number
+  /** One analysis's time limit, in seconds (#238): refused by setup unless below `lockTtlSeconds`. */
+  analysisTimeoutSeconds: number
+  /** Read only by the saved backoff until #240. */
   retryBaseDelayMs: number
+  /** Read only by the saved backoff until #240. */
   retryMaxDelayMs: number
 }
 
@@ -27,7 +30,35 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * Whether a `TimeoutException` sits anywhere in the error's cause chain: a
+ * timed-out call carries one under its domain error, a timed-out analysis
+ * is one itself.
+ */
+function hasTimedOut(error: unknown): boolean {
+  // The guard keeps a cause cycle from spinning; a real chain is short.
+  let current: unknown = error
+  for (let depth = 0; current !== null && current !== undefined && depth < 10; depth++) {
+    if (Cause.isTimeoutException(current)) {
+      return true
+    }
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
+/**
+ * Whether a failure is one a later run may get over on its own. It decides
+ * one thing only (#238): whether a failure saves a backoff, which the next
+ * run reads. A timed-out call or analysis counts, by its cause rather than
+ * by anything its message says; so do the 503/429 Galaxy answers while
+ * overloaded. #240 makes every failure back off and deletes this predicate.
+ */
 export function isTransientError(error: unknown): boolean {
+  if (hasTimedOut(error)) {
+    return true
+  }
+
   const statusCode = bt.extractStatusCode(error)
   if (statusCode === 503 || statusCode === 429) {
     return true
@@ -305,37 +336,49 @@ export function syncAnalysisEffect(
 ) {
   let currentAnalysis: { sync_attempts: number } | null = null
   /**
-   * When this run's first attempt took the lock — `acquire_sync_lock`'s
-   * `locked_at`, the raw PostgREST string from the database's clock — set
-   * once the lock is acquired: the bound the request clear compares against,
-   * so a request made during the sync — after this moment — survives it and
-   * the next run reads it. `null` until the lock is held, which is also what
-   * keeps a lock-not-acquired run from clearing anything. It never passes
-   * through `Date`: microseconds are what make the token match the row.
+   * When this attempt took the lock — `acquire_sync_lock`'s `locked_at`,
+   * the raw PostgREST string from the database's clock (#238): the bound
+   * the request clear compares against, so a request made during the sync —
+   * after this moment — survives it and the next run reads it. `null` until
+   * the lock is held, which is also what keeps a lock-not-acquired run from
+   * clearing anything. It never passes through `Date`: microseconds are
+   * what make the token match the row.
    */
   let attemptStartedAt: string | null = null
-  return Effect.gen(function* () {
-    yield* Effect.logDebug('starting analysis')
-    const lockedAt = yield* acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds)
-    yield* Effect.logDebug('lock acquired', { lockedAt })
-    if (!lockedAt) {
-      return
-    }
-    // The first attempt of this run fixes the bound: a retried attempt is
-    // the same sync run, so a request made during any of its attempts
-    // survives the whole run. Both `locked_at` and `sync_requested_at` are
-    // stamped by the database's clock, so no app-server skew can blur the
-    // "made during the sync" boundary (R7).
-    if (!attemptStartedAt) {
-      attemptStartedAt = lockedAt
-    }
-    yield* Effect.addFinalizer(() =>
+
+  /**
+   * The lock is a scoped resource (#238): `Effect.acquireRelease` runs the
+   * acquisition uninterruptibly and registers the release with it, so an
+   * interruption — the per-analysis timeout, a shutdown — cannot land between
+   * taking the lock and registering its release, which leaked the lock for
+   * its whole lease. A lock held elsewhere fails as `SyncLockHeld`, so the
+   * task counts the analysis as skipped rather than synced.
+   */
+  const lock = Effect.acquireRelease(
+    acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds).pipe(
+      Effect.flatMap(lockedAt =>
+        lockedAt === null
+          ? Effect.fail(new SyncLockHeld({ analysisId: String(analysisId) }))
+          : Effect.succeed(lockedAt)),
+    ),
+    (lockedAt, _exit) =>
       releaseSyncLock(supabase, analysisId, lockedAt).pipe(
         Effect.catchAll(error =>
           Effect.logError('failed to release sync lock', { message: error.message }),
         ),
       ),
-    )
+  )
+
+  return Effect.gen(function* () {
+    yield* Effect.logDebug('starting analysis')
+    const lockedAt = yield* lock
+    // One run is one attempt (#238), so the attempt's own `locked_at` is
+    // the run's bound: a request made during the sync — after this moment —
+    // survives it, and the next run reads it. Both `locked_at` and
+    // `sync_requested_at` are stamped by the database's clock, so no
+    // app-server skew can blur the "made during the sync" boundary (R7).
+    attemptStartedAt = lockedAt
+    yield* Effect.logDebug('lock acquired', { lockedAt })
 
     const { data: analysis, error: analysisError } = yield* Effect.tryPromise({
       try: () =>
@@ -562,26 +605,14 @@ export function syncAnalysisEffect(
       jobId: null,
       datasetId: null,
     }),
+    // One analysis gets `analysisTimeoutSeconds`, and no more: a Galaxy
+    // that never answers cannot hold up the whole run (#238). The scope
+    // wraps the timeout, so a timeout failure unwinds through the scope —
+    // the lock's finalizer runs — before it surfaces below, and the
+    // analysis counts as a failed attempt: a backoff is saved, since a
+    // timeout is transient, and the sync request is spent.
+    Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
-    Effect.tapError(error =>
-      isTransientError(error)
-        ? Effect.logDebug('transient error, retrying', { message: getErrorMessage(error) })
-        : Effect.void,
-    ),
-    Effect.retry({
-      schedule: Schedule.exponential(`${syncConfig.retryBaseDelayMs} millis`).pipe(
-        Schedule.delayed(duration =>
-          Math.min(Duration.toMillis(duration), syncConfig.retryMaxDelayMs),
-        ),
-        Schedule.intersect(Schedule.recurs(syncConfig.maxRetries)),
-      ),
-      while: isTransientError,
-    }),
-    Effect.tapError(error =>
-      isTransientError(error)
-        ? Effect.logDebug('transient retry attempts exhausted', { message: getErrorMessage(error) })
-        : Effect.void,
-    ),
     Effect.catchAll((originalError) => {
       if (!currentAnalysis || !isTransientError(originalError)) {
         return Effect.fail(originalError)
@@ -614,8 +645,8 @@ export function syncAnalysisEffect(
     }),
     // An attempt has finished — in success or in typed failure — so the
     // request it was asked for is spent (#237). Nothing is cleared before
-    // this point: a retry is the same attempt, and a defect or an
-    // interruption reaches neither tap.
+    // this point: a defect or an interruption reaches neither tap, so an
+    // interrupted attempt leaves the request for the next run.
     Effect.tap(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
     Effect.tapError(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
   )

@@ -126,7 +126,10 @@ export interface ModuleOptions {
   /**
    * Sync lock TTL in seconds.
    * How long a sync lock remains valid before another worker can reclaim it.
-   * @default 900
+   * A crashed holder leaves its lock for at most this long, and a sync can
+   * never outlive its lease: setup refuses a `syncAnalysisTimeoutSeconds`
+   * not below it (#238).
+   * @default 420
    * @type number
    */
   syncLockTtlSeconds?: number
@@ -139,14 +142,30 @@ export interface ModuleOptions {
   syncBatchSize?: number
 
   /**
-   * Maximum number of retries for transient sync failures.
-   * @default 3
+   * Time limit on one Galaxy call the sync makes, in seconds (#238). The
+   * sync builds its Galaxy layer with `syncCallTimeoutSeconds × 1000` as
+   * blendtype's `callTimeoutMs`; request handlers keep a layer with no
+   * timeout, since a limit for them is a separate decision. A call that
+   * reaches the limit is interrupted — its HTTP request aborted — and
+   * fails with the operation's own error.
+   * @default 60
    * @type number
    */
-  syncMaxRetries?: number
+  syncCallTimeoutSeconds?: number
+
+  /**
+   * Time limit on one analysis's sync, in seconds (#238). A sync that
+   * reaches the limit is cut off, its lock released, the analysis counted
+   * as a failed attempt, and a backoff saved. Must stay below
+   * `syncLockTtlSeconds`, so a sync can never outlive its lease.
+   * @default 300
+   * @type number
+   */
+  syncAnalysisTimeoutSeconds?: number
 
   /**
    * Base delay in milliseconds before the first retry after a transient failure.
+   * Read only by the saved backoff until #240.
    * @default 200
    * @type number
    */
@@ -154,6 +173,7 @@ export interface ModuleOptions {
 
   /**
    * Maximum delay in milliseconds between retries.
+   * Read only by the saved backoff until #240.
    * @default 2000
    * @type number
    */
@@ -213,9 +233,10 @@ export default defineNuxtModule<ModuleOptions>({
     useBlobUpload: undefined,
     logs: {},
     cache: { enabled: true, storage: { driver: 'memory' } },
-    syncLockTtlSeconds: 900,
+    syncLockTtlSeconds: 420,
     syncBatchSize: 20,
-    syncMaxRetries: 3,
+    syncCallTimeoutSeconds: 60,
+    syncAnalysisTimeoutSeconds: 300,
     syncRetryBaseDelayMs: 200,
     syncRetryMaxDelayMs: 2000,
   },
@@ -226,17 +247,30 @@ export default defineNuxtModule<ModuleOptions>({
     const resolver = createResolver(import.meta.url)
 
     const syncBatchSize = moduleOptions.syncBatchSize ?? 20
-    const syncMaxRetries = moduleOptions.syncMaxRetries ?? 3
-    const syncLockTtlSeconds = moduleOptions.syncLockTtlSeconds ?? 900
+    const syncLockTtlSeconds = moduleOptions.syncLockTtlSeconds ?? 420
+    const syncCallTimeoutSeconds = moduleOptions.syncCallTimeoutSeconds ?? 60
+    const syncAnalysisTimeoutSeconds = moduleOptions.syncAnalysisTimeoutSeconds ?? 300
     const syncRetryBaseDelayMs = moduleOptions.syncRetryBaseDelayMs ?? 200
     const syncRetryMaxDelayMs = moduleOptions.syncRetryMaxDelayMs ?? 2000
 
     if (!(syncBatchSize > 0))
       throw new Error('syncBatchSize must be positive')
-    if (!(syncMaxRetries >= 0))
-      throw new Error('syncMaxRetries must be non-negative')
     if (!(syncLockTtlSeconds > 0))
       throw new Error('syncLockTtlSeconds must be positive')
+    // Effect reads a duration of zero or less as zero, so a non-positive
+    // limit would fail every call — every analysis — at once (#238).
+    if (!(syncCallTimeoutSeconds > 0))
+      throw new Error('syncCallTimeoutSeconds must be positive')
+    if (!(syncAnalysisTimeoutSeconds > 0))
+      throw new Error('syncAnalysisTimeoutSeconds must be positive')
+    // A sync that outlived its lease would release a lock another sync now
+    // holds, so the timeout must stay under it (#238). The call timeout may
+    // equal the analysis one: a call cut off by either fails the attempt
+    // either way.
+    if (!(syncAnalysisTimeoutSeconds < syncLockTtlSeconds))
+      throw new Error('syncAnalysisTimeoutSeconds must be below syncLockTtlSeconds')
+    if (!(syncCallTimeoutSeconds <= syncAnalysisTimeoutSeconds))
+      throw new Error('syncCallTimeoutSeconds must not exceed syncAnalysisTimeoutSeconds')
     if (!(syncRetryBaseDelayMs >= 0))
       throw new Error('syncRetryBaseDelayMs must be non-negative')
     if (!(syncRetryMaxDelayMs >= syncRetryBaseDelayMs))
@@ -297,7 +331,8 @@ export default defineNuxtModule<ModuleOptions>({
         sync: {
           lockTtlSeconds: syncLockTtlSeconds,
           batchSize: syncBatchSize,
-          maxRetries: syncMaxRetries,
+          callTimeoutSeconds: syncCallTimeoutSeconds,
+          analysisTimeoutSeconds: syncAnalysisTimeoutSeconds,
           retryBaseDelayMs: syncRetryBaseDelayMs,
           retryMaxDelayMs: syncRetryMaxDelayMs,
         },
@@ -553,7 +588,8 @@ declare module '@nuxt/schema' {
       sync: {
         lockTtlSeconds: number
         batchSize: number
-        maxRetries: number
+        callTimeoutSeconds: number
+        analysisTimeoutSeconds: number
         retryBaseDelayMs: number
         retryMaxDelayMs: number
       }
