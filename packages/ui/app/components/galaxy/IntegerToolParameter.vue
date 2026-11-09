@@ -54,27 +54,44 @@ const { hint } = useGalaxyHint(props.help, props.argument)
  * too — and reads everything else as empty: the unset spellings (`''` at
  * 22.05, `null` at 26.1), a bare `abc`, and the spellings that name a
  * number Galaxy cannot use.
- *
- * Not one of `nuxt-galaxy`'s rules (#166) and not published by `blendtype`
- * either: the plain box of the second UI shows a saved string as typed, so
- * this is what this widget's box holds, not what a saved integer means. An
+ */
+function numberInBox(saved: WorkflowParameterValue): number | null {
+  if (typeof saved === 'number')
+    return saved
+  if (typeof saved === 'string') {
+    const spelling = saved.trim()
+    if (/^[+-]?\d+$/.test(spelling))
+      return Number(spelling)
+  }
+  return null
+}
+
+/**
+ * What an edit writes back, and what a touch does not write. Not one of
+ * `nuxt-galaxy`'s rules (#166) and not published by `blendtype` either:
+ * the plain box of the second UI shows a saved string as typed, so this
+ * is what this widget's box holds, not what a saved integer means. An
  * edit is written back as reka-ui parses it — the number typed, or
- * `undefined` for a box emptied, which the encoder leaves out so Galaxy
- * substitutes the tool's own default (#187).
+ * `undefined` for a box emptied on a saved spelling the read could show,
+ * which the encoder leaves out so Galaxy substitutes the tool's own
+ * default (#187). A blur that leaves the box empty on a spelling that
+ * already reads as empty writes nothing (#241): reka-ui's blur runs
+ * `applyInputValue` on whatever the box holds, and for empty text that
+ * hands `undefined` — passing that on would leave the parameter out of
+ * the submission, an absence nobody chose, where untouched it carried the
+ * saved spelling and Galaxy refused it loudly. So a blur is a write only
+ * when the reader put a number in the box, and the saved spelling — `''`
+ * at 22.05, `null` at 26.1, a hand-written one, a `RuntimeValue` marker —
+ * stays what it was (`CONTEXT.md`, *Absent value*; the marker's untouched
+ * blur therefore does not cut a connection's feed, #234).
  */
 const proxyValue = computed<number | null>({
-  get: () => {
-    const saved = props.modelValue
-    if (typeof saved === 'number')
-      return saved
-    if (typeof saved === 'string') {
-      const spelling = saved.trim()
-      if (/^[+-]?\d+$/.test(spelling))
-        return Number(spelling)
-    }
-    return null
+  get: () => numberInBox(props.modelValue),
+  set: (value) => {
+    if (value == null && numberInBox(props.modelValue) === null)
+      return
+    emit('update:modelValue', value ?? undefined)
   },
-  set: value => emit('update:modelValue', value ?? undefined),
 })
 
 const sanitizedMin = computed(() => {
