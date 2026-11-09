@@ -1,8 +1,9 @@
-import { blendTypeLog, makeConfigLayer } from 'blendtype'
-import { Cause, Effect, HashMap, List, LogSpan } from 'effect'
+import type { Context } from 'effect'
+import { deleteHistoryEffect, downloadDatasetStreamEffect, GalaxyFetch, makeConfigLayer } from 'blendtype'
+import { Cause, Effect, HashMap, Layer, List, Logger, LogSpan } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { BlendTypeLoggerEvlogLayer, evlogEffectLogger, runGalaxyEffect, runTaskEffect } from '../../../src/runtime/server/utils/evlog-effect'
+import { evlogEffectLogger, runGalaxyEffect, runTaskEffect } from '../../../src/runtime/server/utils/evlog-effect'
 import { createMockRequestLogger } from '../setup'
 
 const mockLog = vi.hoisted(() => ({
@@ -217,76 +218,92 @@ describe('the cause of an Effect log', () => {
   })
 })
 
-// blendtype asks the context for a `BlendTypeLogger` rather than importing
-// evlog, so the bridge that answers it is what puts library logs on the same
-// wide event as everything else the request wrote (#13).
-describe('blendTypeLoggerEvlogLayer', () => {
+// blendtype logs through Effect's own logger with `Effect.annotateLogs`, and
+// never imports evlog (#245). The bridge that replaces Effect's default logger
+// is what puts those lines on the same wide event as everything else the
+// request or the task wrote. Until #41's step 2 their annotations land under
+// `effectAnnotations` rather than flat on the event.
+describe('a blendtype log line', () => {
+  const galaxy = Layer.succeed(GalaxyFetch, (async () => ({})) as unknown as Context.Tag.Service<GalaxyFetch>)
+  const failingGalaxy = Layer.succeed(GalaxyFetch, (async () => {
+    throw Object.assign(new Error('404 Not Found'), { statusCode: 404 })
+  }) as unknown as Context.Tag.Service<GalaxyFetch>)
+  const deleted = {
+    effectAnnotations: { historyId: 'hid', function: 'deleteHistoryEffect' },
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('writes to the request logger, context and all, when one is in scope', async () => {
+  it('reaches the request\'s wide event, annotations and all, through runGalaxyEffect', async () => {
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
 
     await runGalaxyEffect(
-      { path: '/api/test', method: 'GET' } as any,
-      blendTypeLog('info', 'blendtype says hello', { historyId: 'hid' }),
+      { path: '/api/test', method: 'DELETE' } as any,
+      deleteHistoryEffect('hid').pipe(Effect.provide(galaxy)),
     )
 
-    expect(requestLog.info).toHaveBeenCalledWith('blendtype says hello', { historyId: 'hid' })
+    expect(requestLog.info).toHaveBeenCalledWith(
+      '[deleteHistoryEffect] deleted history',
+      expect.objectContaining(deleted),
+    )
   })
 
-  it('maps warn and error onto the request logger', async () => {
+  it('reaches the task\'s wide event through runTaskEffect, outside any request', async () => {
+    const taskLog = createMockRequestLogger()
+
+    await runTaskEffect(taskLog, deleteHistoryEffect('hid').pipe(Effect.provide(galaxy)))
+
+    expect(taskLog.info).toHaveBeenCalledWith(
+      '[deleteHistoryEffect] deleted history',
+      expect.objectContaining(deleted),
+    )
+  })
+
+  it('keeps its level: a failure lands on the request logger\'s error, without a stack trace', async () => {
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
 
     await runGalaxyEffect(
       { path: '/api/test', method: 'GET' } as any,
-      Effect.gen(function* () {
-        yield* blendTypeLog('warn', 'a warning')
-        yield* blendTypeLog('error', 'a failure')
+      downloadDatasetStreamEffect('hid', 'did').pipe(Effect.provide(failingGalaxy), Effect.scoped, Effect.exit),
+    )
+
+    expect(requestLog.error).toHaveBeenCalledWith(
+      '[downloadDatasetStreamEffect] error getting dataset',
+      expect.objectContaining({
+        effectAnnotations: expect.objectContaining({
+          historyId: 'hid',
+          datasetId: 'did',
+          function: 'downloadDatasetStreamEffect',
+          error: expect.stringContaining('404'),
+        }),
       }),
     )
-
-    expect(requestLog.warn).toHaveBeenCalledWith('a warning', {})
-    expect(requestLog.error).toHaveBeenCalledWith('a failure', {})
+    // blendtype runs on the sync path too, whose allowlist forbids stack
+    // traces (docs/LOGGING-SPEC.md), so its failure lines carry no Cause.
+    const [, context] = vi.mocked(requestLog.error).mock.calls.find(([message]) => message === '[downloadDatasetStreamEffect] error getting dataset')!
+    expect(context).not.toHaveProperty('effectCause')
   })
 
-  it('sends debug to the global evlog logger, which the request logger has no method for', async () => {
-    const requestLog = createMockRequestLogger()
-    vi.mocked(useLogger).mockReturnValue(requestLog)
-
-    await runGalaxyEffect(
-      { path: '/api/test', method: 'GET' } as any,
-      blendTypeLog('debug', 'a detail', { datasetId: 'did' }),
-    )
-
-    expect(mockLog.debug).toHaveBeenCalledWith({ message: 'a detail', datasetId: 'did' })
-    expect(requestLog.debug).not.toHaveBeenCalled()
-  })
-
-  it('keeps the message the caller gave when the context carries one of its own', async () => {
-    // blendtype hands over an arbitrary record, so unlike the Effect bridge's
-    // fixed `effect*` keys it can collide with the event's own fields.
-    await blendTypeLog('info', 'the real message', { message: 'not this one' }).pipe(
-      Effect.provide(BlendTypeLoggerEvlogLayer),
+  it('falls back to the global evlog logger with neither in scope, its message intact', async () => {
+    await deleteHistoryEffect('hid').pipe(
+      Effect.provide(galaxy),
+      Effect.provide(Logger.replace(Logger.defaultLogger, evlogEffectLogger)),
       Effect.runPromise,
     )
 
-    expect(mockLog.info).toHaveBeenCalledWith({ message: 'the real message' })
+    // The annotations sit under their own key, so none of them can overwrite
+    // the event's message the way a flat record could.
+    expect(mockLog.info).toHaveBeenCalledWith(expect.objectContaining({
+      message: '[deleteHistoryEffect] deleted history',
+      ...deleted,
+    }))
   })
 
-  it('falls back to the global evlog logger with no request logger in scope', async () => {
-    await blendTypeLog('info', 'outside a request', { a: 1 }).pipe(
-      Effect.provide(BlendTypeLoggerEvlogLayer),
-      Effect.runPromise,
-    )
-
-    expect(mockLog.info).toHaveBeenCalledWith({ message: 'outside a request', a: 1 })
-  })
-
-  it('carries a log a real blendtype Effect emits onto the request event', async () => {
+  it('carries the line a layer blendtype builds emits onto the request event', async () => {
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
 
@@ -297,14 +314,6 @@ describe('blendTypeLoggerEvlogLayer', () => {
       }).pipe(Effect.provide(makeConfigLayer({ apiKey: 'k', url: 'https://galaxy.test' }))),
     )
 
-    expect(requestLog.info).toHaveBeenCalledWith('initialized', {})
-  })
-
-  it('reaches a task run outside any request too', async () => {
-    const taskLog = createMockRequestLogger()
-
-    await runTaskEffect(taskLog, blendTypeLog('info', 'from a task', { analysisId: 7 }))
-
-    expect(taskLog.info).toHaveBeenCalledWith('from a task', { analysisId: 7 })
+    expect(requestLog.info).toHaveBeenCalledWith('initialized', expect.any(Object))
   })
 })

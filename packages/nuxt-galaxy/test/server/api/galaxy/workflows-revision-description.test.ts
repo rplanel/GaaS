@@ -56,9 +56,7 @@ const mocks = vi.hoisted(() => ({
   params: { workflowId: 'galaxy-workflow-1', revision: '3' } as Record<string, string | undefined>,
 }))
 
-vi.mock('blendtype', async () => ({
-  // The real tag, not a stand-in: `evlog-effect` builds a Layer keyed on it.
-  BlendTypeLogger: (await vi.importActual<typeof import('blendtype')>('blendtype')).BlendTypeLogger,
+vi.mock('blendtype', () => ({
   toGalaxyServiceUnavailable: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
   GalaxyServiceUnavailable: MockGalaxyServiceUnavailable,
   makeGalaxyLayer: vi.fn(() => Layer.empty),

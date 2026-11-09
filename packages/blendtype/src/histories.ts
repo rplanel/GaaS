@@ -1,6 +1,5 @@
 import type { Layer } from 'effect'
 import type { Buffer } from 'node:buffer'
-import type { BlendTypeLogLevel } from './logger'
 import type { GalaxyHistoryDetailed, GalaxyUploadedDataset } from './types'
 import { Data, Effect, Scope } from 'effect'
 import * as tus from 'tus-js-client'
@@ -9,12 +8,30 @@ import { getDatasetEffect } from './datasets'
 import { extractStatusCode, formatErrorMessage, HistoryError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
 import { galaxyCall, galaxyStreamCall } from './galaxyCall'
-import { blendTypeLog } from './logger'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
   readonly message: string
+  /** The retries tus-js-client made before giving up. */
+  readonly retries: number
   readonly cause?: unknown
 }> {}
+
+/**
+ * The HTTP status a tus-js-client `DetailedError` got back, or `null` when the
+ * failure carries no response (a network error, or not a tus error at all).
+ */
+function responseStatus(cause: unknown): number | null {
+  const response = (cause as Partial<tus.DetailedError> | undefined)?.originalResponse
+  return response ? response.getStatus() : null
+}
+
+/** What a finished TUS upload hands back. */
+export interface TusUploadResult {
+  /** The session Galaxy's `files_0|file_data` refers to. */
+  readonly sessionId: string
+  /** The retries tus-js-client made on the way, by its own decision. */
+  readonly retries: number
+}
 
 export type TusUploadSource = File | Blob | Buffer | Pick<ReadableStreamDefaultReader, 'read'>
 
@@ -24,8 +41,9 @@ export function uploadWithTus(
   metadata: Record<string, string>,
   apiKey: string,
   chunkSize: number = 10485760,
-): Effect.Effect<string, TusUploadError> {
+): Effect.Effect<TusUploadResult, TusUploadError> {
   return Effect.async((resume) => {
+    let retries = 0
     const upload = new tus.Upload(source, {
       endpoint: tusEndpoint,
       retryDelays: [0, 3000, 10000],
@@ -34,11 +52,20 @@ export function uploadWithTus(
       headers: {
         'x-api-key': apiKey,
       },
+      // tus-js-client's own decision, unchanged, only counted: passing any
+      // `onShouldRetry` replaces its default, so this asks the default.
+      onShouldRetry: (error, retryAttempt, options) => {
+        const retry = tus.defaultOptions.onShouldRetry?.(error, retryAttempt, options) ?? false
+        if (retry)
+          retries++
+        return retry
+      },
       onError: (error) => {
         resume(
           Effect.fail(
             new TusUploadError({
               message: `TUS upload failed: ${error.message}`,
+              retries,
               cause: error,
             }),
           ),
@@ -46,7 +73,7 @@ export function uploadWithTus(
       },
       onSuccess: () => {
         const sessionId = upload.url?.split('/').at(-1) || ''
-        resume(Effect.succeed(sessionId))
+        resume(Effect.succeed({ sessionId, retries }))
       },
     })
 
@@ -173,10 +200,9 @@ export function deleteHistoryEffect(historyId: string) {
         }),
     ).pipe(
       Effect.tap(() =>
-        blendTypeLog('info', `[deleteHistoryEffect] deleted history ${historyId}`, {
-          historyId,
-          function: 'deleteHistoryEffect',
-        }),
+        Effect.logInfo('[deleteHistoryEffect] deleted history').pipe(
+          Effect.annotateLogs({ historyId, function: 'deleteHistoryEffect' }),
+        ),
       ),
     )
   })
@@ -203,10 +229,10 @@ export interface uploadFileFromFile extends UploadFileBaseParams {
 }
 
 export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) {
+  const { historyId, buffer, name } = params
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
     const config = yield* BlendTypeConfig
-    const { historyId, buffer, name } = params
 
     const uploadSource = buffer
 
@@ -221,24 +247,34 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       name,
     }
 
-    yield* blendTypeLog(
-      'info',
-      `[uploadFileToHistoryFromBufferEffect] starting TUS upload for ${name}`,
-      { historyId, name, function: 'uploadFileToHistoryFromBufferEffect' },
+    // The endpoint and the API key stay out of every line: the key is a
+    // secret, and the endpoint says nothing the history id does not.
+    yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] starting TUS upload').pipe(
+      Effect.annotateLogs({ size: buffer.byteLength }),
     )
 
     // Perform TUS chunked upload
-    const sessionId = yield* uploadWithTus(
+    const { sessionId, retries } = yield* uploadWithTus(
       uploadSource,
       tusEndpoint,
       metadata,
       config.apiKey,
+    ).pipe(
+      // The retries matter most when the upload gives up, and the error that
+      // reaches a handler's log does not name them. The status, not the
+      // message: tus ends its message with the response's whole body, a raw
+      // Galaxy (or proxy) response no log may carry (docs/LOGGING-SPEC.md).
+      // Not the Cause either, for the same reason as
+      // downloadDatasetStreamEffect's lines.
+      Effect.tapError(error =>
+        Effect.logError('[uploadFileToHistoryFromBufferEffect] TUS upload failed').pipe(
+          Effect.annotateLogs({ retries: error.retries, status: responseStatus(error.cause) }),
+        ),
+      ),
     )
 
-    yield* blendTypeLog(
-      'info',
-      `[uploadFileToHistoryFromBufferEffect] TUS upload complete`,
-      { historyId, name, sessionId, function: 'uploadFileToHistoryFromBufferEffect' },
+    yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] TUS upload complete').pipe(
+      Effect.annotateLogs({ sessionId, retries }),
     )
 
     // Submit the uploaded file reference to Galaxy
@@ -285,13 +321,7 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
           cause: caughtError,
         }),
     ).pipe(
-      Effect.tap(() =>
-        blendTypeLog(
-          'info',
-          `[uploadFileToHistoryFromBufferEffect] uploaded file ${name} to history ${historyId}`,
-          { historyId, name, function: 'uploadFileToHistoryFromBufferEffect' },
-        ),
-      ),
+      Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromBufferEffect] uploaded file to history')),
       Effect.catchAll((error) => {
         return deleteHistoryEffect(historyId).pipe(
           Effect.flatMap(() => Effect.fail(error)),
@@ -300,13 +330,16 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
     )
 
     return uploadedDataset
-  })
+  }).pipe(
+    // Every line the upload logs names the history and the file.
+    Effect.annotateLogs({ historyId, name, function: 'uploadFileToHistoryFromBufferEffect' }),
+  )
 }
 
 export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
+  const { historyId, srcUrl, name } = params
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const { historyId, srcUrl, name } = params
     const payload: Record<string, unknown> = {
       history_id: historyId,
       targets: [
@@ -348,23 +381,19 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
           cause: caughtError,
         }),
     ).pipe(
-      Effect.tap(() =>
-        blendTypeLog(
-          'info',
-          `[uploadFileToHistoryFromUrlEffect] uploaded file ${name} to history ${historyId}`,
-          // srcUrl is left out on purpose: a host passes a signed URL here,
-          // whose query string is an access token no log may carry
-          // (docs/LOGGING-SPEC.md, "Do not put secrets into wide events").
-          { historyId, name, function: 'uploadFileToHistoryFromUrlEffect' },
-        ),
-      ),
+      Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromUrlEffect] uploaded file to history')),
       Effect.catchAll((error) => {
         return deleteHistoryEffect(historyId).pipe(
           Effect.flatMap(() => Effect.fail(error)),
         )
       }),
     )
-  })
+  }).pipe(
+    // srcUrl is left out on purpose: a host passes a signed URL here, whose
+    // query string is an access token no log may carry (docs/LOGGING-SPEC.md,
+    // "Do not put secrets into wide events").
+    Effect.annotateLogs({ historyId, name, function: 'uploadFileToHistoryFromUrlEffect' }),
+  )
 }
 
 export function downloadDatasetEffect(historyId: string, datasetId: string) {
@@ -445,18 +474,17 @@ export function downloadDatasetStream(historyId: string, datasetId: string, laye
  */
 export function downloadDatasetStreamEffect(historyId: string, datasetId: string): Effect.Effect<ReadableStream<Uint8Array> | NodeJS.ReadableStream | null, HistoryError, GalaxyFetch | Scope.Scope> {
   return Effect.gen(function* () {
-    const log = (level: BlendTypeLogLevel, message: string, extra: Record<string, unknown> = {}) =>
-      blendTypeLog(level, `[downloadDatasetStreamEffect] ${message}`, {
-        historyId,
-        datasetId,
-        function: 'downloadDatasetStreamEffect',
-        ...extra,
-      })
-
     const fetchApi = yield* GalaxyFetch
-    yield* log('info', 'start')
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] start')
     const datasetDescription = yield* getDatasetEffect(datasetId, historyId).pipe(
-      Effect.tapError(error => log('error', 'error getting dataset', { error: error.message })),
+      // The message, not the Cause: a Cause prints a stack trace, which the
+      // sync path this runs on may not log (docs/LOGGING-SPEC.md, "Sync trace
+      // field allowlist").
+      Effect.tapError(error =>
+        Effect.logError('[downloadDatasetStreamEffect] error getting dataset').pipe(
+          Effect.annotateLogs({ error: error.message }),
+        ),
+      ),
       Effect.mapError(error =>
         new HistoryError({
           message: formatErrorMessage('dataset', datasetId, 'Error getting dataset', error),
@@ -466,13 +494,15 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
         }),
       ),
     )
-    yield* log('info', 'dataset file_size and state', { file_size: datasetDescription.file_size, state: datasetDescription.state })
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] dataset file_size and state').pipe(
+      Effect.annotateLogs({ file_size: datasetDescription.file_size, state: datasetDescription.state }),
+    )
     if (datasetDescription.file_size === 0) {
-      yield* log('info', 'returning null because file_size === 0')
+      yield* Effect.logInfo('[downloadDatasetStreamEffect] returning null because file_size === 0')
       return null
     }
     const url = `api/histories/${historyId}/contents/${datasetId}/display`
-    yield* log('info', 'fetching stream', { url })
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] fetching stream').pipe(Effect.annotateLogs({ url }))
     // One error for the headers and the body alike: a body that fails
     // mid-read fails the stream with what a failed request fails the
     // effect with.
@@ -486,10 +516,19 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
           cause: caughtError,
         }),
     ).pipe(
-      Effect.tapError(error => log('error', 'error fetching stream', { error: String(error.cause) })),
+      Effect.tapError(error =>
+        Effect.logError('[downloadDatasetStreamEffect] error fetching stream').pipe(
+          Effect.annotateLogs({ error: String(error.cause) }),
+        ),
+      ),
       withRetry,
     )
-    yield* log('info', 'stream fetched successfully', { streamType: stream.constructor.name })
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] stream fetched successfully').pipe(
+      Effect.annotateLogs({ streamType: stream.constructor.name }),
+    )
     return stream
-  })
+  }).pipe(
+    // Every line this effect logs names the dataset it reads.
+    Effect.annotateLogs({ historyId, datasetId, function: 'downloadDatasetStreamEffect' }),
+  )
 }

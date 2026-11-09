@@ -1,94 +1,55 @@
-import type { CapturedBlendTypeLog } from './fixtures'
+import type { CapturedLogEntry } from './fixtures'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
-import { downloadDatasetStream } from '../src/histories'
-import { blendTypeLog, BlendTypeLogger, BlendTypeLoggerDefault } from '../src/logger'
-import { createBlendTypeLoggerCaptureLayer, createLogCaptureLayer, createSuccessLayer } from './fixtures'
+import { downloadDatasetStream, downloadDatasetStreamEffect } from '../src/histories'
+import { createHttpErrorLayer, createLogEntryCaptureLayer, createSuccessLayer } from './fixtures'
 
-describe('blendTypeLog without a BlendTypeLogger in context', () => {
-  it('falls back to Effect default logger at every level', async () => {
-    const logs: string[] = []
+// blendtype logs through Effect's own logger (#245): a host decides where the
+// lines go by replacing that logger, as nuxt-galaxy's evlog bridge does, and
+// nothing else. These pin that a replaced logger sees every line, with its
+// level and its annotations.
+describe('blendtype logging through Effect\'s logger', () => {
+  it('reaches a logger the host puts in place of the default one', async () => {
+    const entries: CapturedLogEntry[] = []
 
-    await Effect.gen(function* () {
-      yield* blendTypeLog('debug', 'a debug message')
-      yield* blendTypeLog('info', 'an info message')
-      yield* blendTypeLog('warn', 'a warn message')
-      yield* blendTypeLog('error', 'an error message')
-    }).pipe(
-      Effect.provide(createLogCaptureLayer(logs)),
+    await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.provide(createSuccessLayer({ file_size: 0, id: 'did', state: 'ok' })),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.scoped,
       Effect.runPromise,
     )
 
-    expect(logs).toEqual([
-      '[DEBUG] a debug message',
-      '[INFO] an info message',
-      '[WARN] a warn message',
-      '[ERROR] an error message',
-    ])
-  })
-
-  it('turns context into Effect log annotations', async () => {
-    const logs: string[] = []
-
-    await blendTypeLog('info', 'annotated', { historyId: 'hid', fileSize: 3 }).pipe(
-      Effect.provide(createLogCaptureLayer(logs)),
-      Effect.runPromise,
-    )
-
-    expect(logs).toHaveLength(1)
-    expect(logs[0]).toContain('[INFO] annotated')
-    expect(logs[0]).toContain('historyId="hid"')
-    expect(logs[0]).toContain('fileSize=3')
-  })
-})
-
-describe('blendTypeLoggerDefault layer', () => {
-  it('forwards to the Effect default logger when provided explicitly', async () => {
-    const logs: string[] = []
-
-    await blendTypeLog('warn', 'explicit default', { a: 1 }).pipe(
-      Effect.provide(BlendTypeLoggerDefault),
-      Effect.provide(createLogCaptureLayer(logs)),
-      Effect.runPromise,
-    )
-
-    expect(logs).toEqual(['[WARN] explicit default a=1'])
-  })
-})
-
-describe('blendTypeLog with a BlendTypeLogger in context', () => {
-  it('routes to the provided logger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
-
-    await Effect.gen(function* () {
-      yield* blendTypeLog('info', 'routed', { datasetId: 'did' })
-      yield* blendTypeLog('error', 'also routed')
-    }).pipe(
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
-      Effect.runPromise,
-    )
-
-    expect(entries).toEqual([
-      { level: 'info', message: 'routed', context: { datasetId: 'did' } },
-      { level: 'error', message: 'also routed', context: {} },
-    ])
-    expect(logs).toEqual([])
-  })
-
-  it('is satisfied by any Layer providing the BlendTypeLogger tag', async () => {
-    const seen: string[] = []
-    const layer = Layer.succeed(BlendTypeLogger, {
-      log: (level, message) => Effect.sync(() => { seen.push(`${level}:${message}`) }),
+    expect(entries[0]).toEqual({
+      level: 'INFO',
+      message: '[downloadDatasetStreamEffect] start',
+      annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
     })
+  })
 
-    await blendTypeLog('debug', 'custom').pipe(
-      Effect.provide(layer),
-      Effect.runPromise,
+  it('logs a failure at error level, where an error query finds it', async () => {
+    const entries: CapturedLogEntry[] = []
+
+    const exit = await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.provide(createHttpErrorLayer(404, 'Not Found')),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.scoped,
+      Effect.runPromiseExit,
     )
 
-    expect(seen).toEqual(['debug:custom'])
+    expect(exit._tag).toBe('Failure')
+    // Effect adds a debug line of its own when the fiber fails; this asks only
+    // for the error-level ones.
+    expect(entries.filter(e => e.level === 'ERROR')).toEqual([{
+      level: 'ERROR',
+      message: '[downloadDatasetStreamEffect] error getting dataset',
+      // The message only: no Cause, so no stack trace reaches the sync path.
+      annotations: {
+        historyId: 'hid',
+        datasetId: 'did',
+        function: 'downloadDatasetStreamEffect',
+        error: expect.stringContaining('404'),
+      },
+    }])
   })
 })
 
@@ -97,10 +58,10 @@ describe('blendTypeLog with a BlendTypeLogger in context', () => {
 // injection point, without widening a single wrapper signature.
 describe('the Promise API', () => {
   it('routes through a logger merged into the layer the caller already passes', async () => {
-    const entries: CapturedBlendTypeLog[] = []
+    const entries: CapturedLogEntry[] = []
     const layer = Layer.merge(
       createSuccessLayer({ file_size: 0, id: 'did', state: 'ok' }),
-      createBlendTypeLoggerCaptureLayer(entries),
+      createLogEntryCaptureLayer(entries),
     )
 
     const result = await downloadDatasetStream('hid', 'did', layer)

@@ -1,10 +1,12 @@
 import type { Context } from 'effect'
 import type * as TusTypes from 'tus-js-client'
 import type { TusUploadError } from '../src/histories'
-import type { CapturedBlendTypeLog } from './fixtures'
+import type { CapturedLogEntry } from './fixtures'
+import { Buffer } from 'node:buffer'
 import { Effect, Layer, pipe } from 'effect'
 import * as tus from 'tus-js-client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { makeConfigLayer } from '../src/config'
 import { HistoryError } from '../src/errors'
 import { GalaxyFetch } from '../src/galaxy'
 import {
@@ -20,14 +22,15 @@ import {
   getHistoriesEffect,
   getHistory,
   getHistoryEffect,
+  uploadFileToHistoryFromBufferEffect,
   uploadFileToHistoryFromUrlEffect,
   uploadWithTus,
 } from '../src/histories'
 import {
-  createBlendTypeLoggerCaptureLayer,
   createFailureLayer,
   createHttpErrorLayer,
   createLogCaptureLayer,
+  createLogEntryCaptureLayer,
   createServiceUnavailableLayer,
   createSuccessLayer,
   createUrlTrackingLayer,
@@ -106,6 +109,20 @@ vi.mock('tus-js-client', async (importOriginal) => {
     Upload: MockUploadConstructor,
   }
 })
+
+/**
+ * Stands in for tus-js-client deciding whether to retry a request that failed
+ * with `status`: asks the `onShouldRetry` the upload was given, the way tus's
+ * `_emitError` does, and returns its answer.
+ */
+function askRetry(status: number): boolean {
+  const error = Object.assign(new Error(`status ${status}`), {
+    originalRequest: {},
+    originalResponse: { getStatus: () => status },
+  }) as unknown as TusTypes.DetailedError
+  const options = mockUploadInstance!.options
+  return options.onShouldRetry!(error, 0, options)
+}
 
 // ============================================================================
 // createHistoryEffect
@@ -323,46 +340,135 @@ describe('deleteHistoryEffect', () => {
       Effect.runPromise,
     ))
 
-  it('routes its success line through a provided BlendTypeLogger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
+  it('logs its success line with the history id as an annotation', async () => {
+    const entries: CapturedLogEntry[] = []
 
     const result = await deleteHistoryEffect('hist-to-delete').pipe(
       Effect.provide(createSuccessLayer(mockGalaxyHistory)),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
     expect(result).toEqual(mockGalaxyHistory)
-    expect(logs).toEqual([])
     expect(entries).toEqual([{
-      level: 'info',
-      message: '[deleteHistoryEffect] deleted history hist-to-delete',
-      context: { historyId: 'hist-to-delete', function: 'deleteHistoryEffect' },
+      level: 'INFO',
+      message: '[deleteHistoryEffect] deleted history',
+      annotations: { historyId: 'hist-to-delete', function: 'deleteHistoryEffect' },
     }])
   })
 })
 
 describe('uploadFileToHistoryFromUrlEffect', () => {
-  it('routes its success line through a provided BlendTypeLogger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
+  it('logs its success line with its identifiers as annotations, and not the signed URL', async () => {
+    const entries: CapturedLogEntry[] = []
 
     const result = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'file.txt', srcUrl: 'https://example.org/file.txt?token=eyJhbGciOiJIUzI1NiJ9' }).pipe(
       Effect.provide(createSuccessLayer({ outputs: [] })),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
     expect(result).toEqual({ outputs: [] })
-    expect(logs).toEqual([])
     expect(entries).toEqual([{
-      level: 'info',
-      message: '[uploadFileToHistoryFromUrlEffect] uploaded file file.txt to history history-id',
-      context: { historyId: 'history-id', name: 'file.txt', function: 'uploadFileToHistoryFromUrlEffect' },
+      level: 'INFO',
+      message: '[uploadFileToHistoryFromUrlEffect] uploaded file to history',
+      annotations: { historyId: 'history-id', name: 'file.txt', function: 'uploadFileToHistoryFromUrlEffect' },
     }])
+  })
+})
+
+describe('uploadFileToHistoryFromBufferEffect', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockUploadInstance = undefined
+    mockUrl = undefined
+  })
+
+  it('logs the TUS upload\'s start, session and completion with their identifiers as annotations', async () => {
+    const entries: CapturedLogEntry[] = []
+    const apiKey = 'secret-api-key-0123'
+    mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+    setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
+
+    const result = await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'reads.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey, url: 'https://galaxy.example.com' })),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.runPromise,
+    )
+
+    expect(result).toEqual({ outputs: [] })
+    const upload = { historyId: 'history-id', name: 'reads.fastq', function: 'uploadFileToHistoryFromBufferEffect' }
+    expect(entries.filter(e => e.message !== 'initialized')).toEqual([
+      {
+        level: 'INFO',
+        message: '[uploadFileToHistoryFromBufferEffect] starting TUS upload',
+        annotations: { ...upload, size: 8 },
+      },
+      {
+        level: 'INFO',
+        message: '[uploadFileToHistoryFromBufferEffect] TUS upload complete',
+        annotations: { ...upload, sessionId: 'session-abc123', retries: 0 },
+      },
+      {
+        level: 'INFO',
+        message: '[uploadFileToHistoryFromBufferEffect] uploaded file to history',
+        annotations: upload,
+      },
+    ])
+    // The key travels in the upload's headers; no line may carry it (#117).
+    expect(JSON.stringify(entries)).not.toContain(apiKey)
+  })
+
+  it('logs the retries and the status an upload gave up on, and not Galaxy\'s response body (!257 R2, R3)', async () => {
+    const entries: CapturedLogEntry[] = []
+    // What tus hands `onError` when it gives up: its message ends with the
+    // response's body (tus-js-client 4.3.1, lib.esm/error.js), here a proxy's
+    // error page.
+    const body = `<html><body>${'Bad Gateway '.repeat(400)}</body></html>`
+    const gaveUp = Object.assign(
+      new Error(`tus: unexpected response while uploading chunk, originated from request (method: PATCH, url: https://galaxy.example.com/api/upload/resumable_upload/abc, response code: 502, response text: ${body}, request id: n/a)`),
+      { originalRequest: {}, originalResponse: { getStatus: () => 502 } },
+    ) as unknown as TusTypes.DetailedError
+    setTimeout(() => {
+      askRetry(503)
+      askRetry(502)
+      mockUploadInstance?.options.onError?.(gaveUp)
+    }, 10)
+
+    const exit = await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'reads.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.runPromiseExit,
+    )
+
+    expect(exit._tag).toBe('Failure')
+    expect(entries.filter(e => e.level === 'ERROR')).toEqual([{
+      level: 'ERROR',
+      message: '[uploadFileToHistoryFromBufferEffect] TUS upload failed',
+      annotations: {
+        historyId: 'history-id',
+        name: 'reads.fastq',
+        function: 'uploadFileToHistoryFromBufferEffect',
+        retries: 2,
+        status: 502,
+      },
+    }])
+    // Effect's own runtime adds a debug line holding the whole failure when a
+    // test runs the failing effect bare; a host folds the exit first
+    // (nuxt-galaxy's handlers end in `Effect.exit`). blendtype's lines are the
+    // ones under test.
+    const blendtypeLines = entries.filter(e => e.message.startsWith('[uploadFileToHistoryFromBufferEffect]'))
+    expect(JSON.stringify(blendtypeLines)).not.toContain('Bad Gateway')
   })
 })
 
@@ -483,9 +589,8 @@ describe('downloadDatasetStreamEffect', () => {
     expect(logs.every(l => l.includes('historyId="hid"') && l.includes('datasetId="did"') && l.includes('function="downloadDatasetStreamEffect"'))).toBe(true)
   })
 
-  it('routes its lines through a provided BlendTypeLogger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
+  it('logs every line at info with the dataset\'s identifiers as annotations', async () => {
+    const entries: CapturedLogEntry[] = []
     const layer = createMockGalaxyLayer({
       'api/histories/hid/contents/did': { file_size: 0, id: 'did', state: 'ok' },
     })
@@ -493,21 +598,19 @@ describe('downloadDatasetStreamEffect', () => {
     const result = await downloadDatasetStreamEffect('hid', 'did').pipe(
       Effect.scoped,
       Effect.provide(layer),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
     expect(result).toBeNull()
-    expect(logs).toEqual([])
     expect(entries).toHaveLength(3)
-    expect(entries.every(e => e.level === 'info')).toBe(true)
+    expect(entries.every(e => e.level === 'INFO')).toBe(true)
     expect(entries[0]).toEqual({
-      level: 'info',
+      level: 'INFO',
       message: '[downloadDatasetStreamEffect] start',
-      context: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
+      annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
     })
-    expect(entries[1]?.context).toMatchObject({ file_size: 0, state: 'ok' })
+    expect(entries[1]?.annotations).toMatchObject({ historyId: 'hid', datasetId: 'did', file_size: 0, state: 'ok' })
     expect(entries[2]?.message).toContain('returning null because file_size === 0')
   })
 
@@ -545,8 +648,8 @@ describe('downloadDatasetStreamEffect', () => {
   })
 
   it('wraps getDatasetEffect failures in HistoryError', async () => {
-    const logs: string[] = []
-    const logLayer = createLogCaptureLayer(logs)
+    const entries: CapturedLogEntry[] = []
+    const logLayer = createLogEntryCaptureLayer(entries)
     const layer = Layer.succeed(
       GalaxyFetch,
       (async (url: string) => {
@@ -569,16 +672,20 @@ describe('downloadDatasetStreamEffect', () => {
       expect(error.message).toContain('Error getting dataset')
       expect(error.historyId).toBe('hid')
     })
-    expect(logs).toHaveLength(2)
-    expect(logs.some(l => l.includes('[INFO] [downloadDatasetStreamEffect] start'))).toBe(true)
-    expect(logs.some(l => l.includes('[ERROR] [downloadDatasetStreamEffect] error getting dataset'))).toBe(true)
-    expect(logs.some(l => l.includes('error="Error getting dataset did: dataset lookup failed"'))).toBe(true)
-    expect(logs.every(l => l.includes('historyId="hid"') && l.includes('datasetId="did"') && l.includes('function="downloadDatasetStreamEffect"'))).toBe(true)
+    // Effect adds a debug line of its own when the fiber fails.
+    expect(entries.filter(e => e.level !== 'DEBUG')).toEqual([
+      { level: 'INFO', message: '[downloadDatasetStreamEffect] start', annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' } },
+      {
+        level: 'ERROR',
+        message: '[downloadDatasetStreamEffect] error getting dataset',
+        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect', error: 'Error getting dataset did: dataset lookup failed' },
+      },
+    ])
   })
 
   it('wraps display fetch failures in HistoryError', async () => {
-    const logs: string[] = []
-    const logLayer = createLogCaptureLayer(logs)
+    const entries: CapturedLogEntry[] = []
+    const logLayer = createLogEntryCaptureLayer(entries)
     const layer = Layer.succeed(
       GalaxyFetch,
       (async (url: string) => {
@@ -603,15 +710,24 @@ describe('downloadDatasetStreamEffect', () => {
       expect(error.message).toContain('Error downloading stream')
       expect(error.historyId).toBe('hid')
     })
-    expect(logs).toHaveLength(4)
-    expect(logs.some(l => l.includes('[INFO] [downloadDatasetStreamEffect] start'))).toBe(true)
-    expect(logs.some(l => l.includes('file_size=3'))).toBe(true)
-    expect(logs.some(l => l.includes('state="ok"'))).toBe(true)
-    expect(logs.some(l => l.includes('fetching stream'))).toBe(true)
-    expect(logs.some(l => l.includes('url="api/histories/hid/contents/did/display"'))).toBe(true)
-    expect(logs.some(l => l.includes('[ERROR] [downloadDatasetStreamEffect] error fetching stream'))).toBe(true)
-    expect(logs.some(l => l.includes('error="Error: stream fetch failed"'))).toBe(true)
-    expect(logs.every(l => l.includes('historyId="hid"') && l.includes('datasetId="did"') && l.includes('function="downloadDatasetStreamEffect"'))).toBe(true)
+    expect(entries.filter(e => e.level !== 'DEBUG')).toEqual([
+      { level: 'INFO', message: '[downloadDatasetStreamEffect] start', annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' } },
+      {
+        level: 'INFO',
+        message: '[downloadDatasetStreamEffect] dataset file_size and state',
+        annotations: { ...{ historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' }, file_size: 3, state: 'ok' },
+      },
+      {
+        level: 'INFO',
+        message: '[downloadDatasetStreamEffect] fetching stream',
+        annotations: { ...{ historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' }, url: 'api/histories/hid/contents/did/display' },
+      },
+      {
+        level: 'ERROR',
+        message: '[downloadDatasetStreamEffect] error fetching stream',
+        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect', error: 'Error: stream fetch failed' },
+      },
+    ])
   })
 })
 
@@ -686,7 +802,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('session-abc123')
+          expect(result).toEqual({ sessionId: 'session-abc123', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -716,7 +832,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('session-xyz789')
+          expect(result).toEqual({ sessionId: 'session-xyz789', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -795,6 +911,41 @@ describe('uploadWithTus', () => {
         }),
         Effect.runPromise,
       )
+    })
+  })
+
+  // tus-js-client decides on its own whether to retry a failed request; the
+  // upload counts the times it said yes. These stand in for tus by asking the
+  // `onShouldRetry` it was given (`askRetry`), the way `_emitError` does.
+  describe('retries', () => {
+    it('keeps tus\'s own decision and counts the retries it makes', async () => {
+      mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+      const upload = uploadWithTus(createTestFile('x', 'x.txt'), 'https://galaxy.example.com/api/upload/resumable_upload/', {}, 'key')
+      const decisions: boolean[] = []
+      setTimeout(() => {
+        decisions.push(askRetry(503), askRetry(404), askRetry(409))
+        mockUploadInstance?.triggerSuccess()
+      }, 10)
+
+      const result = await Effect.runPromise(upload)
+
+      // tus retries a 5xx and a 409, never another 4xx
+      expect(decisions).toEqual([true, false, true])
+      expect(result).toEqual({ sessionId: 'session-abc123', retries: 2 })
+    })
+
+    it('reports the retries made before the upload failed', async () => {
+      const upload = uploadWithTus(createTestFile('x', 'x.txt'), 'https://galaxy.example.com/api/upload/resumable_upload/', {}, 'key')
+      setTimeout(() => {
+        askRetry(503)
+        mockUploadInstance?.triggerError(new Error('gave up'))
+      }, 10)
+
+      const exit = await Effect.runPromiseExit(upload)
+
+      expectFailure(exit, (error: TusUploadError) => {
+        expect(error.retries).toBe(1)
+      })
     })
   })
 
@@ -889,7 +1040,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('')
+          expect(result).toEqual({ sessionId: '', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -918,7 +1069,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('')
+          expect(result).toEqual({ sessionId: '', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -947,7 +1098,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('session-empty')
+          expect(result).toEqual({ sessionId: 'session-empty', retries: 0 })
 
           // Verify file was passed correctly
           expect(vi.mocked(tus.Upload)).toHaveBeenCalledWith(
@@ -1018,7 +1169,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('galaxy.example.com')
+          expect(result).toEqual({ sessionId: 'galaxy.example.com', retries: 0 })
         }),
         Effect.runPromise,
       )

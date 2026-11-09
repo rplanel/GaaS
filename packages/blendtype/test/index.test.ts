@@ -1,9 +1,9 @@
-import type { CapturedBlendTypeLog } from './fixtures'
+import type { CapturedLogEntry } from './fixtures'
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { BlendTypeConfig, makeConfigLayer } from '../src/config'
 import { GalaxyServiceUnavailable, toGalaxyServiceUnavailable } from '../src/galaxy'
-import { createBlendTypeLoggerCaptureLayer } from './fixtures'
+import { createLogEntryCaptureLayer } from './fixtures'
 
 describe('makeConfigLayer', () => {
   it('should create a layer that provides BlendTypeConfig', () =>
@@ -16,18 +16,18 @@ describe('makeConfigLayer', () => {
       Effect.runPromise,
     ))
 
-  it('announces itself through a provided BlendTypeLogger', async () => {
-    const entries: CapturedBlendTypeLog[] = []
+  it('announces itself through Effect\'s logger', async () => {
+    const entries: CapturedLogEntry[] = []
 
     await Effect.gen(function* () {
       yield* BlendTypeConfig
     }).pipe(
       Effect.provide(makeConfigLayer({ apiKey: 'my-key', url: 'https://galaxy.example.com' })),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
-    expect(entries).toEqual([{ level: 'info', message: 'initialized', context: {} }])
+    expect(entries).toEqual([{ level: 'INFO', message: 'initialized', annotations: {} }])
   })
 })
 

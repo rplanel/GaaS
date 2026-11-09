@@ -14,7 +14,7 @@ Export a new module from `src/index.ts`, which is the package's whole public sur
 ## Runtime and logging
 
 - Import a Node built-in for its types only (`import type { Buffer } from 'node:buffer'` in `histories.ts`), since the import is then erased. Lint refuses a value import of a `node:` module under `src/`.
-- Log through `blendTypeLog` (`src/logger.ts`), which reaches the host's `BlendTypeLogger`. `Effect.log*` and `Console` go around the host's logger. No `Console.log` call is left under `src/` — the ones `histories.ts` predating the tag went with #246 — so a `Console.log` or `Effect.log*` call that appears there is a stray: migrate it to `blendTypeLog` when you touch its function.
+- Log through `Effect.log*`, the variant naming the level, with identifiers in `Effect.annotateLogs` rather than in the message, and a failure as its message in an `error` annotation, never as its `Cause`: blendtype runs on nuxt-galaxy's sync path, which may not log the stack trace a `Cause` carries (`docs/LOGGING-SPEC.md`, "Sync trace field allowlist"). A host routes the lines by replacing Effect's default logger; nuxt-galaxy's `runGalaxyEffect` / `runTaskEffect` do. `Console` writes to stdout around any host's logger, so none is left under `src/`. Assert on a line with `createLogEntryCaptureLayer` (`test/fixtures.ts`).
 
 `README.md`'s `<!-- automd -->` blocks are generated: `pnpm lint:fix` rewrites them.
 
