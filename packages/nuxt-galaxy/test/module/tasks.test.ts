@@ -33,6 +33,11 @@ describe('module task registration', () => {
     expect(nitro.scheduledTasks).toHaveProperty('*/30 * * * * *')
   })
 
+  it('registers the plugin that interrupts the scheduled tasks on close', async () => {
+    const nitro = await loadModuleConfig()
+    expect(nitro.plugins?.some(plugin => String(plugin).includes('syncShutdown.server'))).toBe(true)
+  })
+
   it('does not register legacy /sync route', async () => {
     const nitro = await loadModuleConfig()
     expect(nitro.handlers?.some((h: any) => h.route === '/sync')).toBeFalsy()

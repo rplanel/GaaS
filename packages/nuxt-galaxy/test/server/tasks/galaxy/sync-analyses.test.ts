@@ -103,6 +103,20 @@ async function loadTask() {
   return mod.default
 }
 
+/**
+ * A task and run holder on fresh modules: the shutdown tests below close
+ * the holder for good, which is what they are about, and a fresh instance
+ * keeps that from reaching any test that runs after them (#238).
+ */
+async function loadTaskWithFreshRunHolder() {
+  vi.resetModules()
+  const [{ interruptTaskRuns }, task] = await Promise.all([
+    import('../../../../src/runtime/server/utils/taskRunRegistry'),
+    import('../../../../src/runtime/server/tasks/galaxy/sync-analyses'),
+  ])
+  return { interruptTaskRuns, task: task.default }
+}
+
 describe('galaxy:sync-analyses task', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -446,5 +460,58 @@ describe('galaxy:sync-analyses task', () => {
       skipped: 0,
       errors: [{ analysisId: null, message: 'page query failed' }],
     })
+  })
+
+  // The two shutdown tests close the run holder for good, which is what
+  // they are about — each loads the holder fresh, so the order of the file
+  // does not constrain what may run after them (#238).
+
+  it('emits its counts so far and rethrows when the shutdown interrupts the run', async () => {
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: [{ id: 1, owner_id: 'owner-1' }, { id: 2, owner_id: 'owner-2' }], error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect
+      .mockReturnValueOnce(Effect.void) // the first analysis finishes, counted
+      .mockReturnValueOnce(Effect.never) // the second hangs until interrupted
+
+    const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
+    const run = task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+    await vi.waitFor(() => expect(mockSyncAnalysisEffect).toHaveBeenCalledTimes(2))
+
+    // The Nitro close asks the holder to interrupt every live run (#238).
+    await interruptTaskRuns(1000)
+    await expect(run).rejects.toThrow()
+
+    // The interrupted run still emits its wide event: the counts it
+    // reached, named as interrupted rather than failed.
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      status: 500,
+      interrupted: true,
+      synced: 1,
+      failed: 0,
+      skipped: 0,
+      errors: [{ analysisId: null, message: 'Interrupted by shutdown' }],
+    }))
+  })
+
+  it('refuses a run that starts once the server is closing', async () => {
+    const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
+    // The close already ran: the holder refuses everything that registers.
+    await interruptTaskRuns(1000)
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{ analysisId: null, message: expect.stringContaining('Refusing to run: the server is closing') }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
   })
 })

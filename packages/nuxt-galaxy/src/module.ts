@@ -558,6 +558,8 @@ export default defineNuxtModule<ModuleOptions>({
     /*********************/
     addServerPlugin(resolver.resolve('./runtime/server/plugins/galaxy.server'))
     addServerPlugin(resolver.resolve('./runtime/server/plugins/evlog.server'))
+    // The graceful shutdown of the scheduled tasks' runs (#238)
+    addServerPlugin(resolver.resolve('./runtime/server/plugins/syncShutdown.server'))
 
     // Optionally run database migrations on server startup
     if (moduleOptions.runMigrations) {

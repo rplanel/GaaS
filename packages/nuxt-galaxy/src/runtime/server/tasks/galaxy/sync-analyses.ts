@@ -9,6 +9,7 @@ import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
 import { syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
+import { registerTaskRun } from '../../utils/taskRunRegistry'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
 
@@ -76,7 +77,27 @@ export default defineTask({
     // can still emit the counts so far (#238).
     const counts: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [] }
 
-    const result = await runTaskEffect(taskLog, Effect.gen(function* () {
+    // The run registers with the shutdown holder, so the Nitro close can
+    // interrupt it (#238). One that registers once the server is closing
+    // is refused: the close that already ran would never have interrupted
+    // it, so starting it would defeat the shutdown it races with.
+    const controller = new AbortController()
+    let resolveCompletion!: () => void
+    const completion = new Promise<void>((resolve) => {
+      resolveCompletion = resolve
+    })
+    const unregister = registerTaskRun(controller, completion)
+    if (unregister === null) {
+      const message = 'Refusing to run: the server is closing, so this run could not be interrupted by the shutdown'
+      taskLog.error(message)
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      return { result }
+    }
+
+    // The run's effect. It folds its own failures into a result, so only
+    // an interruption or a defect escapes it to the catch below.
+    const runEffect = Effect.gen(function* () {
       const analysisId = (payload as { analysisId?: number } | undefined)?.analysisId
       yield* Effect.logInfo('task started', { analysisId: analysisId ?? null })
       const supabase = yield* createServiceRoleSupabaseClient()
@@ -176,17 +197,46 @@ export default defineTask({
           Effect.as({ synced: 0, failed: 1, skipped: 0, errors: [{ analysisId: null, message: String(error).slice(0, 500) }] }),
         ),
       ),
-    ))
+    )
 
-    const durationMs = Date.now() - start
-    taskLog.emit({
-      status: result.failed > 0 ? 500 : 200,
-      synced: result.synced,
-      failed: result.failed,
-      skipped: result.skipped,
-      durationMs,
-      errors: result.errors,
-    })
-    return { result }
+    try {
+      const result = await runTaskEffect(taskLog, runEffect, { signal: controller.signal })
+
+      const durationMs = Date.now() - start
+      taskLog.emit({
+        status: result.failed > 0 ? 500 : 200,
+        synced: result.synced,
+        failed: result.failed,
+        skipped: result.skipped,
+        durationMs,
+        errors: result.errors,
+      })
+      return { result }
+    }
+    catch (error) {
+      // The shutdown interrupted the run (#238): the effect unwound
+      // through its finalizers — a held sync lock is released on the way —
+      // and the run reports the counts it reached before it answers. The
+      // error is rethrown: the task runner renders the failure, and every
+      // analysis the run did not reach stays for the next run.
+      if (controller.signal.aborted) {
+        taskLog.emit({
+          status: 500,
+          interrupted: true,
+          synced: counts.synced,
+          failed: counts.failed,
+          skipped: counts.skipped,
+          durationMs: Date.now() - start,
+          errors: [...counts.errors, { analysisId: null, message: 'Interrupted by shutdown' }],
+        })
+      }
+      throw error
+    }
+    finally {
+      // What the shutdown holder waited on (#238): settled in every exit,
+      // so `interruptTaskRuns` never waits out its cap for this run.
+      resolveCompletion()
+      unregister()
+    }
   },
 })
