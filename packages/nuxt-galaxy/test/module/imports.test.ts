@@ -81,6 +81,7 @@ describe('module auto-imports', () => {
       'selectOptionLabels',
       'isBooleanParameterTrue',
       'booleanParameterSpelling',
+      'numberParameterRangeMessage',
     ]))
   })
 

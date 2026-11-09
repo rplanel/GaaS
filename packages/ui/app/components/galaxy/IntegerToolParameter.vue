@@ -111,7 +111,7 @@ const proxyValue = computed<number | null>({
 
 /** What the box says under itself when its value lies outside the range. */
 const rangeMessage = computed(() =>
-  describeOutOfRange(numberInBox(props.modelValue), props.min, props.max),
+  numberParameterRangeMessage(numberInBox(props.modelValue), props.min, props.max),
 )
 </script>
 

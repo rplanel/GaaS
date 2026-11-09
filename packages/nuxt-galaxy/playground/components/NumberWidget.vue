@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { GalaxyFloatToolParameter, GalaxyIntegerToolParameter, WorkflowParameterValue } from 'blendtype'
 
-defineProps<{
+const props = defineProps<{
   parameter: GalaxyIntegerToolParameter | GalaxyFloatToolParameter
   modelValue: WorkflowParameterValue
 }>()
@@ -19,6 +19,19 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 function typed(event: Event) {
   emit('update:modelValue', (event.target as HTMLInputElement).value)
 }
+
+/**
+ * What the box says under itself when its value lies outside the range the
+ * tool declares, by the rule `@gaas/ui`'s number widgets use too (#244). The
+ * box's `min` and `max` clamp nothing (only `type="range"` does), so a value
+ * out of range stays as saved or typed, and Galaxy refuses it at invocation.
+ */
+const rangeMessage = computed(() => {
+  const spelling = typeof props.modelValue === 'number' || typeof props.modelValue === 'string'
+    ? String(props.modelValue).trim()
+    : ''
+  return numberParameterRangeMessage(spelling === '' ? null : Number(spelling), props.parameter.min, props.parameter.max)
+})
 </script>
 
 <template>
@@ -35,5 +48,6 @@ function typed(event: Event) {
         @input="typed"
       >
     </label>
+    <small v-if="rangeMessage">{{ rangeMessage }}</small>
   </p>
 </template>

@@ -631,6 +631,21 @@ describe('the parameters a reader sets', () => {
     expect(sentParameters()[5]).toEqual({ evalue: '0.01', formats: ['gff', 'fasta'], notes: 'first line\nsecond line' })
   })
 
+  it('says when a number lies outside the range its tool declares, as @gaas/ui does', async () => {
+    // The hand-built float declares `min: 0, max: 1`. The rule is
+    // `numberParameterRangeMessage`, shared with `@gaas/ui`'s widgets (#244).
+    const page = await mountPage()
+    await chooseTheWorkflow(page)
+    const handBuilt = await stepWidgets(page, '5')
+    expect(handBuilt.text()).not.toContain('Must be between 0 and 1')
+
+    await widget(handBuilt, 'E-value threshold').setValue('1.5')
+    await vi.waitFor(() => expect(handBuilt.text()).toContain('Must be between 0 and 1'))
+
+    await widget(handBuilt, 'E-value threshold').setValue('0.2')
+    await vi.waitFor(() => expect(handBuilt.text()).not.toContain('Must be between 0 and 1'))
+  })
+
   it('shows the case a conditional was saved on, and does not let the reader switch it', async () => {
     const page = await mountPage()
     await chooseTheWorkflow(page)

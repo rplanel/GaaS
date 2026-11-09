@@ -30,7 +30,7 @@ const { hint } = useGalaxyHint(props.help, props.argument)
 const rangeMessage = computed(() => {
   const spelling = String(proxyValue.value ?? '').trim()
   const value = spelling === '' ? null : Number(spelling)
-  return describeOutOfRange(value, min.value, max.value)
+  return numberParameterRangeMessage(value, min.value, max.value)
 })
 
 const step = computed(() => {
