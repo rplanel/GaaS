@@ -646,6 +646,46 @@ describe('the parameters a reader sets', () => {
     await vi.waitFor(() => expect(handBuilt.text()).not.toContain('Must be between 0 and 1'))
   })
 
+  it('says nothing under an empty number box, even when its minimum is above 0', async () => {
+    // `Number('')` is `0`, so reading the empty box as a number would show
+    // the range under it (!249, R5). `dist_thresh` declares `min: 0`, so it
+    // is raised by hand to put `0` out of range.
+    declaredParameter(fixture, '1', 'dist_thresh', 'integer').min = 100
+    const page = await mountPage()
+    await chooseTheWorkflow(page)
+    const attcOptions = group(group(await stepWidgets(page, '1'), 'Advanced Parameters'), 'Attc options')
+    const threshold = widget(attcOptions, 'Threshold for clustering (in base)')
+
+    // The positive control: a typed value below the minimum is told.
+    await threshold.setValue('50')
+    await vi.waitFor(() => expect(attcOptions.text()).toContain('Must be at least 100'))
+
+    await threshold.setValue('')
+    await vi.waitFor(() => expect(attcOptions.text()).not.toContain('Must be at least 100'))
+  })
+
+  it('sends a number out of the range its tool declares, for Galaxy to refuse, as @gaas/ui does', async () => {
+    // The box is handed none of the tool's bounds: with them, the browser's
+    // range check would leave the form invalid, and Start would start nothing
+    // (#244, !249 R7). A whole number, so that happy-dom's step check cannot
+    // answer for the range check.
+    const page = await mountPage()
+    await chooseTheWorkflow(page)
+    const handBuilt = await stepWidgets(page, '5')
+    await widget(handBuilt, 'E-value threshold').setValue('2')
+    await vi.waitFor(() => expect(handBuilt.text()).toContain('Must be between 0 and 1'))
+
+    await fillIn(page, { name: 'Integron run', datasets: { 0: 'genome.fasta' } })
+    // Submitted as Start and Enter submit it, through the browser's checks,
+    // unlike `submit`, whose dispatched event skips them.
+    const form = page.get('form').element as HTMLFormElement
+    expect(form.checkValidity(), 'the browser finds nothing to refuse in the form').toBe(true)
+    form.requestSubmit()
+
+    await vi.waitFor(() => expect(requestsMade).toBe(1))
+    expect(sentParameters()[5]).toMatchObject({ evalue: '2' })
+  })
+
   it('shows the case a conditional was saved on, and does not let the reader switch it', async () => {
     const page = await mountPage()
     await chooseTheWorkflow(page)

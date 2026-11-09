@@ -23,8 +23,11 @@ function typed(event: Event) {
 /**
  * What the box says under itself when its value lies outside the range the
  * tool declares, by the rule `@gaas/ui`'s number widgets use too (#244). The
- * box's `min` and `max` clamp nothing (only `type="range"` does), so a value
- * out of range stays as saved or typed, and Galaxy refuses it at invocation.
+ * box is handed none of the tool's bounds, like `@gaas/ui`'s boxes: given
+ * `min` or `max`, the browser's own range check would make the start form
+ * invalid and Run would submit nothing. Without them, a value out of range
+ * stays as saved or typed and is submitted, Galaxy refuses it at invocation
+ * (`InRangeValidator`), and this says so beforehand.
  */
 const rangeMessage = computed(() => {
   const spelling = typeof props.modelValue === 'number' || typeof props.modelValue === 'string'
@@ -38,12 +41,10 @@ const rangeMessage = computed(() => {
   <p>
     <label>
       <span>{{ parameter.label || parameter.name }}</span>
-      <!-- `any` for a float, so that no decimal the tool's range allows is refused by the browser. -->
+      <!-- `any` for a float, so that the browser refuses no decimal. -->
       <input
         type="number"
         :value="modelValue"
-        :min="parameter.min"
-        :max="parameter.max"
         :step="parameter.type === 'integer' ? 1 : 'any'"
         @input="typed"
       >

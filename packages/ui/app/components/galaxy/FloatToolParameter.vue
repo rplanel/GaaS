@@ -22,10 +22,14 @@ const { hint } = useGalaxyHint(props.help, props.argument)
 
 /**
  * What the box says under itself when its value lies outside the range the
- * tool declares (#244). The browser's number box keeps a value out of range
- * as it is (only `type="range"` clamps), and Galaxy refuses one at
- * invocation, so the reader is told ahead of the submission. A spelling that
- * names no number says nothing here.
+ * tool declares (#244). The box is handed none of the tool's bounds, like
+ * the integer's: given `min` or `max`, the browser's own range check
+ * makes the start form invalid while the step's panel is open, so Run shows
+ * the browser's bubble and submits nothing, while the same value is
+ * submitted once the panel is closed and the box unmounted. Without them, a
+ * value out of range stays as saved or typed and is submitted, Galaxy
+ * refuses it at invocation (`InRangeValidator`), and this says so ahead of
+ * the submission. A spelling that names no number says nothing here.
  */
 const rangeMessage = computed(() => {
   const spelling = String(proxyValue.value ?? '').trim()
@@ -64,8 +68,6 @@ const step = computed(() => {
           v-model="proxyValue"
           :step
           type="number"
-          :min
-          :max
           :name
         />
       </UFormField>
