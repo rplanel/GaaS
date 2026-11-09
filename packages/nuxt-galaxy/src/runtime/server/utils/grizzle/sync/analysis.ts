@@ -356,10 +356,17 @@ export function syncAnalysisEffect(
    */
   const lock = Effect.acquireRelease(
     acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds).pipe(
-      Effect.flatMap(lockedAt =>
-        lockedAt === null
-          ? Effect.fail(new SyncLockHeld({ analysisId: String(analysisId) }))
-          : Effect.succeed(lockedAt)),
+      Effect.flatMap((lockedAt) => {
+        if (lockedAt !== null) {
+          return Effect.succeed(lockedAt)
+        }
+        // The skip the sync contract's audit trail asks for (R8 of the
+        // !255 first review): a held lock is the one reason an analysis
+        // goes untouched without a failure, so evlog must name it.
+        return Effect.logDebug('sync lock held, skipping analysis', { analysisId: String(analysisId) }).pipe(
+          Effect.zipRight(Effect.fail(new SyncLockHeld({ analysisId: String(analysisId) }))),
+        )
+      }),
     ),
     (lockedAt, _exit) =>
       releaseSyncLock(supabase, analysisId, lockedAt).pipe(

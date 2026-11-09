@@ -187,6 +187,26 @@ function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
   }
 }
 
+/** Every log line a run wrote, captured in place of the default logger. */
+function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
+  const logger = Logger.make(({ logLevel, message, annotations }) => {
+    const level = logLevel.label
+    const messageString = (Array.isArray(message) ? message : [message])
+      .map(part => typeof part === 'string' ? part : JSON.stringify(part))
+      .join(' ')
+    const annotationString = HashMap.toEntries(annotations)
+      .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+      .join(' ')
+    messages.push(annotationString.length > 0
+      ? `[${level}] ${messageString} ${annotationString}`
+      : `[${level}] ${messageString}`)
+  })
+
+  return Logger.replace(Logger.defaultLogger, logger).pipe(
+    Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
+  )
+}
+
 const baseAnalysisRow = {
   id: analysisId,
   state: 'scheduled' as bt.InvocationState,
@@ -287,9 +307,13 @@ describe('syncAnalysisEffect', () => {
     vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(null))
     const supabase = createMockSupabase()
     const layer = createMockGalaxyLayer(scheduledInvocation)
+    const messages: string[] = []
 
     const result = await Effect.runPromise(
-      syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+      syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(
+        Effect.exit,
+        Effect.provide(createLogCaptureLayer(messages)),
+      ),
     )
 
     expect(Exit.isFailure(result)).toBe(true)
@@ -302,6 +326,13 @@ describe('syncAnalysisEffect', () => {
     expect(acquireSyncLock).toHaveBeenCalledWith(supabase, analysisId, 420)
     expect(releaseSyncLock).not.toHaveBeenCalled()
     expect(supabase.__calls.from).toBeUndefined()
+
+    // The skip is logged, naming the analysis (R8 of the !255 first
+    // review): a held lock is the one reason an analysis goes untouched
+    // without a failure, and the sync contract's audit trail asks evlog
+    // to be able to tell which analysis it was.
+    expect(messages.join('\n')).toContain('sync lock held, skipping analysis')
+    expect(messages.join('\n')).toContain(`"analysisId":"${analysisId}"`)
   })
 
   it('updates analysis state from Galaxy invocation', async () => {
@@ -1273,26 +1304,6 @@ describe('syncAnalysisEffect', () => {
     /** The clear's `sync_requested_at` bound, of the runs the tests make. */
     function clearBounds(calls: RecordedCalls): unknown[][] {
       return callsTo(calls, 'lte').filter(call => call[0] === 'sync_requested_at')
-    }
-
-    /** Every log line the run wrote, captured in place of the default logger. */
-    function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
-      const logger = Logger.make(({ logLevel, message, annotations }) => {
-        const level = logLevel.label
-        const messageString = (Array.isArray(message) ? message : [message])
-          .map(part => typeof part === 'string' ? part : JSON.stringify(part))
-          .join(' ')
-        const annotationString = HashMap.toEntries(annotations)
-          .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-          .join(' ')
-        messages.push(annotationString.length > 0
-          ? `[${level}] ${messageString} ${annotationString}`
-          : `[${level}] ${messageString}`)
-      })
-
-      return Logger.replace(Logger.defaultLogger, logger).pipe(
-        Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
-      )
     }
 
     it('is cleared when the attempt finishes successfully, bounded by the lock, so a request made during the sync survives it', async () => {
