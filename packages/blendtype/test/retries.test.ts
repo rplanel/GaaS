@@ -145,7 +145,8 @@ describe('a download sends its display request once on a 404, which the retry po
  * up here. The bounds sit around the nominal 100/200/400 ms with room for
  * a loaded machine's overshoot (measured 106/202/404 in the note); a 0 ms
  * wait fails every lower bound, and the third wait's upper bound fails a
- * doubled base (800 ms) or a tripled one (900 ms).
+ * doubled base (800 ms) or a factor of 3 (900 ms); a tripled base
+ * (300/600/1200) trips the second wait's bound first.
  */
 describe('the default policy waits before each retry', () => {
   it('a read waits about 100, 200 and 400 ms between its four sends', async () => {
@@ -168,6 +169,6 @@ describe('the default policy waits before each retry', () => {
     expect(second).toBeGreaterThanOrEqual(150)
     expect(second).toBeLessThanOrEqual(600)
     expect(third).toBeGreaterThanOrEqual(350)
-    expect(third).toBeLessThanOrEqual(700)
+    expect(third).toBeLessThanOrEqual(550)
   })
 })
