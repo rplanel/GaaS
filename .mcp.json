@@ -2,10 +2,10 @@
   "mcpServers": {
     "codegraph": {
       "type": "stdio",
-      "command": "codegraph",
+      "command": "bash",
       "args": [
-        "serve",
-        "--mcp"
+        "-c",
+        "root=$(git rev-parse --show-toplevel) && exec bash \"$root/scripts/codegraph-mcp.sh\""
       ]
     },
     "nuxt": {

@@ -13,7 +13,7 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 
 ## CodeGraph
 
-The `.codegraph/` index covers the main checkout only; a linked worktree holds just the tracked `.gitignore` skeleton. The MCP server in `opencode.jsonc` is pinned to the main checkout (`scripts/codegraph-mcp.sh`), so its tools answer from any worktree — but the index describes `main`, not your branch: use it for structure and call paths, and when it disagrees with a file you can read, read the file. Where a checkout's tools report "not indexed", point `projectPath` at the main checkout; `codegraph init` is the user's call.
+The `.codegraph/` index covers the main checkout only; a linked worktree holds just the tracked `.gitignore` skeleton. The codegraph MCP servers in `opencode.jsonc` and `.mcp.json` are pinned to the main checkout (`scripts/codegraph-mcp.sh`), so their tools answer from any worktree — but the index describes whatever the main checkout has checked out (usually `main`, as of its last sync), never your branch: use it for structure and call paths, and when it disagrees with a file you can read, read the file. Where a checkout's tools report "not indexed", point `projectPath` at the main checkout; `codegraph init` is the user's call.
 
 ## Dependencies
 
