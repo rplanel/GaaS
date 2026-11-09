@@ -447,10 +447,11 @@ When contributing, follow these patterns:
 ```typescript
 export function myOperationEffect(param: string) { /* ... */ }
 
-export function myOperation(param: string, config: BlendTypeConfigImpl) {
+export function myOperation(param: string, layer: Layer.Layer<GalaxyFetch>) {
   return myOperationEffect(param).pipe(
-    Effect.provide(makeGalaxyLayer(config)),
-    Effect.runPromise
+    toGalaxyServiceUnavailable,
+    Effect.provide(layer),
+    Effect.runPromise,
   )
 }
 ```

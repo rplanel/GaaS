@@ -20,11 +20,12 @@ import { galaxyCall } from './galaxyCall'
  *
  * @example
  * ```ts
- * import { Effect, GalaxyFetch, makeGalaxyLayer } from 'blendtype'
+ * import { Effect } from 'effect'
+ * import { GalaxyFetch, makeGalaxyLayer } from 'blendtype'
  *
  * const myEffect = Effect.gen(function* () {
  *   const fetchApi = yield* GalaxyFetch
- *   yield* Effect.logInfo('Using GalaxyFetch layer')
+ *   yield* Effect.logInfo(`GalaxyFetch is a ${typeof fetchApi}`)
  * }).pipe(Effect.provide(makeGalaxyLayer({ url: 'https://galaxy.example.com', apiKey: 'key' })))
  *
  * Effect.runPromise(myEffect)
