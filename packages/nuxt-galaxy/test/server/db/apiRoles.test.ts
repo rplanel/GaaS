@@ -669,9 +669,19 @@ describe.skipIf(!live)('the server', () => {
       await actAs(tx, 'service_role')
 
       // The RPC answers `locked_at` — a timestamptz from the database's
-      // clock — now, not a boolean (#237's clear bound).
+      // clock, stamped in the same statement that took the lock — not a
+      // boolean (#237's clear bound).
       const [lock] = await tx`select galaxy.acquire_sync_lock(${mine.analysisId}, 60) as locked`
       expect(lock).toMatchObject({ locked: expect.any(Date) })
+      // The answer is the lock row's own `locked_at`, the database's word
+      // for when this run started (R12).
+      const [lockRow] = await tx`select locked_at from galaxy.sync_locks where analysis_id = ${mine.analysisId}`
+      expect(lock).toMatchObject({ locked: lockRow!.locked_at })
+      // A held lock answers null — the answer the lock exists to give: no
+      // second worker may read a held lock as acquired (R12). The SQL
+      // function's body is what decides this, so it is checked live.
+      const [held] = await tx`select galaxy.acquire_sync_lock(${mine.analysisId}, 60) as locked`
+      expect(held).toEqual({ locked: null })
       await tx`update galaxy.analyses set state = 'scheduled', is_sync = true, sync_attempts = 0 where id = ${mine.analysisId}`
       await tx`update galaxy.histories set state = 'ok', is_sync = true where id = ${mine.historyId}`
       const [job] = await tx`insert into galaxy.jobs (state, tool_id, owner_id, galaxy_id, step_id, analysis_id) values ('running', 'cat1', ${OWNER}, 'job-171-synced', 2, ${mine.analysisId}) returning id`

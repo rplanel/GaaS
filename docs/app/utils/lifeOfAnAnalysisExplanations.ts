@@ -98,7 +98,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Composables: useUploadFileToStorage'
   },
   'analysis-row': {
-    text: 'The analysis row holds the analysis\'s state, its datamap and its owner. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
+    text: 'The analysis row holds the analysis\'s state, its datamap and its owner, and — while a sync the page asked for is not yet delivered — the stored sync request. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
     to: '/packages/nuxt-galaxy/server#usage-statistics-endpoints',
     linkText: 'Server: Usage Statistics Endpoints'
   },
@@ -179,7 +179,7 @@ export const lifeOfAnAnalysisExplanations = {
     ...SYNC_TERMINAL
   },
   'release-lock': {
-    text: 'It releases the lock, whether the sync succeeded or not. The schedule takes the analysis up again until its row is synced and its state has ended.',
+    text: 'It releases the lock, whether the sync succeeded or not. The attempt\'s finish has spent the request it was holding, if the page had asked for this sync: cleared from the analysis row when it is no later than the moment the attempt took the lock. The schedule takes the analysis up again until its row is synced and its state has ended — and sooner whenever a new request is stored.',
     ...SYNC_LOCK
   }
 } satisfies Record<string, StepExplanation>

@@ -1358,9 +1358,12 @@ describe('syncAnalysisEffect', () => {
       expect(calls.eq).toContainEqual(['id', analysisId])
       const bounds = clearBounds(calls)
       expect(bounds).toHaveLength(1)
-      // The bound is the lock's `locked_at`, from the database's clock, so
-      // the request made during the sync is later and survives it, for the
-      // next run's page query to take up.
+      // The bound is the lock's `locked_at` itself — the database's clock's
+      // word, not the app server's: a bound taken from another clock is
+      // caught here by its value (R11).
+      expect(bounds[0]![1]).toBe(LOCKED_AT.toISOString())
+      // So the request made during the sync is later and survives it, for
+      // the next run's page query to take up.
       const bound = new Date(bounds[0]![1] as string).getTime()
       expect(bound).toBeLessThanOrEqual(new Date(requestedDuringSync!).getTime())
     })
@@ -1437,10 +1440,14 @@ describe('syncAnalysisEffect', () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
       })
-      // A fresh lock time per acquisition, as the database stamps one per
-      // attempt: a bound reset on the second attempt shows up here (R4).
+      // The first attempt answers the fixed lock instant, the second one a
+      // later moment — so the bound, which must be the first attempt's
+      // answer by its exact value (R11), also catches a per-attempt reset
+      // (R4) and a bound taken from the app server's clock (R11).
       vi.mocked(acquireSyncLock).mockClear()
-      vi.mocked(acquireSyncLock).mockImplementation(() => Effect.succeed(new Date()))
+      vi.mocked(acquireSyncLock)
+        .mockImplementationOnce(() => Effect.succeed(LOCKED_AT))
+        .mockImplementationOnce(() => Effect.succeed(new Date()))
       let fetches = 0
       let requestedBetweenAttempts: string | null = null
       const layer = Layer.effect(
@@ -1464,9 +1471,12 @@ describe('syncAnalysisEffect', () => {
       expect(vi.mocked(acquireSyncLock)).toHaveBeenCalledTimes(2)
       const bounds = clearBounds(supabase.__calls)
       expect(bounds).toHaveLength(1)
-      // The second attempt re-locked after the request was made, yet the
-      // clear still compares against the first attempt's lock: one run,
-      // one request, one clear.
+      // The bound is the first attempt's lock answer, by its exact value:
+      // the second attempt re-locked later, the app clock says nothing —
+      // one run, one request, one clear.
+      expect(bounds[0]![1]).toBe(LOCKED_AT.toISOString())
+      // The request made between the attempts is later than that first
+      // lock, so it survives the whole run.
       const bound = new Date(bounds[0]![1] as string).getTime()
       expect(bound).toBeLessThanOrEqual(new Date(requestedBetweenAttempts!).getTime())
     })
