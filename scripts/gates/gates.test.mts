@@ -5,7 +5,8 @@
  * (#214, !226 R2–R6).
  */
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
@@ -175,29 +176,28 @@ describe('REUSE.toml labels every vendored skill directory', () => {
     '.agents/skills/gaas-cli-dev',
   ]
 
-  /** Every `.agents/skills/` child directory in the workspace, on disk. */
-  const skillDirs = (() => {
-    // Not the workspace's own files, so not its skills either: other
-    // projects' source, package installs, and build output.
-    const NOT_WORKSPACE = new Set(['.git', 'node_modules', 'repos', 'dist', 'coverage', '.nuxt', '.output'])
-    const dirs: string[] = []
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
-        if (!entry.isDirectory() || NOT_WORKSPACE.has(entry.name))
-          continue
-        const rel = dir === '' ? entry.name : `${dir}/${entry.name}`
-        if (entry.name === 'skills' && (dir === '.agents' || dir.endsWith('/.agents'))) {
-          dirs.push(...readdirSync(join(ROOT, rel), { withFileTypes: true })
-            .filter(child => child.isDirectory())
-            .map(child => `${rel}/${child.name}`))
-        }
-        else {
-          walk(rel)
-        }
-      }
+  /**
+   * The files `reuse lint` sees, grouped by the skill directory each is
+   * under. `git ls-files` lists exactly what git tracks or would add;
+   * the disk also holds evlog-generated, gitignored skill folders
+   * (`.gitignore`) that `reuse lint` never reads, so a disk walk would
+   * fail a local run on a folder CI never sees.
+   */
+  const skillFiles: [dir: string, files: string[]][] = (() => {
+    const listed = execFileSync(
+      'git',
+      ['ls-files', '--cached', '--others', '--exclude-standard'],
+      { cwd: ROOT, encoding: 'utf8' },
+    ).split('\n').filter(Boolean)
+    const groups = new Map<string, string[]>()
+    for (const file of listed) {
+      const dir = file.match(/^((?:.*\/)?\.agents\/skills\/[^/]+)\//)?.[1]
+      if (dir)
+        groups.set(dir, [...groups.get(dir) ?? [], file])
     }
-    walk('')
-    return dirs.sort()
+    return [...groups]
+      .map(([dir, files]) => [dir, files.sort()] as [string, string[]])
+      .sort(([a], [b]) => a.localeCompare(b))
   })()
 
   /** The path globs of REUSE.toml's `precedence = "override"` annotations. */
@@ -208,19 +208,22 @@ describe('REUSE.toml labels every vendored skill directory', () => {
     .flatMap((block) => {
       const array = block.split(/^path = \[\n/m)[1]?.split(/^\]/m)[0]
       if (array)
-        return [...array.matchAll(/"([^"]+)"/g)].map(([, glob]) => glob!)
+        // only a line's first quoted string counts, so a commented-out
+        // entry — `# "…"` — does not
+        return [...array.matchAll(/^\s*"([^"]+)"/gm)].map(([, glob]) => glob!)
       return [...block.matchAll(/^path = "([^"]+)"$/gm)].map(([, glob]) => glob!)
     })
 
   /**
    * A REUSE.toml glob, matched whole against a workspace path: `**` spans
    * directories, `*` stays in one, and a glob ending in `/**` names the
-   * directory itself as well as what is under it. `?` is translated too,
-   * so it cannot leak into the regex as a quantifier; no annotation uses
-   * it so far.
+   * directory itself as well as everything under it. `?` is translated
+   * too, so it cannot leak into the regex as a quantifier; no annotation
+   * uses it so far.
    */
   const matchesGlob = (glob: string, path: string) => {
-    const base = glob.endsWith('/**') ? glob.slice(0, -3) : glob
+    const under = glob.endsWith('/**')
+    const base = under ? glob.slice(0, -3) : glob
     // One left-to-right pass: the constructs a `**` expands to contain `*`
     // themselves, so translating them in sequence would re-scan them.
     const pattern = base.replace(/\*\*\/|\*\*|\*|\?|[^*?]+/g, token => token === '**/'
@@ -232,27 +235,50 @@ describe('REUSE.toml labels every vendored skill directory', () => {
           : token === '?'
             ? '.'
             : token.replace(/[.+^${}()|[\]\\]/g, '\\$&'))
-    return new RegExp(`^${pattern}$`).test(path)
+    return new RegExp(`^${pattern}${under ? '(/.*)?' : ''}$`).test(path)
   }
 
-  it('walks skill directories on disk', () => {
+  it('lists skill directories from the files git sees', () => {
     assert.ok(
-      skillDirs.some(dir => dir.startsWith('.agents/skills/')),
-      'the walk finds no skill directory under .agents/skills/, where the skills CLI installs them',
+      skillFiles.some(([dir]) => dir.startsWith('.agents/skills/')),
+      'no skill directory found under .agents/skills/, where the skills CLI installs them',
+    )
+    assert.ok(
+      skillFiles.some(([dir]) => !dir.startsWith('.agents/skills/')),
+      'no skill directory found outside the root .agents/skills/, where packages vendor their own',
     )
   })
 
   it('every declared GaaS-own skill is on disk', () => {
     for (const own of GAAS_OWN)
-      assert.ok(skillDirs.includes(own), `${own} is declared GaaS's own skill but is not on disk`)
+      assert.ok(skillFiles.some(([dir]) => dir === own), `${own} is declared GaaS's own skill but is not on disk`)
   })
 
-  for (const skillDir of skillDirs) {
+  it('leaves the catch-all out: no override glob matches a made-up skill', () => {
+    assert.ok(
+      overrideGlobs.every(glob => !matchesGlob(glob, '.agents/skills/zz-made-up-skill/SKILL.md')),
+      'an override glob matches a made-up skill path, so the annotations pin no real skill',
+    )
+  })
+
+  it('matches REUSE globs without crossing what their `*` cannot span', () => {
+    assert.ok(matchesGlob('a/*', 'a/b'))
+    assert.ok(!matchesGlob('a/*', 'a/b/c'), '`*` spans directories')
+    assert.ok(!matchesGlob('a/*', 'ab'), '`*` crosses a segment boundary without a `/`')
+    assert.ok(matchesGlob('.x/**', '.x/SKILL.md'))
+    assert.ok(!matchesGlob('.x/**', 'xx/SKILL.md'), '`.` acts as a regex wildcard')
+    assert.ok(matchesGlob('a+b/**', 'a+b/SKILL.md'))
+    assert.ok(!matchesGlob('a+b/**', 'ab/SKILL.md'), '`+` acts as a regex quantifier')
+  })
+
+  for (const [skillDir, files] of skillFiles) {
     it(`${skillDir} is labelled by an override annotation, or is GaaS's skill`, () => {
-      assert.ok(
-        overrideGlobs.some(glob => matchesGlob(glob, skillDir)) || GAAS_OWN.includes(skillDir),
-        `${skillDir} is matched by no override annotation, so reuse:lint would pass it labelled only as GaaS's work by the catch-all (#235): give it an entry in REUSE.toml, or declare it GaaS's own here`,
-      )
+      for (const file of files) {
+        assert.ok(
+          overrideGlobs.some(glob => matchesGlob(glob, file)) || GAAS_OWN.includes(skillDir),
+          `${file} is matched by no override annotation, so reuse:lint would pass it labelled only as GaaS's work by the catch-all (#235): give ${skillDir} an entry in REUSE.toml, or declare it GaaS's own here`,
+        )
+      }
     })
   }
 })
