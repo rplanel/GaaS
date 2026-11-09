@@ -1,11 +1,19 @@
 import { PassThrough } from 'node:stream'
 import { Effect, Runtime } from 'effect'
 
+/**
+ * Wraps a dataset's stream to log each chunk, its end and its error.
+ * `onError` hears the error the source stream failed with, before the
+ * wrapper fails with it: whoever reads the wrapper may report only its own
+ * failure (a storage upload answers "fetch failed"), and the source's error
+ * is the one that says why.
+ */
 export function logStreamBytes(
   stream: ReadableStream<Uint8Array> | NodeJS.ReadableStream,
   runtime: Runtime.Runtime<never>,
   historyId: string,
   datasetId: string,
+  onError: (error: unknown) => void = () => {},
 ): ReadableStream<Uint8Array> | NodeJS.ReadableStream {
   const log = (message: string, extra: Record<string, unknown> = {}) =>
     Runtime.runSync(runtime)(
@@ -33,6 +41,7 @@ export function logStreamBytes(
             pump()
           }, (error) => {
             log('stream error', { error: error instanceof Error ? error.message : String(error) })
+            onError(error)
             controller.error(error)
           })
         pump()
@@ -53,6 +62,7 @@ export function logStreamBytes(
   stream.on('end', () => log('stream finished', { totalBytes }))
   stream.on('error', (error) => {
     log('stream error', { error: error.message })
+    onError(error)
     pass.destroy(error)
   })
   stream.pipe(pass)
