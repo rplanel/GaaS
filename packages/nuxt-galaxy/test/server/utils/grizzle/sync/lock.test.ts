@@ -35,28 +35,23 @@ function createMockSupabase(config: MockSupabaseConfig = {}): MockSupabase {
 }
 
 describe('acquireSyncLock', () => {
-  it('calls acquire_sync_lock RPC with correct parameters and returns true', async () => {
-    const supabase = createMockSupabase({ rpcResult: { data: true, error: null } })
+  it('calls acquire_sync_lock RPC with correct parameters and returns its locked_at as a Date', async () => {
+    // PostgREST hands a timestamptz back as an ISO string.
+    const supabase = createMockSupabase({ rpcResult: { data: '2026-11-09T09:15:29.123456+00:00', error: null } })
     const result = await Effect.runPromise(acquireSyncLock(supabase, 1, 900))
-    expect(result).toBe(true)
+    expect(result).toEqual(new Date('2026-11-09T09:15:29.123456+00:00'))
     expect(supabase.schema).toHaveBeenCalledWith('galaxy')
     const schemaChain = supabase.schema.mock.results[0]!.value
     expect(schemaChain.rpc).toHaveBeenCalledWith('acquire_sync_lock', { p_analysis_id: 1, p_ttl_seconds: 900 })
     expect(schemaChain.rpc).toHaveBeenCalledTimes(1)
   })
 
-  it('returns false when RPC returns false', async () => {
-    const supabase = createMockSupabase({ rpcResult: { data: false, error: null } })
+  it('returns null when the lock is held and not acquired', async () => {
+    const supabase = createMockSupabase({ rpcResult: { data: null, error: null } })
     const result = await Effect.runPromise(acquireSyncLock(supabase, 2, 300))
-    expect(result).toBe(false)
+    expect(result).toBeNull()
     const schemaChain = supabase.schema.mock.results[0]!.value
     expect(schemaChain.rpc).toHaveBeenCalledWith('acquire_sync_lock', { p_analysis_id: 2, p_ttl_seconds: 300 })
-  })
-
-  it('returns false when RPC data is null', async () => {
-    const supabase = createMockSupabase({ rpcResult: { data: null, error: null } })
-    const result = await Effect.runPromise(acquireSyncLock(supabase, 3, 600))
-    expect(result).toBe(false)
   })
 
   it('fails with SyncLockError when RPC returns an error', async () => {
@@ -72,21 +67,21 @@ describe('acquireSyncLock', () => {
     const schemaChain = supabase.schema('galaxy')
     schemaChain.rpc.mockImplementation(() => {
       callCount++
-      return Promise.resolve({ data: callCount === 1, error: null })
+      return Promise.resolve({ data: callCount === 1 ? '2026-11-09T09:15:29+00:00' : null, error: null })
     })
 
     const first = await Effect.runPromise(acquireSyncLock(supabase, 5, 900))
-    expect(first).toBe(true)
+    expect(first).toEqual(new Date('2026-11-09T09:15:29+00:00'))
 
     await Effect.runPromise(releaseSyncLock(supabase, 5))
 
     const second = await Effect.runPromise(acquireSyncLock(supabase, 5, 900))
-    expect(second).toBe(false)
+    expect(second).toBeNull()
     expect(schemaChain.rpc).toHaveBeenCalledTimes(2)
     expect(schemaChain.rpc).toHaveBeenLastCalledWith('acquire_sync_lock', { p_analysis_id: 5, p_ttl_seconds: 900 })
   })
 
-  it('returns false while a lock is held and true once the lock is released', async () => {
+  it('returns null while a lock is held and a Date once the lock is released', async () => {
     const locks = new Set<number>()
     const supabase = createMockSupabase({ rpcResult: { data: null, error: null } })
     const schemaChain = supabase.schema('galaxy')
@@ -94,23 +89,23 @@ describe('acquireSyncLock', () => {
       if (name !== 'acquire_sync_lock')
         return Promise.resolve({ data: null, error: null })
       if (locks.has(params.p_analysis_id))
-        return Promise.resolve({ data: false, error: null })
+        return Promise.resolve({ data: null, error: null })
       locks.add(params.p_analysis_id)
-      return Promise.resolve({ data: true, error: null })
+      return Promise.resolve({ data: '2026-11-09T09:15:29+00:00', error: null })
     })
 
     // Simulate another worker already holds the lock
     locks.add(6)
 
     const first = await Effect.runPromise(acquireSyncLock(supabase, 6, 900))
-    expect(first).toBe(false)
+    expect(first).toBeNull()
 
     // The other worker releases
     await Effect.runPromise(releaseSyncLock(supabase, 6))
     locks.delete(6)
 
     const second = await Effect.runPromise(acquireSyncLock(supabase, 6, 900))
-    expect(second).toBe(true)
+    expect(second).toEqual(new Date('2026-11-09T09:15:29+00:00'))
     expect(schemaChain.rpc).toHaveBeenCalledTimes(2)
     expect(schemaChain.rpc).toHaveBeenLastCalledWith('acquire_sync_lock', { p_analysis_id: 6, p_ttl_seconds: 900 })
   })

@@ -98,7 +98,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Composables: useUploadFileToStorage'
   },
   'analysis-row': {
-    text: 'The analysis row holds the analysis\'s state, its datamap and its owner. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
+    text: 'The analysis row holds the analysis\'s state, its datamap and its owner, and — while a sync the page asked for is not yet delivered — the stored sync request. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
     to: '/packages/nuxt-galaxy/server#usage-statistics-endpoints',
     linkText: 'Server: Usage Statistics Endpoints'
   },
@@ -142,12 +142,12 @@ export const lifeOfAnAnalysisExplanations = {
 
   // Sync task
   'sync-request': {
-    text: 'The user asks for a sync on the analysis page. The endpoint checks that they own the analysis, then queues the same task the schedule runs, for that analysis alone.',
+    text: 'The user asks for a sync on the analysis page. The endpoint checks that they own the analysis, stores the request on its row, then queues the same task the schedule runs, for that analysis alone. The stored request is what survives a dropped wake-up: a run already in flight cannot carry it, so the next run takes the analysis up and spends the request when its attempt finishes.',
     to: `${SYNC}#on-demand-sync-path`,
     linkText: 'Sync contract: On-demand sync path'
   },
   'schedule': {
-    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay.',
+    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says.',
     to: `${SYNC}#paging-rules`,
     linkText: 'Sync contract: Paging rules'
   },
@@ -179,7 +179,7 @@ export const lifeOfAnAnalysisExplanations = {
     ...SYNC_TERMINAL
   },
   'release-lock': {
-    text: 'It releases the lock, whether the sync succeeded or not. The schedule takes the analysis up again until its row is synced and its state has ended.',
+    text: 'It releases the lock, whether the sync succeeded or not. The attempt\'s finish has spent the request it was holding, if the page had asked for this sync: cleared from the analysis row when it is no later than the moment the attempt took the lock. The schedule takes the analysis up again until its row is synced and its state has ended — and sooner whenever a new request is stored.',
     ...SYNC_LOCK
   }
 } satisfies Record<string, StepExplanation>

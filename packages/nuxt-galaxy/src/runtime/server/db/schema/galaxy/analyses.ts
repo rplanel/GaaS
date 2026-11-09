@@ -44,6 +44,11 @@ export const analyses = galaxy.table(
     syncAttempts: integer('sync_attempts').default(0).notNull(),
     lastSyncErrorAt: timestamp('last_sync_error_at', { withTimezone: true }),
     nextSyncAt: timestamp('next_sync_at', { withTimezone: true }),
+    // A sync asked for on demand, written by `POST /api/db/analyses/:id/sync`
+    // (#237). A request is not sync state: it is cleared when the attempt it
+    // asked for finishes, and never read back as the outcome of a sync. The
+    // scheduled task is still the sole mutator of every other sync column.
+    syncRequestedAt: timestamp('sync_requested_at', { withTimezone: true }),
   },
   table => [
     index().on(table.ownerId),

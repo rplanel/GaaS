@@ -76,8 +76,11 @@ export default defineTask({
             .schema('galaxy')
             .from('analyses')
             .select('id, owner_id')
-            .or('is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
-            .or(`next_sync_at.is.null,next_sync_at.lte.${new Date().toISOString()}`)
+            // A row with a stored sync request is due whatever its
+            // `is_sync`, `state` or `next_sync_at` say (#237), so
+            // `sync_requested_at.not.is.null` heads both groups.
+            .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
+            .or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${new Date().toISOString()}`)
             .order('next_sync_at', { ascending: true })
             .range(offset, offset + pageSize - 1),
         )
