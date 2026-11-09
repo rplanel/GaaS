@@ -175,12 +175,13 @@ export const evlogEffectLogger = Logger.make((options) => {
  * too (#245), so its lines reach the same wide event as the caller's, their
  * annotations under `effectAnnotations`.
  */
-function runWithEvlogLogger<T, E>(effect: EffectType.Effect<T, E>): Promise<T> {
+function runWithEvlogLogger<T, E>(effect: EffectType.Effect<T, E>, options?: { signal?: AbortSignal }): Promise<T> {
   return Effect.runPromise(
     effect.pipe(
       Effect.provide(Logger.replace(Logger.defaultLogger, evlogEffectLogger)),
       Effect.provide(Logger.minimumLogLevel(LogLevel.Debug)),
     ),
+    options,
   )
 }
 
@@ -191,6 +192,17 @@ export function runGalaxyEffect<T, E>(event: H3Event, effect: EffectType.Effect<
   return evlogAsyncStorage.run(requestLog, () => runWithEvlogLogger(effect))
 }
 
-export function runTaskEffect<T, E>(taskLog: ReturnType<typeof useLogger>, effect: EffectType.Effect<T, E>): Promise<T> {
-  return evlogAsyncStorage.run(taskLog, () => runWithEvlogLogger(effect))
+/**
+ * Runs a task's effect under its request logger.
+ *
+ * `options.signal`, when given, is the run's shutdown handle: aborting it
+ * interrupts the effect (#238), which unwinds through every finalizer —
+ * a held sync lock is released on the way — and rejects this promise.
+ */
+export function runTaskEffect<T, E>(
+  taskLog: ReturnType<typeof useLogger>,
+  effect: EffectType.Effect<T, E>,
+  options?: { signal?: AbortSignal },
+): Promise<T> {
+  return evlogAsyncStorage.run(taskLog, () => runWithEvlogLogger(effect, options))
 }

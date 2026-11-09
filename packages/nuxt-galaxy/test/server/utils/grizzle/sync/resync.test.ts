@@ -18,9 +18,9 @@ const historyId = 10
 const galaxyInvocationId = 'galaxy-invocation-1'
 
 const syncConfig = {
-  lockTtlSeconds: 900,
+  lockTtlSeconds: 420,
   batchSize: 20,
-  maxRetries: 3,
+  analysisTimeoutSeconds: 300,
   retryBaseDelayMs: 1,
   retryMaxDelayMs: 2,
 }

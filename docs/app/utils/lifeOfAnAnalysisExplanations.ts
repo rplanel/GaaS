@@ -152,7 +152,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: Paging rules'
   },
   'take-lock': {
-    text: 'Only one sync works on an analysis at a time: a sync that finds the lock held skips the analysis. A lock its sync never released expires after 15 minutes.',
+    text: 'Only one sync works on an analysis at a time: a sync that finds the lock held skips the analysis. A lock its sync never released expires after 7 minutes.',
     ...SYNC_LOCK
   },
   'read-invocation': {

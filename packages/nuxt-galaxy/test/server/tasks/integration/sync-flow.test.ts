@@ -5,7 +5,7 @@ import { uploadStreamToStorage } from '../../../../src/runtime/server/utils/griz
 import { create503GalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer, createStatefulSupabase } from '../../fixtures'
 
 const mockCreateServiceRoleSupabaseClient = vi.hoisted(() => vi.fn())
-const mockUseGalaxyLayer = vi.hoisted(() => vi.fn())
+const mockUseSyncGalaxyLayer = vi.hoisted(() => vi.fn())
 
 vi.mock('nitropack/runtime/task', () => ({
   defineTask: vi.fn(task => task),
@@ -17,7 +17,7 @@ vi.mock('../../../../src/runtime/server/utils/grizzle/supabase.js', () => ({
 }))
 
 vi.mock('../../../../src/runtime/server/utils/galaxy.js', () => ({
-  useGalaxyLayer: mockUseGalaxyLayer,
+  useSyncGalaxyLayer: mockUseSyncGalaxyLayer,
 }))
 
 async function loadTask() {
@@ -148,7 +148,7 @@ describe('sync-flow integration', () => {
     })
 
     mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
-    mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 1 }, context: {} })
@@ -162,7 +162,7 @@ describe('sync-flow integration', () => {
     expect(calls.update).toContainEqual([expect.objectContaining({ state: 'ok', is_sync: true })])
   })
 
-  it('retries a 503 Galaxy response and succeeds on the next attempt', async () => {
+  it('recovers from one 503 Galaxy answer through the per-call retry within a single run', async () => {
     const ownerId = 'owner-uuid-1'
     const analysisId = 1
     const historyId = 10
@@ -246,6 +246,10 @@ describe('sync-flow integration', () => {
       peek: 'first line of data',
     }
 
+    // One run is one attempt (#238): the in-run retry is gone, so what
+    // recovers the transient 503 is blendtype's own per-call retry — the
+    // request is sent again inside the same call, not the analysis again
+    // inside the same run.
     const galaxyLayer = create503GalaxyLayer(
       {
         [`api/invocations/${galaxyInvocationId}`]: completedInvocation,
@@ -258,7 +262,7 @@ describe('sync-flow integration', () => {
     )
 
     mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
-    mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 1 }, context: {} })
@@ -388,7 +392,7 @@ describe('sync-flow integration', () => {
     })
 
     mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
-    mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
@@ -536,7 +540,7 @@ describe('sync-flow integration', () => {
     })
 
     mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
-    mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId }, context: {} })
@@ -693,16 +697,16 @@ describe('sync-flow integration', () => {
     })
 
     mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
-    mockUseGalaxyLayer.mockReturnValue(galaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValue(galaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
 
     // The page query took up every due row: both requested rows, the
-    // lock-held one — which the refused lock turns into a no-op the task
-    // still counts as a finished attempt — and the due one, never the
+    // lock-held one — which the refused lock turns into a skip the task
+    // counts apart from a synced (#238) — and the due one, never the
     // backed-off control.
-    expect(result.result).toEqual({ synced: 4, failed: 0, skipped: 0, errors: [] })
+    expect(result.result).toEqual({ synced: 3, failed: 0, skipped: 1, errors: [] })
 
     const requestedAt = (id: number) =>
       rows('analyses').find(row => row.id === id)?.sync_requested_at

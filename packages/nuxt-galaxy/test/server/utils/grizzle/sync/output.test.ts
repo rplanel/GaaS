@@ -1,13 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type * as bt from 'blendtype'
+import type { Context } from 'effect'
 import type { Database } from '../../../../../src/runtime/types/database'
 import { Buffer } from 'node:buffer'
 import { Readable } from 'node:stream'
-import { Effect, HashMap, Layer, Logger, LogLevel } from 'effect'
+import { GalaxyFetch, makeConfigLayer } from 'blendtype'
+import { Cause, Effect, HashMap, Layer, Logger, LogLevel } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logStreamBytes } from '../../../../../src/runtime/server/utils/grizzle/stream-log'
+import { isTransientError } from '../../../../../src/runtime/server/utils/grizzle/sync/analysis'
 import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
-import { createFailingGalaxyLayer, createRoutedGalaxyLayer, expectFailure, mockGalaxyDataset } from '../../../fixtures'
+import { createFailingGalaxyLayer, createRoutedGalaxyLayer, expectFailure, expectFailureOf, mockGalaxyDataset } from '../../../fixtures'
 
 function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
   const logger = Logger.make(({ logLevel, message, annotations }) => {
@@ -42,6 +45,8 @@ vi.mock('../../../../../src/runtime/server/utils/grizzle/supabase', () => ({
 }))
 
 interface MockSupabaseConfig {
+  /** The storage upload, which answers at once with a stored object unless given. */
+  upload?: (path: string, body: unknown) => Promise<{ data: unknown, error: unknown }>
   existingOutputResult?: { data: unknown, error: unknown }
   historyResult?: { data: unknown, error: unknown }
   datasetInsertResult?: { data: unknown, error: unknown }
@@ -126,7 +131,7 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
     },
     storage: {
       from: vi.fn(() => ({
-        upload: vi.fn(() => Promise.resolve({ data: { id: 'storage-id', path: 'path/to/file' }, error: null })),
+        upload: vi.fn(config.upload ?? (() => Promise.resolve({ data: { id: 'storage-id', path: 'path/to/file' }, error: null }))),
       })),
     },
     __calls: calls,
@@ -502,6 +507,164 @@ describe('syncOutputDatasetEffect', () => {
       expect(error).toBeInstanceOf(SyncOutputError)
       expect((error as SyncOutputError).message).toContain('Service Unavailable')
     })
+  })
+
+  it('keeps the call limit\'s TimeoutException under its SyncOutputError, so a never-answering dataset fetch saves a backoff', async () => {
+    // The dataset description fetch cut off by the 60 s call limit — 50 ms
+    // here — keeps its `TimeoutException` under the domain error (R5 of the
+    // !255 first review), which is what `isTransientError` walks to decide
+    // the failure saves a backoff for the next run to read.
+    const display: { signal?: AbortSignal } = {}
+    const fetchLayer = Layer.succeed(
+      GalaxyFetch,
+      ((_url: string, options?: { signal?: AbortSignal }) => {
+        display.signal = options?.signal
+        return new Promise(() => {})
+      }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+    )
+    const layer = Layer.merge(
+      fetchLayer,
+      makeConfigLayer({ apiKey: 'test-key', url: 'https://galaxy.test', callTimeoutMs: 50 }),
+    )
+    const supabase = createMockSupabase({
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+    })
+
+    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer))
+
+    expectFailure(exit, (error) => {
+      const syncError = error as SyncOutputError
+      expect(syncError.message).toContain('Failed to fetch dataset from Galaxy')
+      expect(Cause.isTimeoutException((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
+      expect(isTransientError(syncError)).toBe(true)
+    })
+    // Effect's interruption aborted the request instead of letting it run on.
+    expect(display.signal?.aborted).toBe(true)
+  })
+})
+
+describe('a dataset download cut off mid-body (#238, R1 of the !255 first review)', () => {
+  // The real upload, reading the stream through the Supabase double below,
+  // instead of this file's stand-in, which never reads it.
+  beforeEach(async () => {
+    const { uploadStreamToStorage } = await vi.importActual<typeof import('../../../../../src/runtime/server/utils/grizzle/supabase')>(
+      '../../../../../src/runtime/server/utils/grizzle/supabase',
+    )
+    mockStorageUpload.mockImplementation(uploadStreamToStorage)
+  })
+
+  /** The call limit and the analysis limit, scaled down as the reviewer's reproduction scaled them. */
+  const callTimeoutMs = 50
+  const analysisTimeoutMs = 300
+
+  const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
+
+  /**
+   * A Galaxy that describes the dataset, then answers its download's headers
+   * at once and sends one chunk of the body, then nothing more, until the
+   * request is aborted, which errors the body as a real fetch's abort does.
+   * `display.signal` is the signal the download was sent with.
+   */
+  function stalledDownloadGalaxy(blendtypeConfig: Partial<{ callTimeoutMs: number }> = {}) {
+    const display: { signal?: AbortSignal } = {}
+    const fetchLayer = Layer.succeed(
+      GalaxyFetch,
+      (async (url: string, options?: { signal?: AbortSignal }) => {
+        if (!url.endsWith('/display'))
+          return terminalDataset
+        const signal = options?.signal
+        display.signal = signal
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('first chunk'))
+            signal?.addEventListener('abort', () => controller.error(signal.reason))
+          },
+        })
+      }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+    )
+    const layer = Layer.merge(fetchLayer, makeConfigLayer({ apiKey: 'test-key', url: 'https://galaxy.test', ...blendtypeConfig }))
+    return { layer, display }
+  }
+
+  /**
+   * An upload that reads its body as storage-js hands it to fetch: to its
+   * end, answering an error, as storage-js does, when the body fails.
+   * `read` settles with how the reading ended.
+   */
+  function readingUpload() {
+    let settle!: (ending: 'read to its end' | 'failed') => void
+    const read = new Promise<'read to its end' | 'failed'>(resolve => settle = resolve)
+    const upload = async (_path: string, body: unknown) => {
+      try {
+        await new Response(body as ReadableStream<Uint8Array>).arrayBuffer()
+        settle('read to its end')
+        return { data: { id: 'storage-id', path: 'uuid/terminal.txt' }, error: null }
+      }
+      catch {
+        settle('failed')
+        return { data: null, error: { message: 'fetch failed' } }
+      }
+    }
+    return { upload, read }
+  }
+
+  function supabaseUploadingWith(upload: ReturnType<typeof readingUpload>['upload']) {
+    return createMockSupabase({
+      upload,
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetInsertResult: { data: { id: 8 }, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+  }
+
+  it('fails the dataset once Galaxy sends nothing for the call limit, as a timed-out call, and aborts the download under the upload', async () => {
+    const galaxy = stalledDownloadGalaxy({ callTimeoutMs })
+    const storage = readingUpload()
+    const started = Date.now()
+
+    // The analysis limit wraps the attempt, as `syncAnalysisEffect` wraps it.
+    const exit = await Effect.runPromiseExit(
+      syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabaseUploadingWith(storage.upload), galaxy.layer)
+        .pipe(Effect.timeout(analysisTimeoutMs)),
+    )
+
+    const elapsedMs = Date.now() - started
+    // The call limit cut the attempt off, not the analysis limit: the
+    // failure is the dataset's own, and came well before 300 ms.
+    expectFailureOf(exit, SyncOutputError, (error) => {
+      expect(error.message).toContain('Failed to download dataset stream from Galaxy')
+      expect(error.message).toContain('Galaxy sent no data within 50 ms')
+      // The download's error is kept, with the timeout under it — not the
+      // upload's own "fetch failed", which says nothing of why …
+      expect(Cause.isTimeoutException((error.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
+      // … so the analysis saves a backoff, a timeout being transient.
+      expect(isTransientError(error)).toBe(true)
+    })
+    expect(elapsedMs).toBeLessThan(analysisTimeoutMs)
+    expect(galaxy.display.signal?.aborted).toBe(true)
+    await expect(storage.read).resolves.toBe('failed')
+  })
+
+  it('aborts the download, and the upload reading it stops, when the attempt is cut off mid-body', async () => {
+    // No call limit: only the analysis limit ends this attempt, here a
+    // short one, since nothing else could.
+    const galaxy = stalledDownloadGalaxy()
+    const storage = readingUpload()
+
+    const exit = await Effect.runPromiseExit(
+      syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabaseUploadingWith(storage.upload), galaxy.layer)
+        .pipe(Effect.timeout(50)),
+    )
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(Cause.TimeoutException)
+    })
+    expect(galaxy.display.signal?.aborted).toBe(true)
+    // The upload the interruption left behind stops reading, so no body that
+    // Galaxy finishes later can land in storage with no dataset row.
+    await expect(storage.read).resolves.toBe('failed')
   })
 })
 

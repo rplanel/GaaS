@@ -168,6 +168,16 @@ describe('runTaskEffect', () => {
     expect(taskLog.warn).toHaveBeenCalledWith('task warning', expect.any(Object))
     expect(taskLog.info).toHaveBeenCalledWith('task info', expect.any(Object))
   })
+
+  it('interrupts the effect when its signal aborts, rejecting the run', async () => {
+    const taskLog = createMockRequestLogger()
+    const controller = new AbortController()
+
+    const run = runTaskEffect(taskLog, Effect.never, { signal: controller.signal })
+    controller.abort()
+
+    await expect(run).rejects.toThrow()
+  })
 })
 
 // Effect hands the logger a `Cause` on every log, `Cause.empty` when nothing
@@ -258,7 +268,7 @@ describe('a blendtype log line', () => {
 
     await runGalaxyEffect(
       { path: '/api/test', method: 'GET' } as any,
-      downloadDatasetStreamEffect('hid', 'did').pipe(Effect.provide(failingGalaxy), Effect.exit),
+      downloadDatasetStreamEffect('hid', 'did').pipe(Effect.provide(failingGalaxy), Effect.scoped, Effect.exit),
     )
 
     expect(requestLog.error).toHaveBeenCalledWith(

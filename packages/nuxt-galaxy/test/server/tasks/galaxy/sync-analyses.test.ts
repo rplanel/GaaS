@@ -1,12 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '../../../../src/runtime/types/database'
+import { useRuntimeConfig } from '#imports'
 import { GalaxyFetch } from 'blendtype'
 import { Effect, Layer } from 'effect'
 import { createRequestLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SyncLockHeld } from '../../../../src/runtime/server/utils/grizzle/sync/lock'
 
 const mockCreateServiceRoleSupabaseClient = vi.hoisted(() => vi.fn())
-const mockUseGalaxyLayer = vi.hoisted(() => vi.fn())
+const mockUseSyncGalaxyLayer = vi.hoisted(() => vi.fn())
 const mockSyncAnalysisEffect = vi.hoisted(() => vi.fn())
 const mockCreateRequestLogger = vi.hoisted(() => vi.fn())
 const mockLog = vi.hoisted(() => ({
@@ -30,7 +32,7 @@ vi.mock('../../../../src/runtime/server/utils/grizzle/supabase.js', () => ({
 }))
 
 vi.mock('../../../../src/runtime/server/utils/galaxy.js', () => ({
-  useGalaxyLayer: mockUseGalaxyLayer,
+  useSyncGalaxyLayer: mockUseSyncGalaxyLayer,
 }))
 
 vi.mock('../../../../src/runtime/server/utils/grizzle/sync/analysis.js', () => ({
@@ -40,9 +42,10 @@ vi.mock('../../../../src/runtime/server/utils/grizzle/sync/analysis.js', () => (
 const mockGalaxyLayer = Layer.succeed(GalaxyFetch, (async () => ({})) as any)
 
 const defaultSyncConfig = {
-  lockTtlSeconds: 900,
+  lockTtlSeconds: 420,
   batchSize: 20,
-  maxRetries: 3,
+  callTimeoutSeconds: 60,
+  analysisTimeoutSeconds: 300,
   retryBaseDelayMs: 200,
   retryMaxDelayMs: 2000,
 }
@@ -100,6 +103,20 @@ async function loadTask() {
   return mod.default
 }
 
+/**
+ * A task and run holder on fresh modules: the shutdown tests below close
+ * the holder for good, which is what they are about, and a fresh instance
+ * keeps that from reaching any test that runs after them (#238).
+ */
+async function loadTaskWithFreshRunHolder() {
+  vi.resetModules()
+  const [{ interruptTaskRuns }, task] = await Promise.all([
+    import('../../../../src/runtime/server/utils/taskRunRegistry'),
+    import('../../../../src/runtime/server/tasks/galaxy/sync-analyses'),
+  ])
+  return { interruptTaskRuns, task: task.default }
+}
+
 describe('galaxy:sync-analyses task', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -120,7 +137,7 @@ describe('galaxy:sync-analyses task', () => {
       pageResults: [{ data: [], error: null }],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
 
     const task = await loadTask()
     await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
@@ -141,13 +158,16 @@ describe('galaxy:sync-analyses task', () => {
       singleResult: { data: { id: 1, owner_id: 'owner-1' }, error: null },
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect.mockReturnValueOnce(Effect.void)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 1 }, context: {} })
 
     expect(result.result).toEqual({ synced: 1, failed: 0, skipped: 0, errors: [] })
+    // The sync's Galaxy layer is the one caller that carries the per-call
+    // time limit (#238): the task asks for it with the call timeout in ms.
+    expect(mockUseSyncGalaxyLayer).toHaveBeenCalledWith(60_000)
     expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(1, 'owner-1', mockClient, mockGalaxyLayer, defaultSyncConfig)
   })
 
@@ -156,7 +176,7 @@ describe('galaxy:sync-analyses task', () => {
       singleResult: { data: null, error: { message: 'not found' } },
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 99 }, context: {} })
@@ -173,7 +193,7 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.void)
       .mockReturnValueOnce(Effect.void)
@@ -202,7 +222,7 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.void)
       .mockReturnValueOnce(Effect.fail(new Error('sync failed')))
@@ -213,6 +233,68 @@ describe('galaxy:sync-analyses task', () => {
     expect(result.result).toEqual({ synced: 1, failed: 1, skipped: 0, errors: [{ analysisId: 2, message: 'sync failed' }] })
   })
 
+  it('counts one analysis\'s crash as that analysis\'s failure and finishes the batch', async () => {
+    // A crash in one analysis — a defect, not a typed failure — is that
+    // analysis's failure, never the run's (R2 of the !255 first review):
+    // the batch goes on to the analyses still due, and the event the
+    // sync contract promises is still emitted, "without crashing the
+    // batch".
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: [{ id: 1, owner_id: 'owner-1' }, { id: 2, owner_id: 'owner-2' }, { id: 3, owner_id: 'owner-3' }], error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect
+      .mockReturnValueOnce(Effect.die(new TypeError('boom')))
+      .mockReturnValueOnce(Effect.void)
+      .mockReturnValueOnce(Effect.void)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 2,
+      failed: 1,
+      skipped: 0,
+      errors: [{ analysisId: 1, message: 'Analysis crashed: boom' }],
+    })
+    // The analyses after the crash still ran.
+    expect(mockSyncAnalysisEffect).toHaveBeenCalledTimes(3)
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      status: 500,
+      synced: 2,
+      failed: 1,
+      skipped: 0,
+      errors: [{ analysisId: 1, message: 'Analysis crashed: boom' }],
+    }))
+  })
+
+  it('emits its event without naming an interrupt, and rethrows, when the run itself crashes', async () => {
+    // A run-level defect — not a typed failure, not the shutdown's
+    // interrupt — escapes the effect too (R2 of the !255 first review):
+    // the event the sync contract promises is still written, it does not
+    // masquerade as an interruption, and the error still rejects the run.
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.die(new TypeError('the client crashed')))
+
+    const task = await loadTask()
+    await expect(task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })).rejects.toThrow()
+
+    const emit = mockCreateRequestLogger.mock.results[0]!.value.emit
+    expect(emit).toHaveBeenCalledTimes(1)
+    const [event] = emit.mock.calls[0] as [{ status: number, interrupted?: boolean, errors: Array<{ analysisId: number | null, message: string }> }]
+    expect(event.status).toBe(500)
+    expect(event).not.toHaveProperty('interrupted')
+    // The exact message, not a fragment of it: `String(error)` of the
+    // FiberFailure carries the stack, with server file paths (R11 of the
+    // !255 second review), and a `stringContaining` would let it through.
+    expect(event.errors).toEqual([
+      { analysisId: null, message: 'Task crashed: the client crashed' },
+    ])
+  })
+
   it('reports all failures when every analysis in the batch fails', async () => {
     const { mockClient } = createMockSupabaseForTask({
       pageResults: [
@@ -221,7 +303,7 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.fail(new Error('lock held')))
       .mockReturnValueOnce(Effect.fail(new Error('galaxy unreachable')))
@@ -251,7 +333,7 @@ describe('galaxy:sync-analyses task', () => {
       pageResults: [{ data: null, error: { message: 'database error' } }],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
@@ -259,7 +341,7 @@ describe('galaxy:sync-analyses task', () => {
     expect(result.result).toMatchObject({ synced: 0, failed: 1, skipped: 0, errors: [{ analysisId: null, message: 'database error' }] })
   })
 
-  it('continues the batch when an analysis lock is held', async () => {
+  it('counts a lock held elsewhere as skipped and continues the batch', async () => {
     const { mockClient } = createMockSupabaseForTask({
       pageResults: [
         { data: [{ id: 1, owner_id: 'owner-1' }, { id: 2, owner_id: 'owner-2' }], error: null },
@@ -267,15 +349,15 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
-      .mockReturnValueOnce(Effect.void) // lock held, returns undefined
+      .mockReturnValueOnce(Effect.fail(new SyncLockHeld({ analysisId: '1' })))
       .mockReturnValueOnce(Effect.void) // successful sync
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
 
-    expect(result.result).toEqual({ synced: 2, failed: 0, skipped: 0, errors: [] })
+    expect(result.result).toEqual({ synced: 1, failed: 0, skipped: 1, errors: [] })
     expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(1, 'owner-1', mockClient, mockGalaxyLayer, defaultSyncConfig)
     expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(2, 'owner-2', mockClient, mockGalaxyLayer, defaultSyncConfig)
   })
@@ -288,7 +370,7 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.void)
       .mockReturnValueOnce(Effect.void)
@@ -307,7 +389,7 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.fail(new Error('sync failed 1')))
       .mockReturnValueOnce(Effect.fail(new Error('sync failed 2')))
@@ -334,7 +416,7 @@ describe('galaxy:sync-analyses task', () => {
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-    mockUseGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.void)
       .mockReturnValueOnce(Effect.fail(new Error('sync failed')))
@@ -348,5 +430,168 @@ describe('galaxy:sync-analyses task', () => {
       skipped: 0,
       errors: [{ analysisId: 2, message: 'sync failed' }],
     })
+  })
+
+  it('refuses to run when a runtime override makes the analysis timeout reach the lease', async () => {
+    // Setup refuses a `syncAnalysisTimeoutSeconds` not below the lease, but
+    // `NUXT_GALAXY_SYNC_*` can override both at runtime, so the task
+    // re-validates and refuses rather than sync past its lease (#238).
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          lockTtlSeconds: 300,
+          analysisTimeoutSeconds: 300,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('Refusing to run'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 500, synced: 0, failed: 0, skipped: 0 }),
+    )
+  })
+
+  it('refuses to run when a runtime override makes a time limit non-positive', async () => {
+    // Effect reads a duration of zero or less as zero, so a `0` override
+    // would fail every call and every analysis at once and save a backoff
+    // each tick: the run refuses to start instead (#238).
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          callTimeoutSeconds: 0,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('must both be positive'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('reports the counts a finished page reached when the next page query fails', async () => {
+    // The run's counters survive a page failure (#238): the event says
+    // what the run really synced, not what the failed page returned. The
+    // first page is a full one (batchSize rows), so the run goes on to
+    // query the page that fails.
+    const fullPage = Array.from({ length: defaultSyncConfig.batchSize }, (_, i) => ({
+      id: i + 1,
+      owner_id: `owner-${i + 1}`,
+    }))
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: fullPage, error: null },
+        { data: null, error: { message: 'page query failed' } },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect.mockReturnValue(Effect.void)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: defaultSyncConfig.batchSize,
+      failed: 1,
+      skipped: 0,
+      errors: [{ analysisId: null, message: 'page query failed' }],
+    })
+  })
+
+  // The two shutdown tests close the run holder for good, which is what
+  // they are about — each loads the holder fresh, so the order of the file
+  // does not constrain what may run after them (#238).
+
+  it('emits its counts so far and rethrows when the shutdown interrupts the run', async () => {
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: [{ id: 1, owner_id: 'owner-1' }, { id: 2, owner_id: 'owner-2' }], error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect
+      .mockReturnValueOnce(Effect.void) // the first analysis finishes, counted
+      // The second holds a resource whose release takes a moment, as one
+      // holding a sync lock does: the interrupt cuts the attempt, the
+      // release runs after it, and the run answers only once it has.
+      .mockReturnValueOnce(
+        Effect.scoped(
+          Effect.acquireRelease(Effect.void, () => Effect.sleep(50)).pipe(
+            Effect.flatMap(() => Effect.never),
+          ),
+        ),
+      )
+
+    const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
+    const run = task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+    await vi.waitFor(() => expect(mockSyncAnalysisEffect).toHaveBeenCalledTimes(2))
+
+    // The Nitro close asks the holder to interrupt every live run (#238).
+    await interruptTaskRuns(1000)
+
+    // The close waited for this run to finish unwinding — its finalizers
+    // included, the held lock released on the way — before it returned
+    // (R3 of the !255 first review): the run's final event was already
+    // emitted by then, not only once its rejection is observed below. A
+    // holder that registered an already-settled completion would have
+    // returned right after the abort, with the lock still held.
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      status: 500,
+      interrupted: true,
+      synced: 1,
+      failed: 0,
+      skipped: 0,
+      errors: [{ analysisId: null, message: 'Interrupted by shutdown' }],
+    }))
+
+    await expect(run).rejects.toThrow()
+
+    // The interrupted run still emits its wide event: the counts it
+    // reached, named as interrupted rather than failed.
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a run that starts once the server is closing', async () => {
+    const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
+    // The close already ran: the holder refuses everything that registers.
+    await interruptTaskRuns(1000)
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{ analysisId: null, message: expect.stringContaining('Refusing to run: the server is closing') }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
   })
 })

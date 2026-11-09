@@ -15,6 +15,7 @@ describe('blendtype logging through Effect\'s logger', () => {
     await downloadDatasetStreamEffect('hid', 'did').pipe(
       Effect.provide(createSuccessLayer({ file_size: 0, id: 'did', state: 'ok' })),
       Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.scoped,
       Effect.runPromise,
     )
 
@@ -31,6 +32,7 @@ describe('blendtype logging through Effect\'s logger', () => {
     const exit = await downloadDatasetStreamEffect('hid', 'did').pipe(
       Effect.provide(createHttpErrorLayer(404, 'Not Found')),
       Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.scoped,
       Effect.runPromiseExit,
     )
 

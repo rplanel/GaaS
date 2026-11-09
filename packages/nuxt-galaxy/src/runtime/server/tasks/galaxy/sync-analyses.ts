@@ -5,9 +5,11 @@ import { Effect } from 'effect'
 import { createRequestLogger } from 'evlog'
 import { defineTask } from 'nitropack/runtime/task'
 import { runTaskEffect } from '../../utils/evlog-effect'
-import { useGalaxyLayer } from '../../utils/galaxy'
+import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
 import { syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
+import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
+import { registerTaskRun } from '../../utils/taskRunRegistry'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
 
@@ -15,6 +17,14 @@ import { syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 // On-demand sync requests must enqueue `galaxy:sync-analyses` via runTask
 // rather than invoking syncAnalysisEffect directly, so lock semantics and
 // logging remain centralized here.
+
+/** The result every path of one run answers, in the shape the task event writes. */
+interface SyncTaskResult {
+  synced: number
+  failed: number
+  skipped: number
+  errors: { analysisId: number | null, message: string }[]
+}
 
 export default defineTask({
   meta: {
@@ -28,14 +38,112 @@ export default defineTask({
     } as Parameters<typeof createRequestLogger>[0])
 
     const start = Date.now()
-    const result = await runTaskEffect(taskLog, Effect.gen(function* () {
+    const syncConfig = useRuntimeConfig().galaxy.sync
+
+    // Setup already refused a `syncAnalysisTimeoutSeconds` not below the
+    // lease, but `NUXT_GALAXY_SYNC_*` can override both at runtime, and a
+    // sync that outlived its lease would release a lock another sync now
+    // holds — so the run refuses to start rather than sync past its lease
+    // (#238).
+    if (!(syncConfig.analysisTimeoutSeconds < syncConfig.lockTtlSeconds)) {
+      const message = `Refusing to run: syncAnalysisTimeoutSeconds (${syncConfig.analysisTimeoutSeconds}s) is not below syncLockTtlSeconds (${syncConfig.lockTtlSeconds}s)`
+      taskLog.error(message, {
+        lockTtlSeconds: syncConfig.lockTtlSeconds,
+        analysisTimeoutSeconds: syncConfig.analysisTimeoutSeconds,
+      })
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      return { result }
+    }
+
+    // Setup also refused a non-positive time limit, but the same runtime
+    // override can bring one back. Effect reads a duration of zero or less
+    // as zero, so a `NUXT_GALAXY_SYNC_*` override of `0` — and a `NaN`
+    // with it, which fails the check below on its own — would fail every
+    // call and every analysis at once and save a backoff on each tick
+    // (#238).
+    if (!(syncConfig.callTimeoutSeconds > 0 && syncConfig.analysisTimeoutSeconds > 0)) {
+      const message = `Refusing to run: syncCallTimeoutSeconds (${syncConfig.callTimeoutSeconds}s) and syncAnalysisTimeoutSeconds (${syncConfig.analysisTimeoutSeconds}s) must both be positive`
+      taskLog.error(message, {
+        callTimeoutSeconds: syncConfig.callTimeoutSeconds,
+        analysisTimeoutSeconds: syncConfig.analysisTimeoutSeconds,
+      })
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      return { result }
+    }
+
+    // The run's counters, hoisted out of the effect so an interrupted run
+    // can still emit the counts so far (#238).
+    const counts: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [] }
+
+    // The run registers with the shutdown holder, so the Nitro close can
+    // interrupt it (#238). One that registers once the server is closing
+    // is refused: the close that already ran would never have interrupted
+    // it, so starting it would defeat the shutdown it races with.
+    const controller = new AbortController()
+    let resolveCompletion!: () => void
+    const completion = new Promise<void>((resolve) => {
+      resolveCompletion = resolve
+    })
+    const unregister = registerTaskRun(controller, completion)
+    if (unregister === null) {
+      const message = 'Refusing to run: the server is closing, so this run could not be interrupted by the shutdown'
+      taskLog.error(message)
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      return { result }
+    }
+
+    // The run's effect. It folds its own failures into a result, so only
+    // an interruption or a defect escapes it to the catch below.
+    const runEffect = Effect.gen(function* () {
       const analysisId = (payload as { analysisId?: number } | undefined)?.analysisId
       yield* Effect.logInfo('task started', { analysisId: analysisId ?? null })
       const supabase = yield* createServiceRoleSupabaseClient()
-      const galaxyLayer = useGalaxyLayer()
+      // The sync's layer alone turns blendtype's per-call timeout on
+      // (#238): a Galaxy that never answers cannot hold up the run.
+      const galaxyLayer = useSyncGalaxyLayer(syncConfig.callTimeoutSeconds * 1000)
 
-      const syncConfig = useRuntimeConfig().galaxy.sync
       const pageSize = syncConfig.batchSize
+
+      /**
+       * One analysis's attempt, as one outcome the run counts. One run is
+       * one attempt per analysis (#238): the in-run retry is gone, leaving
+       * blendtype's per-call retry and the saved backoff. A lock held
+       * elsewhere is a skip, not a failure — nothing was tried, so nothing
+       * needs a backoff.
+       */
+      const attemptOf = (analysisId: number, ownerId: string) =>
+        syncAnalysisEffect(analysisId, ownerId, supabase, galaxyLayer as Layer.Layer<bt.GalaxyFetch>, syncConfig).pipe(
+          Effect.match({
+            onFailure: (error): { status: 'synced' | 'failed' | 'skipped', message: string | null } =>
+              error instanceof SyncLockHeld
+                ? { status: 'skipped', message: null }
+                : { status: 'failed', message: error?.message ?? String(error) },
+            onSuccess: () => ({ status: 'synced' as const, message: null }),
+          }),
+          // A crash in one analysis — a defect, not a typed failure — is
+          // that analysis's failure, not the run's (R2 of the !255 first
+          // review): it folds like any other failed attempt, and the batch
+          // goes on to the analyses still due.
+          Effect.catchAllDefect((defect) => {
+            const message = defect instanceof Error ? defect.message : String(defect)
+            return Effect.succeed({ status: 'failed' as const, message: `Analysis crashed: ${message}` })
+          }),
+          Effect.tap((outcome) => {
+            if (outcome.status !== 'failed') {
+              return Effect.void
+            }
+            return Effect.logError('analysis failed', { analysisId, message: outcome.message })
+          }),
+          Effect.tap((outcome) => {
+            counts[outcome.status]++
+            if (outcome.status === 'failed' && outcome.message !== null) {
+              counts.errors.push({ analysisId, message: outcome.message.slice(0, 500) })
+            }
+          }),
+        )
 
       if (analysisId) {
         yield* Effect.logInfo('syncing single analysis', { analysisId })
@@ -45,29 +153,14 @@ export default defineTask({
         if (error || !data) {
           const message = error?.message ?? 'Analysis not found'
           yield* Effect.logError('analysis not found or error', { analysisId, message })
-          return { synced: 0, failed: 1, skipped: 0, errors: [{ analysisId, message: 'Analysis not found' }] }
+          counts.failed++
+          counts.errors.push({ analysisId, message: 'Analysis not found' })
+          return { ...counts, errors: [...counts.errors] }
         }
-        const outcome = yield* syncAnalysisEffect(data.id, data.owner_id, supabase, galaxyLayer as Layer.Layer<bt.GalaxyFetch>, syncConfig).pipe(
-          Effect.tapError(e => Effect.logError('analysis failed', { analysisId, message: e?.message ?? String(e) })),
-          Effect.match({
-            onFailure: e => ({ status: 'failed' as const, message: e?.message ?? String(e) }),
-            onSuccess: () => ({ status: 'synced' as const, message: null }),
-          }),
-        )
-        if (outcome.status === 'synced') {
-          return { synced: 1, failed: 0, skipped: 0, errors: [] }
-        }
-        return {
-          synced: 0,
-          failed: 1,
-          skipped: 0,
-          errors: [{ analysisId, message: outcome.message.slice(0, 500) }],
-        }
+        yield* attemptOf(data.id, data.owner_id)
+        return { ...counts, errors: [...counts.errors] }
       }
 
-      let synced = 0
-      let failed = 0
-      const errors: { analysisId: number | null, message: string }[] = []
       let offset = 0
       let page
       do {
@@ -91,30 +184,20 @@ export default defineTask({
           errorMessage: page.error?.message ?? null,
         })
         if (page.error) {
-          errors.push({ analysisId: null, message: page.error.message.slice(0, 500) })
-          return { synced: 0, failed: 1, skipped: 0, errors }
+          // The counts so far are the truth of this run, whatever the page
+          // query did (#238): the analyses a finished page synced stay
+          // synced in the event the run emits.
+          counts.errors.push({ analysisId: null, message: page.error.message.slice(0, 500) })
+          return { ...counts, failed: counts.failed + 1, errors: [...counts.errors] }
         }
         for (const row of page.data || []) {
-          const outcome = yield* syncAnalysisEffect(row.id, row.owner_id, supabase, galaxyLayer as Layer.Layer<bt.GalaxyFetch>, syncConfig).pipe(
-            Effect.tapError(e => Effect.logError('analysis failed', { analysisId: row.id, message: e?.message ?? String(e) })),
-            Effect.match({
-              onFailure: e => ({ status: 'failed' as const, message: e?.message ?? String(e) }),
-              onSuccess: () => ({ status: 'synced' as const, message: null }),
-            }),
-          )
-          if (outcome.status === 'synced') {
-            synced++
-          }
-          else {
-            failed++
-            errors.push({ analysisId: row.id, message: outcome.message.slice(0, 500) })
-          }
+          yield* attemptOf(row.id, row.owner_id)
         }
         offset += pageSize
       } while (page.data && page.data.length === pageSize)
 
-      yield* Effect.logInfo('batch finished', { synced, failed })
-      return { synced, failed, skipped: 0, errors }
+      yield* Effect.logInfo('batch finished', { synced: counts.synced, failed: counts.failed, skipped: counts.skipped })
+      return { ...counts, errors: [...counts.errors] }
     }).pipe(
       Effect.tap(taskResult => Effect.logInfo('task result', taskResult)),
       Effect.catchAll(error =>
@@ -122,17 +205,60 @@ export default defineTask({
           Effect.as({ synced: 0, failed: 1, skipped: 0, errors: [{ analysisId: null, message: String(error).slice(0, 500) }] }),
         ),
       ),
-    ))
+    )
 
-    const durationMs = Date.now() - start
-    taskLog.emit({
-      status: result.failed > 0 ? 500 : 200,
-      synced: result.synced,
-      failed: result.failed,
-      skipped: result.skipped,
-      durationMs,
-      errors: result.errors,
-    })
-    return { result }
+    try {
+      const result = await runTaskEffect(taskLog, runEffect, { signal: controller.signal })
+
+      const durationMs = Date.now() - start
+      taskLog.emit({
+        status: result.failed > 0 ? 500 : 200,
+        synced: result.synced,
+        failed: result.failed,
+        skipped: result.skipped,
+        durationMs,
+        errors: result.errors,
+      })
+      return { result }
+    }
+    catch (error) {
+      // The run did not answer a result: either the shutdown interrupted it
+      // (#238) — the effect unwound through its finalizers, a held sync lock
+      // released on the way — or a run-level defect escaped it. The event
+      // the sync contract promises is always written (R2 of the !255 first
+      // review): the counts the run reached, named interrupted when it was
+      // the shutdown that cut it short. The error is rethrown: the task
+      // runner renders the failure, and every analysis the run did not
+      // reach stays for the next run.
+      //
+      // The crash's message is the error's own, never its `String()`: the
+      // FiberFailure Effect rejects with renders `Cause.pretty`, a stack
+      // trace with server file paths (R11 of the !255 second review),
+      // which the logging spec forbids in an event.
+      const interrupted = controller.signal.aborted
+      const crashMessage = error instanceof Error ? error.message : String(error)
+      taskLog.emit({
+        status: 500,
+        ...(interrupted ? { interrupted: true } : {}),
+        synced: counts.synced,
+        failed: counts.failed,
+        skipped: counts.skipped,
+        durationMs: Date.now() - start,
+        errors: [
+          ...counts.errors,
+          {
+            analysisId: null,
+            message: interrupted ? 'Interrupted by shutdown' : `Task crashed: ${crashMessage.slice(0, 400)}`,
+          },
+        ],
+      })
+      throw error
+    }
+    finally {
+      // What the shutdown holder waited on (#238): settled in every exit,
+      // so `interruptTaskRuns` never waits out its cap for this run.
+      resolveCompletion()
+      unregister()
+    }
   },
 })
