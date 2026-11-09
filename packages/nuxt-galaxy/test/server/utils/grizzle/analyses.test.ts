@@ -509,6 +509,40 @@ describe('deleteAnalysis', () => {
     })
   })
 
+  // #247. The nested `Effect.runPromise` that runs the monitoring finalize
+  // inside the transaction (`analyses.ts`), pinned by its rejection's text.
+  // On v3 that run rejects with a `FiberFailure` wrapping the tagged error,
+  // so the message the outer `tryPromise` embeds carries the
+  // `(FiberFailure) ` prefix. On v4 `runPromise` rejects with the tagged
+  // error itself, so the same write's message reads
+  // `FinalizeAnalysisMonitoringError: …` without the prefix and this test
+  // fails until it is changed on purpose.
+  it('embeds the nested monitoring finalize failure with the v3 FiberFailure prefix', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
+    // the finalize's own update refuses, so the nested run is what fails —
+    // not the lookup before it, and not the whole transaction rejecting
+    drizzle.mock.update.mockImplementation(mockDrizzleUpdateRejects(
+      ['set', 'where', 'returning'],
+      new Error('monitoring update refused'),
+    ))
+
+    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+
+    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxyLayer),
+      Effect.runPromiseExit,
+    )
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(DeleteAnalysisError)
+      expect((error as DeleteAnalysisError).message).toContain(
+        '(FiberFailure) FinalizeAnalysisMonitoringError: Error finalizing analysis monitoring: Error: monitoring update refused',
+      )
+    })
+  })
+
   // Two deletes of one analysis can both find its row; the later one's
   // transaction then deletes nothing, and the analysis is gone all the same.
   it('fails with AnalysisNotFoundError when the delete removes no row', async () => {
