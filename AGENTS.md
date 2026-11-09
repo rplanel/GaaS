@@ -11,6 +11,10 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 - **Scripts and dependency catalogs** live in `package.json` and `pnpm-workspace.yaml`. Read them there. Keep one package's behaviour in that package's scripts, reached from the root with a filter. Change the root `release*` scripts only with a ticket or an ADR (ADR 0006).
 - **There is no production deployment**, only throwaway development environments. A schema change is a drop-and-republish, with no data to backfill or seed.
 
+## CodeGraph
+
+The `.codegraph/` index covers the main checkout only; a linked worktree holds just the tracked `.gitignore` skeleton. The MCP server in `opencode.jsonc` is pinned to the main checkout (`scripts/codegraph-mcp.sh`), so its tools answer from any worktree — but the index describes `main`, not your branch: use it for structure and call paths, and when it disagrees with a file you can read, read the file. Where a checkout's tools report "not indexed", point `projectPath` at the main checkout; `codegraph init` is the user's call.
+
 ## Dependencies
 
 - Declare a dependency with `catalog:` (or a named catalog such as `catalog:nuxt`) and a workspace package with `workspace:*`.

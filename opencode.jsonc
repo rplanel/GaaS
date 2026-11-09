@@ -147,10 +147,11 @@
       },
       "codegraph": {
         "type": "local",
+        // Serves the MAIN checkout's index even from a linked worktree,
+        // whose .codegraph/ holds only the tracked .gitignore, no database.
         "command": [
-          "codegraph",
-          "serve",
-          "--mcp"
+          "bash",
+          "scripts/codegraph-mcp.sh"
         ]
       }
     }
