@@ -251,9 +251,10 @@ export function updateAnalysisMonitoringOutcome(
  * Spends the on-demand sync request this attempt was holding (#237).
  *
  * `heldSince` is when this run's first attempt took the lock, from the
- * database's clock (`acquire_sync_lock`'s `locked_at`): a request made during
- * the sync carries a later `sync_requested_at` and survives it, for the next
- * run's page query to take up. A run that never acquired the lock holds nothing
+ * database's clock (`acquire_sync_lock`'s `locked_at`, the raw PostgREST
+ * string): a request made during the sync carries a later
+ * `sync_requested_at` and survives it, for the next run's page query to
+ * take up. A run that never acquired the lock holds nothing
  * (`heldSince` null) and clears nothing, and a defect or an interruption —
  * which `Effect.tap`/`Effect.tapError` never see — clears nothing either.
  *
@@ -264,7 +265,7 @@ export function updateAnalysisMonitoringOutcome(
 function clearSyncRequestEffect(
   supabase: SupabaseClient<Database>,
   analysisId: number,
-  heldSince: Date | null,
+  heldSince: string | null,
 ) {
   if (!heldSince) {
     return Effect.void
@@ -277,7 +278,7 @@ function clearSyncRequestEffect(
           .from('analyses')
           .update({ sync_requested_at: null })
           .eq('id', analysisId)
-          .lte('sync_requested_at', heldSince.toISOString()),
+          .lte('sync_requested_at', heldSince),
       catch: error =>
         new SyncAnalysisError({ message: `Failed to clear sync request: ${error}` }),
     })
@@ -305,30 +306,31 @@ export function syncAnalysisEffect(
   let currentAnalysis: { sync_attempts: number } | null = null
   /**
    * When this run's first attempt took the lock — `acquire_sync_lock`'s
-   * `locked_at`, from the database's clock — set once the lock is acquired:
-   * the bound the request clear compares against, so a request made during
-   * the sync — after this moment — survives it and the next run reads
-   * it. `null` until the lock is held, which is also what keeps a
-   * lock-not-acquired run from clearing anything.
+   * `locked_at`, the raw PostgREST string from the database's clock — set
+   * once the lock is acquired: the bound the request clear compares against,
+   * so a request made during the sync — after this moment — survives it and
+   * the next run reads it. `null` until the lock is held, which is also what
+   * keeps a lock-not-acquired run from clearing anything. It never passes
+   * through `Date`: microseconds are what make the token match the row.
    */
-  let attemptStartedAt: Date | null = null
+  let attemptStartedAt: string | null = null
   return Effect.gen(function* () {
     yield* Effect.logDebug('starting analysis')
     const lockedAt = yield* acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds)
-    yield* Effect.logDebug('lock acquired', { lockedAt: lockedAt?.toISOString() ?? null })
+    yield* Effect.logDebug('lock acquired', { lockedAt })
     if (!lockedAt) {
       return
     }
     // The first attempt of this run fixes the bound: a retried attempt is
     // the same sync run, so a request made during any of its attempts
-    // survives the whole run. Both `lockedAt` and `sync_requested_at` are
+    // survives the whole run. Both `locked_at` and `sync_requested_at` are
     // stamped by the database's clock, so no app-server skew can blur the
     // "made during the sync" boundary (R7).
     if (!attemptStartedAt) {
       attemptStartedAt = lockedAt
     }
     yield* Effect.addFinalizer(() =>
-      releaseSyncLock(supabase, analysisId).pipe(
+      releaseSyncLock(supabase, analysisId, lockedAt).pipe(
         Effect.catchAll(error =>
           Effect.logError('failed to release sync lock', { message: error.message }),
         ),

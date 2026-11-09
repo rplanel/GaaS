@@ -148,10 +148,11 @@ const historyId = 10
 const galaxyInvocationId = 'galaxy-invocation-1'
 
 // The lock's `locked_at`, from the database's clock, as the default mock
-// answers it: an instant before every test's run, so a request stored
-// during the sync (always later) survives the clear, while a request the
-// rows bring from the fixture (before it) is spent.
-const LOCKED_AT = new Date('2026-11-09T09:15:29.000Z')
+// answers it: the raw PostgREST string, microseconds included (#238), from
+// an instant before every test's run, so a request stored during the sync
+// (always later) survives the clear, while a request the rows bring from
+// the fixture (before it) is spent.
+const LOCKED_AT = '2026-11-09T09:15:29.123456+00:00'
 
 const defaultSyncConfig = {
   lockTtlSeconds: 900,
@@ -349,7 +350,7 @@ describe('syncAnalysisEffect', () => {
 
     // monitoring should not be touched for non-terminal state
     expect(calls.from).not.toContainEqual(['analysis_monitoring'])
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   it('syncs jobs and output datasets for each invocation step', async () => {
@@ -1118,7 +1119,7 @@ describe('syncAnalysisEffect', () => {
 
     await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Analysis 1 not found')
 
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   it('fails when analysis owner does not match', async () => {
@@ -1133,7 +1134,7 @@ describe('syncAnalysisEffect', () => {
     // The attempt finished, in failure, so its stored request is cleared
     // (#237) — the only write this failure leaves behind.
     expect(calls.update).toEqual([[{ sync_requested_at: null }]])
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   it('fails when Galaxy is unreachable', async () => {
@@ -1144,7 +1145,7 @@ describe('syncAnalysisEffect', () => {
 
     await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Galaxy service is unavailable')
 
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   it('retries on transient Galaxy error and succeeds when the next attempt recovers', async () => {
@@ -1174,7 +1175,7 @@ describe('syncAnalysisEffect', () => {
         next_sync_at: null,
       },
     ])
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   it('fails after maxRetries + 1 attempts when Galaxy keeps returning transient errors', async () => {
@@ -1188,7 +1189,7 @@ describe('syncAnalysisEffect', () => {
     await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Galaxy service is unavailable')
 
     expect(getCount()).toBe(defaultSyncConfig.maxRetries + 1)
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   // #247. The waits the in-run retry schedule makes, pinned. The attempt
@@ -1243,7 +1244,7 @@ describe('syncAnalysisEffect', () => {
     // `sync_attempts` is still untouched.
     expect(calls.from?.filter(call => call[0] === 'analyses').length).toBe(2)
     expect(calls.update).toEqual([[{ sync_requested_at: null }]])
-    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+    expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
   it('resets sync_attempts columns on a successful sync', async () => {
@@ -1403,7 +1404,7 @@ describe('syncAnalysisEffect', () => {
       // The bound is the lock's `locked_at` itself — the database's clock's
       // word, not the app server's: a bound taken from another clock is
       // caught here by its value (R11).
-      expect(bounds[0]![1]).toBe(LOCKED_AT.toISOString())
+      expect(bounds[0]![1]).toBe(LOCKED_AT)
       // So the request made during the sync is later and survives it, for
       // the next run's page query to take up.
       const bound = new Date(bounds[0]![1] as string).getTime()
@@ -1489,7 +1490,7 @@ describe('syncAnalysisEffect', () => {
       vi.mocked(acquireSyncLock).mockClear()
       vi.mocked(acquireSyncLock)
         .mockImplementationOnce(() => Effect.succeed(LOCKED_AT))
-        .mockImplementationOnce(() => Effect.succeed(new Date()))
+        .mockImplementationOnce(() => Effect.succeed(new Date().toISOString()))
       let fetches = 0
       let requestedBetweenAttempts: string | null = null
       const layer = Layer.effect(
@@ -1516,7 +1517,7 @@ describe('syncAnalysisEffect', () => {
       // The bound is the first attempt's lock answer, by its exact value:
       // the second attempt re-locked later, the app clock says nothing —
       // one run, one request, one clear.
-      expect(bounds[0]![1]).toBe(LOCKED_AT.toISOString())
+      expect(bounds[0]![1]).toBe(LOCKED_AT)
       // The request made between the attempts is later than that first
       // lock, so it survives the whole run.
       const bound = new Date(bounds[0]![1] as string).getTime()
@@ -1561,7 +1562,7 @@ describe('syncAnalysisEffect', () => {
       // An interruption reaches neither tap, so the request stays — while
       // the finalizer below it still released the lock.
       expect(supabase.__calls.update ?? []).not.toContainEqual([{ sync_requested_at: null }])
-      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
     })
   })
 })
