@@ -1,8 +1,9 @@
 import type { H3Event } from 'h3'
-import { Context, Effect, Layer } from 'effect'
+import { Effect } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { GALAXY_ROUTE_ACCESS } from '../../../src/runtime/server/utils/galaxyAccess'
+import { mockDrizzleTag, mockServerSupabaseClientTag } from '../mockServices'
 import { createMockRequestLogger } from '../setup'
 
 class GetSupabaseUserError extends Error {
@@ -36,13 +37,9 @@ const mockRequireRole = vi.fn<(user: { id: string }, role: string) => Effect.Eff
   () => Effect.void,
 )
 
-class MockDrizzle extends Context.Tag('nuxt-galaxy/Drizzle')<MockDrizzle, object>() {
-  static readonly layer = Layer.succeed(MockDrizzle, {})
-}
+const MockDrizzle = mockDrizzleTag({})
 
-class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly layer = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
-}
+const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed({}))
 
 vi.mock('../../../src/runtime/server/utils/drizzle.js', () => ({
   Drizzle: MockDrizzle,

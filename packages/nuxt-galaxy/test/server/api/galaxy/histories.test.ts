@@ -1,5 +1,6 @@
-import { Context, Effect, Layer } from 'effect'
+import { Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockServerSupabaseClientTag } from '../../mockServices'
 
 const mockGalaxyHistories = [
   { id: 'galaxy-h-1', name: 'History 1', state: 'ok' },
@@ -27,18 +28,17 @@ let resolveHistory: (galaxyId: string) => Effect.Effect<unknown, unknown> = (gal
   return Effect.succeed(histories[galaxyId])
 }
 
-// Define mock service classes at top-level (before vi.mock hoisting)
-class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly layer = Layer.succeed(MockServerSupabaseClient, (_event: any) => {
-    return Effect.succeed({
-      schema: () => ({
-        from: () => ({
-          select: () => Promise.resolve(selectResult),
-        }),
+// The mock tag comes from the fixtures, keyed on the real service's id, so a
+// stale id cannot pass for the real one (see test/server/fixtures.ts).
+const MockServerSupabaseClient = mockServerSupabaseClientTag((_event: any) => {
+  return Effect.succeed({
+    schema: () => ({
+      from: () => ({
+        select: () => Promise.resolve(selectResult),
       }),
-    })
+    }),
   })
-}
+})
 
 const logError = vi.fn()
 
