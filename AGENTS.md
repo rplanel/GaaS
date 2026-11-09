@@ -19,12 +19,13 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 
 ## Before you call work done
 
-CI is GitLab (`.gitlab-ci.yml`); `.github/workflows/` holds only the mirror's publish workflow. Two jobs gate a merge request:
+CI is GitLab (`.gitlab-ci.yml`); `.github/workflows/` holds only the mirror's publish workflow. Three jobs gate a merge request:
 
 - **`test:packages`**: `pnpm install --frozen-lockfile`, then `pnpm build`, `pnpm dev:prepare`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm docs:generate` and `pnpm docs:check`. Run the same sequence before you hand work over; `pnpm release:check` runs it after the install. `pnpm build` comes first because the `nuxt-galaxy` and `ui` tests load their dependencies' built `dist`, so a stale build makes a test fail, or pass, against old code.
 - **`test:gaas-cli`**: gaas-cli's pytest suite; its commands are in `packages/gaas-cli/AGENTS.md`.
+- **`reuse:lint`**: `reuse lint` in the `fsfe/reuse:6` image; fails on a file with no licence label (`## Licence labels` below, ADR 0007).
 
-Despite its name, `test:packages` checks the whole workspace: the root scripts reach `packages/`, `docs/` (lint, its tests, `generate`, which fails on any route that answers an error, and `docs:check`, which reads what `generate` wrote) and `playground/` (lint, `dev:prepare` and typecheck), and `pnpm lint:root` and `pnpm test:scripts` cover the root `scripts/` and config files. Unchecked: the `docs/` typecheck (`docs/AGENTS.md` says why), any typecheck of the root `scripts/` and config files, which have no tsconfig, and `scripts/check_package_exists.py`, which ESLint does not read and nothing runs. `scripts/gates/gates.test.mts` fails when a root script stops reaching a workspace project or `test:packages` stops running a step of `release:check`.
+Despite its name, `test:packages` checks the whole workspace: the root scripts reach `packages/`, `docs/` (lint, its tests, `generate`, which fails on any route that answers an error, and `docs:check`, which reads what `generate` wrote) and `playground/` (lint, `dev:prepare` and typecheck), and `pnpm lint:root` and `pnpm test:scripts` cover the root `scripts/` and config files. Unchecked: the `docs/` typecheck (`docs/AGENTS.md` says why), any typecheck of the root `scripts/` and config files, which have no tsconfig, and `scripts/check_package_exists.py`, which ESLint does not read and nothing runs. `scripts/gates/gates.test.mts` fails when a root script stops reaching a workspace project, when `test:packages` stops running a step of `release:check`, or when the `reuse:lint` job drops out of CI or drifts from the rules `test:packages` runs on.
 
 To run one package's script, filter by package name: `pnpm --filter nuxt-galaxy lint`. A `--filter ./path` resolves against the current directory, and a filter that matches nothing prints "No projects matched the filters" and exits 0, so check the output for the `> <package> <script>` line.
 
@@ -64,6 +65,10 @@ evlog. It logs through its own `BlendTypeLogger` context tag, which
 - Read it for idiomatic usage before guessing or searching the web. For Effect code, `repos/effect/` is the reference.
 - Import from the installed packages, never from `repos/`.
 - Leave its files as they are: every checkout on the machine shares them.
+
+## Licence labels
+
+Every file's copyright holder and licence is declared once, in the root `REUSE.toml` (ADR 0007), and CI's `reuse:lint` job fails a merge request that leaves a file without a label. GaaS's own files need nothing: the first entry covers them. The same catch-all also labels a file no entry names, so a third-party file whose entry an author forgets passes the job wrongly labelled as GaaS's work: the job cannot catch that, only an entry review can (#235). A file that is another project's work — a copied component, a vendored skill, a recorded Galaxy payload that is its author's — needs its own entry in `REUSE.toml`, naming its real authors and licence, even where its upstream says otherwise: the `vue` skill is CC-BY-4.0 though antfu/skills calls it MIT. A file that cannot be labelled is neither committed nor parked: GaaS does not redistribute work it holds no licence to (ADR 0007). Parking — an entry that names a file but carries no `SPDX-` fields, last in `REUSE.toml` — is a stopgap for a file already in git history, which the job then fails rather than passing as GaaS's.
 
 ## Domain
 

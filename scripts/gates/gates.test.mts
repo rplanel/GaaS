@@ -125,3 +125,38 @@ describe('CI and release:check run the same gates', () => {
     assert.match(read('docs/nuxt.config.ts'), /^\s*failOnError: true\s*$/m)
   })
 })
+
+describe('the reuse:lint job ADR 0007 promises', () => {
+  // ADR 0007 says a REUSE check runs on every merge request; #212 found the
+  // job missing while every other gate stayed green. #154 adds it.
+  /** A job's block of .gitlab-ci.yml, or '' when no such job. */
+  const job = (name: string) =>
+    read('.gitlab-ci.yml').split(new RegExp(`^${name}:\\n`, 'm'))[1]?.split(/^\S/m)[0] ?? ''
+
+  /** A block's `rules:` lines, in order, `when:` included. */
+  const rules = (block: string) => {
+    const body = block.split(/^ {2}rules:\n/m)[1]?.split(/^ {2}\S/m)[0] ?? ''
+    return [...body.matchAll(/^ {4}(.+)$/gm)].map(([, line]) => line!.trim())
+  }
+
+  it('exists', () => {
+    assert.ok(job('reuse:lint'), 'no reuse:lint job in .gitlab-ci.yml')
+  })
+
+  it('runs reuse lint in the test stage, in fsfe/reuse:6, failing the pipeline and superseding the run it interrupts', () => {
+    const block = job('reuse:lint')
+    assert.match(block, /^ {2}stage: test$/m)
+    assert.match(block, /^ {2}image: fsfe\/reuse:6$/m)
+    assert.match(block, /^ {2}script:\n {4}- reuse lint$/m)
+    // allow_failure would turn the job's findings into a warning
+    assert.doesNotMatch(block, /^ {2}allow_failure:/m)
+    // both rules take a job-level `when:`, which neither overrides
+    assert.doesNotMatch(block, /^ {2}when:/m)
+    // without it, a superseded pipeline runs to completion
+    assert.match(block, /^ {2}interruptible: true$/m)
+  })
+
+  it('runs on the same rules as test:packages, `when:` lines included', () => {
+    assert.deepEqual(rules(job('reuse:lint')), rules(job('test:packages')))
+  })
+})

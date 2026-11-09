@@ -96,6 +96,22 @@ test:gaas-cli:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
 
+# ADR 0007: every file names its copyright holder and licence, and a merge
+# request that leaves a file without a label fails here. Work already in
+# git history that cannot be labelled is parked at the end of REUSE.toml
+# with an entry but no SPDX fields, which fails the job rather than passing
+# it as GaaS's, until it is replaced.
+reuse:lint:
+  stage: test
+  image: fsfe/reuse:6
+  # A new push supersedes the run it interrupts.
+  interruptible: true
+  script:
+    - reuse lint
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: $CI_COMMIT_REF_NAME == $CI_DEFAULT_BRANCH
+
 publish:gaas-cli:
   stage: publish
   image: ghcr.io/astral-sh/uv:$UV_VERSION-python$PYTHON_VERSION-$BASE_LAYER
