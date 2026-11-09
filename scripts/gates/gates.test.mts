@@ -5,7 +5,7 @@
  * (#214, !226 R2–R6).
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
@@ -159,4 +159,100 @@ describe('the reuse:lint job ADR 0007 promises', () => {
   it('runs on the same rules as test:packages, `when:` lines included', () => {
     assert.deepEqual(rules(job('reuse:lint')), rules(job('test:packages')))
   })
+})
+
+describe('REUSE.toml labels every vendored skill directory', () => {
+  // Unlike an arbitrary copied file, a vendored skill is enumerable: it is
+  // always a directory under an `.agents/skills/` folder. The catch-all
+  // entry would pass `reuse:lint` over a skill whose entry is forgotten,
+  // wrongly labelling its author's work as GaaS's (#235, #236), so this
+  // comparison closes the one enumerable part of that risk.
+  //
+  // Skill directories GaaS wrote itself: the catch-all entry labels them
+  // rightly, so no override annotation names them (REUSE.toml's header).
+  const GAAS_OWN = [
+    '.agents/skills/endpoint-blast-radius',
+    '.agents/skills/gaas-cli-dev',
+  ]
+
+  /** Every `.agents/skills/` child directory in the workspace, on disk. */
+  const skillDirs = (() => {
+    // Not the workspace's own files, so not its skills either: other
+    // projects' source, package installs, and build output.
+    const NOT_WORKSPACE = new Set(['.git', 'node_modules', 'repos', 'dist', 'coverage', '.nuxt', '.output'])
+    const dirs: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+        if (!entry.isDirectory() || NOT_WORKSPACE.has(entry.name))
+          continue
+        const rel = dir === '' ? entry.name : `${dir}/${entry.name}`
+        if (entry.name === 'skills' && (dir === '.agents' || dir.endsWith('/.agents'))) {
+          dirs.push(...readdirSync(join(ROOT, rel), { withFileTypes: true })
+            .filter(child => child.isDirectory())
+            .map(child => `${rel}/${child.name}`))
+        }
+        else {
+          walk(rel)
+        }
+      }
+    }
+    walk('')
+    return dirs.sort()
+  })()
+
+  /** The path globs of REUSE.toml's `precedence = "override"` annotations. */
+  const overrideGlobs = read('REUSE.toml')
+    .split(/^\[\[annotations\]\]\n/m)
+    .slice(1)
+    .filter(block => /^precedence = "override"$/m.test(block))
+    .flatMap((block) => {
+      const array = block.split(/^path = \[\n/m)[1]?.split(/^\]/m)[0]
+      if (array)
+        return [...array.matchAll(/"([^"]+)"/g)].map(([, glob]) => glob!)
+      return [...block.matchAll(/^path = "([^"]+)"$/gm)].map(([, glob]) => glob!)
+    })
+
+  /**
+   * A REUSE.toml glob, matched whole against a workspace path: `**` spans
+   * directories, `*` stays in one, and a glob ending in `/**` names the
+   * directory itself as well as what is under it. `?` is translated too,
+   * so it cannot leak into the regex as a quantifier; no annotation uses
+   * it so far.
+   */
+  const matchesGlob = (glob: string, path: string) => {
+    const base = glob.endsWith('/**') ? glob.slice(0, -3) : glob
+    // One left-to-right pass: the constructs a `**` expands to contain `*`
+    // themselves, so translating them in sequence would re-scan them.
+    const pattern = base.replace(/\*\*\/|\*\*|\*|\?|[^*?]+/g, token => token === '**/'
+      ? '(?:.*/)?'
+      : token === '**'
+        ? '.*'
+        : token === '*'
+          ? '[^/]*'
+          : token === '?'
+            ? '.'
+            : token.replace(/[.+^${}()|[\]\\]/g, '\\$&'))
+    return new RegExp(`^${pattern}$`).test(path)
+  }
+
+  it('walks skill directories on disk', () => {
+    assert.ok(
+      skillDirs.some(dir => dir.startsWith('.agents/skills/')),
+      'the walk finds no skill directory under .agents/skills/, where the skills CLI installs them',
+    )
+  })
+
+  it('every declared GaaS-own skill is on disk', () => {
+    for (const own of GAAS_OWN)
+      assert.ok(skillDirs.includes(own), `${own} is declared GaaS's own skill but is not on disk`)
+  })
+
+  for (const skillDir of skillDirs) {
+    it(`${skillDir} is labelled by an override annotation, or is GaaS's skill`, () => {
+      assert.ok(
+        overrideGlobs.some(glob => matchesGlob(glob, skillDir)) || GAAS_OWN.includes(skillDir),
+        `${skillDir} is matched by no override annotation, so reuse:lint would pass it labelled only as GaaS's work by the catch-all (#235): give it an entry in REUSE.toml, or declare it GaaS's own here`,
+      )
+    })
+  }
 })
