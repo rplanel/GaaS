@@ -38,6 +38,23 @@ describe('module task registration', () => {
     expect(nitro.plugins?.some(plugin => String(plugin).includes('syncShutdown.server'))).toBe(true)
   })
 
+  it('gives the sync the decided defaults when the app sets none of them', async () => {
+    // The lease, the batch, the two limits and the backoff caps are
+    // decisions of #238, and the module is where they come from when the
+    // app sets none (R6 of the !255 first review): a runtime config read
+    // straight from the fixture, which asks for no sync options of its
+    // own.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync)
+    expect(sync).toEqual({
+      lockTtlSeconds: 420,
+      batchSize: 20,
+      callTimeoutSeconds: 60,
+      analysisTimeoutSeconds: 300,
+      retryBaseDelayMs: 200,
+      retryMaxDelayMs: 2000,
+    })
+  })
+
   it('does not register legacy /sync route', async () => {
     const nitro = await loadModuleConfig()
     expect(nitro.handlers?.some((h: any) => h.route === '/sync')).toBeFalsy()

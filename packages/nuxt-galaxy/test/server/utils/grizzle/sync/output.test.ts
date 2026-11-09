@@ -508,6 +508,40 @@ describe('syncOutputDatasetEffect', () => {
       expect((error as SyncOutputError).message).toContain('Service Unavailable')
     })
   })
+
+  it('keeps the call limit\'s TimeoutException under its SyncOutputError, so a never-answering dataset fetch saves a backoff', async () => {
+    // The dataset description fetch cut off by the 60 s call limit — 50 ms
+    // here — keeps its `TimeoutException` under the domain error (R5 of the
+    // !255 first review), which is what `isTransientError` walks to decide
+    // the failure saves a backoff for the next run to read.
+    const display: { signal?: AbortSignal } = {}
+    const fetchLayer = Layer.succeed(
+      GalaxyFetch,
+      ((_url: string, options?: { signal?: AbortSignal }) => {
+        display.signal = options?.signal
+        return new Promise(() => {})
+      }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+    )
+    const layer = Layer.merge(
+      fetchLayer,
+      makeConfigLayer({ apiKey: 'test-key', url: 'https://galaxy.test', callTimeoutMs: 50 }),
+    )
+    const supabase = createMockSupabase({
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+    })
+
+    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer))
+
+    expectFailure(exit, (error) => {
+      const syncError = error as SyncOutputError
+      expect(syncError.message).toContain('Failed to fetch dataset from Galaxy')
+      expect(Cause.isTimeoutException((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
+      expect(isTransientError(syncError)).toBe(true)
+    })
+    // Effect's interruption aborted the request instead of letting it run on.
+    expect(display.signal?.aborted).toBe(true)
+  })
 })
 
 describe('a dataset download cut off mid-body (#238, R1 of the !255 first review)', () => {

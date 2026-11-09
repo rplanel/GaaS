@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockMakeGalaxyLayer = vi.hoisted(() => vi.fn(() => ({})))
 
 vi.mock('blendtype', async () => ({
-  ...await import('blendtype'),
+  ...await vi.importActual<typeof import('blendtype')>('blendtype'),
   makeGalaxyLayer: mockMakeGalaxyLayer,
 }))
 
