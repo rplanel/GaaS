@@ -1,38 +1,39 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": [
-    "superpowers@git+https://github.com/obra/superpowers.git"
-  ],
-  "instructions": [
-    "AGENTS.md"
-  ],
   "model": "litellm/big",
-  "small_model": "litellm/medium",
+  "agents": {
+    "title": {
+      "model": "litellm/medium"
+    }
+  },
   "references": {
     "nuxt": {
       "repository": "nuxt/nuxt",
-      "branch": "v4.5.0",
+      "branch": "v4.6.2",
       "description": "Nuxt framework source — use for core framework behavior, rendering modes, and module APIs"
     },
     "nuxt-ui": {
-      "repository": "nuxt/ui",
-      "branch": "v4.10.0",
+      "path": "repos/nuxt-ui",
       "description": "Nuxt UI component library — use for component props, theming, and usage examples"
     },
     "effect": {
-      // "repository": "Effect-TS/effect",
-      // "branch": "effect@3.21.4",
-      "path": "/home/rplanel/.local/share/opencode/repos/github.com/Effect-TS/effect",
+      // The repos/<dir> paths follow pnpm-lock.yaml: `pnpm install` relinks each
+      // symlink to the exact version the lockfile names (postinstall → scripts/repos),
+      // so a dependency bump needs no edit here. Effect, in particular, cannot be a
+      // repository reference: its tags ("effect@<version>") contain "@", which the
+      // branch field rejects.
+      "path": "repos/effect",
       "description": "Effect-TS runtime — use for Effect, Layer, Context.Tag, and error handling patterns"
     },
     "supabase-js": {
-      "repository": "supabase/supabase-js",
-      "branch": "v2.110.8",
+      "path": "repos/supabase-js",
       "description": "Supabase JavaScript client — use for auth, database, and realtime client APIs"
     },
     "drizzle-orm": {
-      "repository": "drizzle-team/drizzle-orm",
-      "branch": "v1.0.0-rc.4",
+      // The lockfile names build 1.0.0-rc.4-de6c356 (commit de6c356), which has no
+      // tag — the tag v1.0.0-rc.4 points at another commit — so the repos/ symlink
+      // is the only exact pin.
+      "path": "repos/drizzle-orm",
       "description": "Drizzle ORM source — use for schema definitions, query syntax, and migration APIs (project uses 1.0.0-rc pre-release)"
     },
     "galaxy": {
@@ -41,18 +42,15 @@
       "description": "Galaxy server and official TypeScript API client source — use client/packages/api-client/ for generated OpenAPI types and endpoint usage, lib/galaxy/webapps/galaxy/api/ for server-side endpoint semantics, and lib/galaxy/schema/ for request/response models."
     },
     "pinia-colada": {
-      "repository": "posva/pinia-colada",
-      "branch": "v1.4.2",
+      "path": "repos/pinia-colada",
       "description": "Pinia Colada data fetching library — use for useQuery, defineQueryOptions, query caches, mutations, and @pinia/colada-nuxt module integration"
     },
     "nuxtjs-supabase": {
-      "repository": "nuxt-modules/supabase",
-      "branch": "v2.0.9",
+      "path": "repos/nuxt-supabase",
       "description": "@nuxtjs/supabase Nuxt module — use for Supabase SSR auth, useSupabaseClient/useSupabaseUser composables, serverSupabaseServiceRole, and module configuration"
     },
     "d3-selection": {
-      "repository": "d3/d3-selection",
-      "branch": "v3.0.0",
+      "path": "repos/d3-selection",
       "description": "D3 selection API — use for select/selectAll, data binding, joins, transitions, and DOM manipulation patterns"
     },
     "d3-zoom": {
@@ -86,30 +84,27 @@
       "description": "@nuxt/content module — use for content collections, defineContentConfig, queryCollection, and MDX/Markdown rendering"
     },
     "nuxt-test-utils": {
-      "repository": "nuxt/test-utils",
-      "branch": "v4.0.3",
+      "path": "repos/nuxt-test-utils",
       "description": "@nuxt/test-utils — use for mountSuspended, setupTestUtils, and Nuxt/Vitest integration"
     },
     "vue-test-utils": {
-      "repository": "vuejs/test-utils",
-      "branch": "v2.4.11",
+      "path": "repos/vue-test-utils",
       "description": "@vue/test-utils — use for mount, shallowMount, flushPromises, and Vue component testing"
     },
     "zod": {
-      "repository": "colinhacks/zod",
-      "branch": "v4.4.3",
+      "path": "repos/zod",
       "description": "Zod schema validation — use for z.object, z.coerce, infer, parse, and Zod v4 APIs"
     },
     "evlog": {
       "path": "/home/rplanel/.local/share/opencode/repos/github.com/HugoRCD/evlog",
-      "description": "Modern TypeScript logger — simple logs, wide events, structured errors, built for scripts, libraries, jobs, edge, and HTTP (v2.22.3)"
+      "description": "Modern TypeScript logger — simple logs, wide events, structured errors, built for scripts, libraries, jobs, edge, and HTTP. This repo pins v2.22.3; this checkout tracks main, which is ahead"
     }
   },
-  "provider": {
+  "providers": {
     "litellm": {
-      "npm": "@ai-sdk/openai-compatible",
+      "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "AI@Pasteur",
-      "options": {
+      "settings": {
         "baseURL": "https://ia.pasteur.cloud"
       },
       "models": {
@@ -128,9 +123,9 @@
       }
     },
     "litellm-ext": {
-      "npm": "@ai-sdk/openai-compatible",
+      "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "AI-ext@Pasteur",
-      "options": {
+      "settings": {
         "baseURL": "https://ia-ext.pasteur.cloud"
       },
       "models": {
@@ -141,25 +136,23 @@
     }
   },
   "mcp": {
-    "nuxt": {
-      "type": "remote",
-      "url": "https://nuxt.com/mcp",
-      "enabled": true
-    },
-    "nuxt-ui": {
-      "type": "remote",
-      "url": "https://ui.nuxt.com/mcp",
-      "enabled": true
-    },
-
-    "codegraph": {
-      "type": "local",
-      "command": [
-        "codegraph",
-        "serve",
-        "--mcp"
-      ],
-      "enabled": true
+    "servers": {
+      "nuxt": {
+        "type": "remote",
+        "url": "https://nuxt.com/mcp"
+      },
+      "nuxt-ui": {
+        "type": "remote",
+        "url": "https://ui.nuxt.com/mcp"
+      },
+      "codegraph": {
+        "type": "local",
+        "command": [
+          "codegraph",
+          "serve",
+          "--mcp"
+        ]
+      }
     }
   }
 }
