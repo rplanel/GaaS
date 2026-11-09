@@ -1,6 +1,7 @@
-import { Context, Effect, Layer } from 'effect'
+import { Effect, Layer } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockDrizzleTag, mockServerSupabaseClientTag } from '../../../../mockServices'
 import { createMockRequestLogger } from '../../../../setup'
 
 const mockSupabaseUser = {
@@ -58,13 +59,9 @@ class MarkSyncRequestedError extends Error {
 }
 
 // Define mock service classes at top-level (before vi.mock hoisting)
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
-}
+const MockDrizzle = mockDrizzleTag({})
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed(mockSupabaseClient))
-}
+const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed(mockSupabaseClient))
 
 // Mock blendtype
 vi.mock('blendtype', async () => ({

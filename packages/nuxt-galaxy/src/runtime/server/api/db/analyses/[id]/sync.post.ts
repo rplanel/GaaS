@@ -61,7 +61,7 @@ export default defineEventHandler(async (event) => {
     event,
     program.pipe(
       toGalaxyServiceUnavailable,
-      Effect.provide(Layer.mergeAll(Drizzle.Live, ServerSupabaseClient.Live, useGalaxyLayer())),
+      Effect.provide(Layer.mergeAll(Drizzle.layer, ServerSupabaseClient.layer, useGalaxyLayer())),
       Effect.exit,
     ),
   )

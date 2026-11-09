@@ -4,30 +4,30 @@ import { Context, Data, Effect, Layer } from 'effect'
 import { log } from 'evlog/client'
 
 /**
- * Effect layer for the client-side Supabase client.
- * This layer provides access to the Supabase client instance
+ * Effect service for the client-side Supabase client.
+ * This service provides access to the Supabase client instance
  * which can be used to interact with the Supabase database and storage.
  *
- * @class SupabaseClientLayer
+ * @class BrowserSupabaseClient
  * @extends Context.Tag
  *
  * @example
  * ```typescript
- * // Using the layer in an Effect
+ * // Using the service in an Effect
  * const myEffect = Effect.gen(function* () {
- *   const supabase = yield* SupabaseClientLayer
+ *   const supabase = yield* BrowserSupabaseClient
  *   // Use supabase client...
- * }).pipe(Effect.provide(SupabaseClientLayer.Live))
+ * }).pipe(Effect.provide(BrowserSupabaseClient.layer))
  * ```
  *
  */
 
-export class SupabaseClientLayer extends Context.Tag('@nuxt-galaxy/SupabaseClient')<
-  SupabaseClientLayer,
+export class BrowserSupabaseClient extends Context.Tag('nuxt-galaxy/BrowserSupabaseClient')<
+  BrowserSupabaseClient,
   ReturnType<typeof useSupabaseClient<Database>>
 >() {
-  static readonly Live = Layer.effect(
-    SupabaseClientLayer,
+  static readonly layer = Layer.effect(
+    BrowserSupabaseClient,
     Effect.gen(function* () {
       return useSupabaseClient<Database>()
     }),
@@ -39,27 +39,27 @@ export class NoSupabaseUserError extends Data.TaggedError('NoSupabaseUserError')
 }> {}
 
 /**
- * Effect layer for the user session in Supabase.
- * This layer provides access to the current authenticated user,
+ * Effect service for the user session in Supabase.
+ * This service provides access to the current authenticated user,
  * which can be used to perform user-specific operations.
- * @class SupabaseClaimsLayer
+ * @class BrowserSupabaseClaims
  * @extends Context.Tag
  */
-export class SupabaseClaimsLayer extends Context.Tag('@nuxt-galaxy/SupabaseClaims')<
-  SupabaseClaimsLayer,
+export class BrowserSupabaseClaims extends Context.Tag('nuxt-galaxy/BrowserSupabaseClaims')<
+  BrowserSupabaseClaims,
   ReturnType<typeof useSupabaseUser>
 >() {
-  static readonly Live = Layer.effect(
-    SupabaseClaimsLayer,
+  static readonly layer = Layer.effect(
+    BrowserSupabaseClaims,
     Effect.gen(function* () {
       return useSupabaseUser()
     }),
   )
 }
 
-export const SupabaseConfigLive = Layer.merge(
-  SupabaseClientLayer.Live,
-  SupabaseClaimsLayer.Live,
+export const BrowserSupabaseLayer = Layer.merge(
+  BrowserSupabaseClient.layer,
+  BrowserSupabaseClaims.layer,
 )
 
 export class UploadFileToStorageError extends Data.TaggedError('UploadFileToStorageError')<{
@@ -77,7 +77,7 @@ export class UploadFileToStorageError extends Data.TaggedError('UploadFileToStor
  */
 export function uploadFileToStorageEffect(bucket: string, file: File) {
   return Effect.gen(function* () {
-    const supabase = yield* SupabaseClientLayer
+    const supabase = yield* BrowserSupabaseClient
     const uniqueDirectory = crypto.randomUUID()
     const { data, error } = yield* Effect.promise(
       () => supabase.storage.from(bucket).upload(`${uniqueDirectory}/${file.name}`, file),
@@ -128,8 +128,8 @@ export class InsertUploadedDatasetEffect extends Data.TaggedError('InsertUploade
  */
 export function insertUploadedDatasetEffect(uploadedDataset: { storageObjectId: string, datasetName: string }) {
   return Effect.gen(function* () {
-    const supabase = yield* SupabaseClientLayer
-    const user = yield* SupabaseClaimsLayer
+    const supabase = yield* BrowserSupabaseClient
+    const user = yield* BrowserSupabaseClaims
     const userVal = toValue(user)
 
     if (!userVal) {
@@ -176,7 +176,7 @@ export class GetSupabaseUserError extends Data.TaggedError('GetSupabaseUserError
 
 export function getSupabaseUser() {
   return Effect.gen(function* () {
-    const supabase = yield* SupabaseClientLayer
+    const supabase = yield* BrowserSupabaseClient
     const { data, error } = yield* Effect.promise(() => supabase.auth.getUser())
     if (error) {
       return yield* Effect.fail(

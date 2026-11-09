@@ -1,5 +1,6 @@
-import { Context, Effect, Layer } from 'effect'
+import { Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockDrizzleTag, mockServerSupabaseClaimsTag, mockServerSupabaseClientTag } from '../../mockServices'
 
 /**
  * What Galaxy lists for the stored workflow, oldest first, each entry
@@ -18,17 +19,11 @@ class MockGalaxyServiceUnavailable extends Error {
   }
 }
 
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
-}
+const MockDrizzle = mockDrizzleTag({})
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
-}
+const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed({}))
 
-class MockServerSupabaseClaims extends Context.Tag('@nuxt-galaxy/ServerSupabaseClaims')<MockServerSupabaseClaims, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClaims, () => Effect.succeed(null))
-}
+const MockServerSupabaseClaims = mockServerSupabaseClaimsTag(() => Effect.succeed(null))
 
 // Mock blendtype
 vi.mock('blendtype', async () => ({

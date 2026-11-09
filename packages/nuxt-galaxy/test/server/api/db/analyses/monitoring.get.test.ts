@@ -1,7 +1,8 @@
 import type { H3Event } from 'h3'
-import { Context, Effect, Layer } from 'effect'
+import { Effect } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockDrizzleTag, mockServerSupabaseClientTag } from '../../../mockServices'
 import { createMockRequestLogger } from '../../../setup'
 
 class GetSupabaseUserError extends Error {
@@ -48,13 +49,9 @@ const mockDrizzle = {
   select: vi.fn(),
 }
 
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, typeof mockDrizzle>() {
-  static readonly Live = Layer.succeed(MockDrizzle, mockDrizzle)
-}
+const MockDrizzle = mockDrizzleTag(mockDrizzle)
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, unknown>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
-}
+const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed({}))
 
 vi.mock('../../../../../src/runtime/server/utils/drizzle.js', () => ({
   Drizzle: MockDrizzle,

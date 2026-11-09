@@ -1,7 +1,8 @@
 import type { H3Event } from 'h3'
-import { Cause, Context, Data, Effect, Layer } from 'effect'
+import { Cause, Data, Effect } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockDrizzleTag, mockServerSupabaseClaimsTag, mockServerSupabaseClientTag } from '../../mockServices'
 import { createMockRequestLogger } from '../../setup'
 
 // The real tagged errors this endpoint has to tell apart, restated with the
@@ -23,17 +24,11 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // Define mock service classes at top-level (before vi.mock hoisting)
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
-}
+const MockDrizzle = mockDrizzleTag({})
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
-}
+const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed({}))
 
-class MockServerSupabaseClaims extends Context.Tag('@nuxt-galaxy/ServerSupabaseClaims')<MockServerSupabaseClaims, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClaims, () => Effect.succeed(null))
-}
+const MockServerSupabaseClaims = mockServerSupabaseClaimsTag(() => Effect.succeed(null))
 
 // Mock drizzle
 vi.mock('../../../../src/runtime/server/utils/drizzle', () => ({

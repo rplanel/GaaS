@@ -1,7 +1,8 @@
 import type { H3Event } from 'h3'
-import { Context, Data, Effect, Layer } from 'effect'
+import { Data, Effect, Layer } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockDrizzleTag, mockServerSupabaseClientTag } from '../../mockServices'
 import { createMockRequestLogger } from '../../setup'
 import { dataInputStep, workflowDefinition } from '../../workflowDefinition'
 
@@ -71,13 +72,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // Hoisted mock service classes using real Effect imports (available at top-level)
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
-}
+const MockDrizzle = mockDrizzleTag({})
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
-}
+const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed({}))
 
 // Mock blendtype
 vi.mock('blendtype', async () => ({

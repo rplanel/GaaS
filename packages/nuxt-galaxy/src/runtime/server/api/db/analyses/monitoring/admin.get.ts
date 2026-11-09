@@ -25,7 +25,7 @@ export default defineEventHandler(async (event): Promise<AnalysisMonitoringStats
   const result = await runGalaxyEffect(
     event,
     program.pipe(
-      Effect.provide(Layer.mergeAll(Drizzle.Live, ServerSupabaseClient.Live)),
+      Effect.provide(Layer.mergeAll(Drizzle.layer, ServerSupabaseClient.layer)),
       Effect.exit,
     ),
   )

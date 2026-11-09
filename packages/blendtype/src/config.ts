@@ -10,7 +10,7 @@ export class NoConfigError extends Data.TaggedError('NoConfigError')<{
   readonly message: string
 }> {}
 
-export class BlendTypeConfig extends Context.Tag('@blendtype/Config')<BlendTypeConfig, BlendTypeConfigImpl>() {}
+export class BlendTypeConfig extends Context.Tag('blendtype/BlendTypeConfig')<BlendTypeConfig, BlendTypeConfigImpl>() {}
 
 export function makeConfigLayer(config: BlendTypeConfigImpl) {
   return Layer.effect(

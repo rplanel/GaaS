@@ -2,7 +2,7 @@ import type { MaybeRef } from 'vue'
 import { Effect } from 'effect'
 import { log } from 'evlog/client'
 import { ref, toValue } from 'vue'
-import { insertUploadedDatasetEffect, SupabaseConfigLive, uploadFileToStorageEffect } from '../utils/supabase'
+import { BrowserSupabaseLayer, insertUploadedDatasetEffect, uploadFileToStorageEffect } from '../utils/supabase'
 
 export interface UploadFileToStorageOptions {
   bucket: MaybeRef<string>
@@ -40,7 +40,7 @@ export function useUploadFileToStorage({
     return Effect.runPromise(
       Effect.provide(
         program(file),
-        SupabaseConfigLive,
+        BrowserSupabaseLayer,
       ),
     )
       .then((result) => {

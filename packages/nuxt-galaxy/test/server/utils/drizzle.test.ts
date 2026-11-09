@@ -27,7 +27,7 @@ async function importDrizzle() {
   return await import('../../../src/runtime/server/utils/drizzle')
 }
 
-describe('useDrizzle and Drizzle.Live', () => {
+describe('useDrizzle and Drizzle.layer', () => {
   beforeEach(() => {
     vi.resetModules()
     vi.stubEnv('GALAXY_DRIZZLE_DATABASE_URL', ENV_URL)
@@ -44,7 +44,7 @@ describe('useDrizzle and Drizzle.Live', () => {
   it('connects with the runtime config\'s database URL, not GALAXY_DRIZZLE_DATABASE_URL', async () => {
     const { Drizzle } = await importDrizzle()
 
-    const db = Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.Live)))
+    const db = Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.layer)))
 
     expect(mocks.postgres).toHaveBeenCalledOnce()
     expect(mocks.postgres).toHaveBeenCalledWith(CONFIG_URL)
@@ -62,7 +62,7 @@ describe('useDrizzle and Drizzle.Live', () => {
     const { Drizzle, useDrizzle } = await importDrizzle()
 
     const first = useDrizzle()
-    const fromLayer = Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.Live)))
+    const fromLayer = Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.layer)))
     const again = useDrizzle()
 
     expect(mocks.postgres).toHaveBeenCalledOnce()
@@ -78,7 +78,7 @@ describe('useDrizzle and Drizzle.Live', () => {
     const { Drizzle, useDrizzle } = await importDrizzle()
 
     expect(() => useDrizzle()).toThrow(/databaseUrl.*NUXT_GALAXY_DRIZZLE_DATABASE_URL/)
-    expect(() => Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.Live)))).toThrow(/databaseUrl/)
+    expect(() => Effect.runSync(Drizzle.pipe(Effect.provide(Drizzle.layer)))).toThrow(/databaseUrl/)
     expect(mocks.postgres).not.toHaveBeenCalled()
   })
 })

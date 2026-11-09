@@ -29,9 +29,9 @@ export default defineEventHandler<{ body: PublishVersionBody }>(
 
     const { public: { galaxy: { url } }, galaxy: { email } } = useRuntimeConfig()
     const finalLayer = Layer.mergeAll(
-      ServerSupabaseClient.Live,
-      ServerSupabaseClaims.Live,
-      Drizzle.Live,
+      ServerSupabaseClient.layer,
+      ServerSupabaseClaims.layer,
+      Drizzle.layer,
     )
 
     const result = await runGalaxyEffect(

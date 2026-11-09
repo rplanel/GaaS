@@ -12,7 +12,7 @@ async function callHandler() {
 }
 
 describe('gET /api/galaxy/health', () => {
-  // useDrizzle() throws on an empty URL (R4 on !208), so Drizzle.Live dies
+  // useDrizzle() throws on an empty URL (R4 on !208), so Drizzle.layer dies
   // rather than fails. The banner and the service guard read this endpoint,
   // and a database it cannot reach is the 'down' they already show.
   it('answers down, not 500, when the database URL is empty', async () => {

@@ -130,9 +130,9 @@ export default defineEventHandler<{ body: AnalysisBody }>(
       )
     })
     const finalLayer = Layer.mergeAll(
-      Drizzle.Live,
-      ServerSupabaseClient.Live,
-      UrlFetch.Live,
+      Drizzle.layer,
+      ServerSupabaseClient.layer,
+      UrlFetch.layer,
     )
     const result = await runGalaxyEffect(
       event,
