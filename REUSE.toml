@@ -216,7 +216,10 @@ SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
 
 # Recorded Galaxy payloads. What Galaxy served about a workflow is its
 # author's; `manifest.json` is written by GaaS's recorder. `ccqtl-today` is
-# GaaS's: recorded from Rémi Planel's own workflow and Tool Shed tools.
+# GaaS's: recorded from Rémi Planel's own workflow and Tool Shed tools. Since
+# it was re-recorded from the workflow rebuilt for GaaS under MIT (#152),
+# `conditional-repeat-runtime` is too — Institut Pasteur's work, labelled by
+# the catch-all above rather than by an entry of its own.
 
 [[annotations]]
 path = [

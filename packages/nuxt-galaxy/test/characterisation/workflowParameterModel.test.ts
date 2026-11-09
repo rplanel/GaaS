@@ -30,12 +30,14 @@
  */
 
 import type { WorkflowFixture } from './fixtures'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { describe, expect, it } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { useGalaxyWorkflowDescription } from '../../src/runtime/app/composables/galaxy/useGalaxyWorkflowDescription'
 import { describedRevision } from '../describedSteps'
-import { FIXTURES, loadFixture } from './fixtures'
+import { FIXTURE_ROOT, FIXTURES, loadFixture } from './fixtures'
 import {
   declaredParameterNames,
   describeParameters,
@@ -220,6 +222,28 @@ describe('the model the invoke form derives, per recorded workflow', () => {
           input: { kind: 'ConnectedValue' },
         },
       })
+    })
+
+    it('marks every connected input of steps 3 and 4 as a connected value', () => {
+      // The re-recording's one change beyond the ids, the name and the
+      // owner (#152, #153): Galaxy now writes `ConnectedValue` on every
+      // input named in `input_connections` when a workflow is saved, so the
+      // `inputs` repeats of both `__MERGE_COLLECTION__` steps carry it where
+      // the old recording read `RuntimeValue`. Pinned against the recording
+      // itself because the hand copies in the decode and
+      // unconnected-dataset-input tests pass with either marker — and this
+      // is the one value the re-recording happened for. The export's side of
+      // it is held by the live/export agreement below: the model reads the
+      // two markers differently, so a payload pair that disagreed would
+      // fail there.
+      const model = parameterValuesFromLive(nested.live)
+      expect(model['3']!.inputs).toEqual({
+        kind: 'repeat',
+        length: 2,
+        uniformKeys: true,
+        entry: { input: { kind: 'ConnectedValue' } },
+      })
+      expect(model['4']!.inputs).toEqual(model['3']!.inputs)
     })
 
     it('lets the blocks of one repeat sit on different branches', () => {
@@ -593,6 +617,38 @@ describe('the recordings themselves', () => {
       expect(fixture.manifest.galaxyVersion).toBeTruthy()
       expect(fixture.manifest.command).toContain('record-workflow-fixtures')
       expect(typeof fixture.manifest.revision).toBe('number')
+    }
+  })
+
+  it('tie their manifest to the payload it describes', () => {
+    // `manifest.json` is the recording's own account of itself, written by
+    // the same run that wrote the payloads: its `workflowId` names the
+    // workflow `live.id` holds, and its `command` reproduces the recording.
+    // Nothing checked the two agreed — #153's second acceptance criterion
+    // asks the manifest to name the rebuilt workflow, and a manifest edited
+    // apart from its payloads would tell a reader it holds another workflow
+    // while every suite passed.
+    for (const slug of Object.values(FIXTURES)) {
+      const { manifest, live } = loadFixture(slug)
+      expect(manifest.workflowId, slug).toBe(live.id)
+      expect(manifest.command, slug).toContain(live.id)
+    }
+  })
+
+  it('name, in the README\'s re-recording commands, the same workflows their payloads hold', () => {
+    // The commands are the only place a re-recording is spelled out, and
+    // one that drifted from the payloads would re-record another workflow
+    // under this fixture's name. Line-wrapped with `\`, so compared against
+    // the whitespace collapsed. Only the script name and the id, not the
+    // whole command: the README spells flags the recording of the day did
+    // not pass on — `fan-in`'s `--no-tools` is in the README and not in its
+    // manifest's command.
+    const readme = readFileSync(path.join(FIXTURE_ROOT, 'README.md'), 'utf-8')
+      .replace(/\\\n\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+    for (const slug of Object.values(FIXTURES)) {
+      const { live } = loadFixture(slug)
+      expect(readme, slug).toContain(`record-workflow-fixtures.mts ${live.id}`)
     }
   })
 

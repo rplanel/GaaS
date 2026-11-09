@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const FIXTURE_ROOT = path.join(
+/** The directory every recorded payload sits in, so a test can read what sits beside them. */
+export const FIXTURE_ROOT = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
   'fixtures',
