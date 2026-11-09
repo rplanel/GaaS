@@ -755,6 +755,20 @@ describe('downloadDatasetStream (Promise wrapper)', () => {
     const bytes = await new Response(result as ReadableStream<Uint8Array>).arrayBuffer()
     expect(new Uint8Array(bytes)).toEqual(new Uint8Array([1, 2, 3]))
   })
+
+  // The Promise wrappers' contract (#249): a caller receives the tagged
+  // error itself, so `instanceof` matches it.
+  it('rejects with GalaxyServiceUnavailable when Galaxy answers 503', async () => {
+    await expect(downloadDatasetStream('hid', 'did', createServiceUnavailableLayer()))
+      .rejects
+      .toBeInstanceOf(GalaxyServiceUnavailable)
+  })
+
+  it('rejects with the HistoryError itself on any other failure', async () => {
+    const rejection = downloadDatasetStream('hid', 'did', createHttpErrorLayer(HTTP_STATUS_CODES.NOT_FOUND, 'Not Found'))
+    await expect(rejection).rejects.toBeInstanceOf(HistoryError)
+    await expect(rejection).rejects.toMatchObject({ statusCode: HTTP_STATUS_CODES.NOT_FOUND })
+  })
 })
 
 // ============================================================================

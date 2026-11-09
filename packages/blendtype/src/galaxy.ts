@@ -80,7 +80,11 @@ export class GalaxyFetch extends Context.Service<
  */
 export function makeGalaxyLayer(config: BlendTypeConfigImpl) {
   const configLayer = makeConfigLayer(config)
-  const galaxyFetchLayer = GalaxyFetch.layer.pipe(Layer.provide(configLayer))
+  // Fresh, because `GalaxyFetch.layer` is one object shared by every call:
+  // Effect reuses a layer an enclosing provide already built, so without it
+  // a layer for Galaxy B provided inside one for Galaxy A would hand out
+  // A's client, URL and API key (#249).
+  const galaxyFetchLayer = Layer.fresh(GalaxyFetch.layer).pipe(Layer.provide(configLayer))
   // Expose both GalaxyFetch and BlendTypeConfig so downstream effects
   // that directly read config (e.g., uploadFileToHistoryFromBufferEffect for TUS endpoint)
   // are also satisfied.

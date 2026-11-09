@@ -1,3 +1,6 @@
+import type { AddressInfo } from 'node:net'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { Effect, Exit, Layer, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { BlendTypeConfig } from '../src/config'
@@ -12,7 +15,48 @@ import {
   mockGalaxyVersion,
 } from './fixtures'
 
+/**
+ * A local Galaxy that answers `/api/version` with its own name, and records
+ * the API key each request carried.
+ */
+async function namedGalaxy(name: string) {
+  const keys: Array<string | undefined> = []
+  const server = createServer((request, response) => {
+    keys.push(request.headers['x-api-key'] as string | undefined)
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify({ version_major: name, version_minor: '0' }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address() as AddressInfo
+  return { url: `http://127.0.0.1:${port}`, keys, close: () => server.close() }
+}
+
 describe('makeGalaxyLayer', () => {
+  it('reaches its own Galaxy when provided inside another Galaxy\'s layer', async () => {
+    // Effect v4 reuses a layer an enclosing provide already built (#249,
+    // review R5): a GalaxyFetch built for the outer Galaxy must not answer
+    // for the inner one, whose calls would go to the outer URL with the
+    // outer API key.
+    const a = await namedGalaxy('A')
+    const b = await namedGalaxy('B')
+    try {
+      const [outer, inner] = await Effect.runPromise(Effect.gen(function* () {
+        const outer = yield* getVersionEffect
+        const inner = yield* getVersionEffect.pipe(Effect.provide(makeGalaxyLayer({ url: b.url, apiKey: 'key-B' })))
+        return [outer.version_major, inner.version_major]
+      }).pipe(Effect.provide(makeGalaxyLayer({ url: a.url, apiKey: 'key-A' }))))
+
+      expect([outer, inner]).toEqual(['A', 'B'])
+      expect(a.keys).toEqual(['key-A'])
+      expect(b.keys).toEqual(['key-B'])
+    }
+    finally {
+      a.close()
+      b.close()
+    }
+  })
+
   it('should create a layer that provides GalaxyFetch', () =>
     pipe(
       Effect.gen(function* () {
