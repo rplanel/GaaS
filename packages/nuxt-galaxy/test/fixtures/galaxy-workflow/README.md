@@ -76,7 +76,7 @@ set -a && . ./playground/.env && set +a
 # the Pasteur baseline
 node scripts/record-workflow-fixtures.mts 0bd41bf44b0f6f7d --name ccqtl-today
 
-# the two public ones — no key needed, published workflows are public
+# the three public ones — no key needed, published workflows are public
 node scripts/record-workflow-fixtures.mts 276b7b574733c79b \
   --instance https://usegalaxy.eu --name conditional-repeat-runtime
 node scripts/record-workflow-fixtures.mts 5a30e01ff719f396 \
