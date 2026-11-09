@@ -1199,8 +1199,10 @@ describe('syncAnalysisEffect', () => {
   // The cap is `retryMaxDelayMs`'s clamp, pinned with a config where it
   // binds: 200/400 from the exponential, then 500 rather than 800. The
   // bounds leave room for a loaded machine's overshoot; a 0 ms wait fails
-  // every lower bound, and the uncapped third wait (800 ms) fails the last
-  // upper one.
+  // every lower bound, the uncapped third wait (800 ms) fails the last
+  // upper one, a doubled base (400 ms on the first wait) fails the first,
+  // and a schedule that reaches the cap early (×1.5: 300/500/500) fails
+  // the second, whose bound sits under the cap.
   it('waits about 200, 400 and the capped 500 ms between its four attempts', async () => {
     const layer = createRetryingGalaxyLayer([new Error('Service Unavailable')])
     const supabase = createMockSupabase({
@@ -1220,9 +1222,9 @@ describe('syncAnalysisEffect', () => {
     const waits = sentAt.slice(1).map((sent, index) => sent - sentAt[index]!)
     const [first, second, third] = waits
     expect(first).toBeGreaterThanOrEqual(100)
-    expect(first).toBeLessThanOrEqual(450)
+    expect(first).toBeLessThanOrEqual(350)
     expect(second).toBeGreaterThanOrEqual(300)
-    expect(second).toBeLessThanOrEqual(650)
+    expect(second).toBeLessThanOrEqual(480)
     expect(third).toBeGreaterThanOrEqual(400)
     expect(third).toBeLessThanOrEqual(700)
   })

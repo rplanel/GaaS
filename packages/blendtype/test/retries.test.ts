@@ -136,12 +136,19 @@ describe('a download sends its display request once on a 404, which the retry po
 
 /**
  * The waits the default policy makes between those attempts, pinned. The
- * counts above pass while every wait is 0 ms: a rename of the schedule's
- * delay combinator that loses the duration (Effect v4's `modifyDelay`
- * callback receives a metadata object, not a duration) silently makes
- * every wait 0 ms and no count test notices, so only the waits say it
- * happened. The bounds sit around the nominal 100/200/400 ms with room for
- * a loaded machine's overshoot; a 0 ms wait fails every lower bound.
+ * counts above pass while every wait is 0 ms or while the waits move to
+ * another shape, so only the waits say either happened. What the bump
+ * (#249) must do on purpose is rewrite this policy's
+ * `Schedule.intersect(recurs(3))` — v4 has no `intersect`; the decided
+ * form is `Schedule.max` of the exponential and `recurs(3)` (the research
+ * note, §2.2) — and a rewrite that loses the waits, or doubles them, shows
+ * up here. The bounds sit around the nominal 100/200/400 ms with room for
+ * a loaded machine's overshoot (measured 106/202/404 in the note); a 0 ms
+ * wait fails every lower bound; the first upper bound fails a tripled base
+ * (300 ms) and any constant wait over 250 ms, so no schedule of one wait
+ * length can pass it together with the third's 350 lower bound; the third
+ * wait's upper bound fails a doubled base (800 ms) or a factor of 3
+ * (900 ms).
  */
 describe('the default policy waits before each retry', () => {
   it('a read waits about 100, 200 and 400 ms between its four sends', async () => {
@@ -160,10 +167,10 @@ describe('the default policy waits before each retry', () => {
     const waits = sentAt.slice(1).map((sent, index) => sent - sentAt[index]!)
     const [first, second, third] = waits
     expect(first).toBeGreaterThanOrEqual(50)
-    expect(first).toBeLessThanOrEqual(400)
+    expect(first).toBeLessThanOrEqual(250)
     expect(second).toBeGreaterThanOrEqual(150)
-    expect(second).toBeLessThanOrEqual(600)
+    expect(second).toBeLessThanOrEqual(400)
     expect(third).toBeGreaterThanOrEqual(350)
-    expect(third).toBeLessThanOrEqual(1100)
+    expect(third).toBeLessThanOrEqual(550)
   })
 })

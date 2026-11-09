@@ -304,6 +304,48 @@ describe('insertAnalysis', () => {
       expect(error).toBeInstanceOf(InsertAnalysisError)
     })
   })
+
+  // #247, R4. The second of the two nested `Effect.runPromise` runs inside
+  // a transaction, pinned like the delete path's (its own test sits in the
+  // `deleteAnalysis` describe below). On v3 the monitoring insert's rejection travels wrapped in a `FiberFailure`, so
+  // the message the outer `tryPromise` embeds carries the
+  // `(FiberFailure) ` prefix. On v4 `runPromise` rejects with the tagged
+  // error itself, so the same write's message reads
+  // `InsertAnalysisMonitoringError: …` without the prefix and this test
+  // fails until it is changed on purpose.
+  it('embeds the nested monitoring insert failure with the v3 FiberFailure prefix', async () => {
+    const drizzle = createMockDrizzle()
+    // the analysis insert succeeds, then the monitoring insert refuses, so
+    // the nested run is what fails — not the write before it
+    drizzle.mock.insert
+      .mockImplementationOnce(() => createMockDrizzleResult([{ insertedId: 1 }]))
+      .mockImplementationOnce(mockDrizzleInsertRejects(
+        ['values', 'returning'],
+        new Error('monitoring insert refused'),
+      ))
+
+    const exit = await insertAnalysis({
+      name: 'Test',
+      historyId: 1,
+      workflowId: 1,
+      state: 'scheduled',
+      galaxyId: 'galaxy-inv-1',
+      ownerId: 'owner-uuid-1',
+      parameters: {},
+      datamap: {},
+      invocation: mockGalaxyInvocation as any,
+    }).pipe(
+      Effect.provide(drizzle.layer),
+      Effect.runPromiseExit,
+    )
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(InsertAnalysisError)
+      expect((error as InsertAnalysisError).message).toContain(
+        '(FiberFailure) InsertAnalysisMonitoringError: Error inserting analysis monitoring: Error: monitoring insert refused',
+      )
+    })
+  })
 })
 
 describe('getAllAnalyses', () => {
