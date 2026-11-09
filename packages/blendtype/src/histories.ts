@@ -250,6 +250,15 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       tusEndpoint,
       metadata,
       config.apiKey,
+    ).pipe(
+      // The retries matter most when the upload gives up, and the error that
+      // reaches a handler's log does not name them. The message, not the
+      // Cause, for the same reason as downloadDatasetStreamEffect's lines.
+      Effect.tapError(error =>
+        Effect.logError('[uploadFileToHistoryFromBufferEffect] TUS upload failed').pipe(
+          Effect.annotateLogs({ retries: error.retries, error: error.message }),
+        ),
+      ),
     )
 
     yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] TUS upload complete').pipe(
@@ -430,7 +439,14 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
     const fetchApi = yield* GalaxyFetch
     yield* Effect.logInfo('[downloadDatasetStreamEffect] start')
     const datasetDescription = yield* getDatasetEffect(datasetId, historyId).pipe(
-      Effect.tapErrorCause(cause => Effect.logError('[downloadDatasetStreamEffect] error getting dataset', cause)),
+      // The message, not the Cause: a Cause prints a stack trace, which the
+      // sync path this runs on may not log (docs/LOGGING-SPEC.md, "Sync trace
+      // field allowlist").
+      Effect.tapError(error =>
+        Effect.logError('[downloadDatasetStreamEffect] error getting dataset').pipe(
+          Effect.annotateLogs({ error: error.message }),
+        ),
+      ),
       Effect.mapError(error =>
         new HistoryError({
           message: formatErrorMessage('dataset', datasetId, 'Error getting dataset', error),
@@ -453,7 +469,11 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
       signal => fetchApi<ReadableStream<Uint8Array>, 'stream'>(url, { method: 'GET', responseType: 'stream', signal }),
       caughtError => caughtError,
     ).pipe(
-      Effect.tapErrorCause(cause => Effect.logError('[downloadDatasetStreamEffect] error fetching stream', cause)),
+      Effect.tapError(caughtError =>
+        Effect.logError('[downloadDatasetStreamEffect] error fetching stream').pipe(
+          Effect.annotateLogs({ error: String(caughtError) }),
+        ),
+      ),
       Effect.mapError((caughtError: unknown) =>
         new HistoryError({
           message: formatErrorMessage('dataset', datasetId, 'Error downloading stream', caughtError),

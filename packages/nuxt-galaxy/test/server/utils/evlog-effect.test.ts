@@ -252,7 +252,7 @@ describe('a blendtype log line', () => {
     )
   })
 
-  it('keeps its level: a failure lands on the request logger\'s error', async () => {
+  it('keeps its level: a failure lands on the request logger\'s error, without a stack trace', async () => {
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
 
@@ -264,10 +264,18 @@ describe('a blendtype log line', () => {
     expect(requestLog.error).toHaveBeenCalledWith(
       '[downloadDatasetStreamEffect] error getting dataset',
       expect.objectContaining({
-        effectAnnotations: expect.objectContaining({ historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' }),
-        effectCause: expect.stringContaining('404'),
+        effectAnnotations: expect.objectContaining({
+          historyId: 'hid',
+          datasetId: 'did',
+          function: 'downloadDatasetStreamEffect',
+          error: expect.stringContaining('404'),
+        }),
       }),
     )
+    // blendtype runs on the sync path too, whose allowlist forbids stack
+    // traces (docs/LOGGING-SPEC.md), so its failure lines carry no Cause.
+    const [, context] = vi.mocked(requestLog.error).mock.calls.find(([message]) => message === '[downloadDatasetStreamEffect] error getting dataset')!
+    expect(context).not.toHaveProperty('effectCause')
   })
 
   it('falls back to the global evlog logger with neither in scope, its message intact', async () => {

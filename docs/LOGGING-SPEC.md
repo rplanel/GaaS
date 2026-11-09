@@ -150,11 +150,15 @@ under `nuxt-galaxy` a `blendtype` line reaches the same request or task event
 as the handler's, its annotations under `effectAnnotations` like any other
 Effect program's.
 
-Pick each line's level with its `Effect.log*` variant, log a failure as its
-`Cause` (`Effect.tapErrorCause(cause => Effect.logError('…', cause))`) so it
-lands as `effectCause`, and keep secrets out of the annotations as well as the
-message: the API key and a signed URL's query
+Pick each line's level with its `Effect.log*` variant, and keep secrets out of
+the annotations as well as the message: the API key and a signed URL's query
 string stay out of every line.
+
+Log a failure by its message, as an `error` annotation, not as its `Cause`.
+`blendtype` runs on the analysis sync path too, and a `Cause` is written as
+`effectCause` with its stack trace, which the sync path may not carry (see
+*Sync trace field allowlist* below). This is the one place `blendtype` departs
+from §5.
 
 ## Expected wide-event shape
 

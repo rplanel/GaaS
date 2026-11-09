@@ -40,9 +40,13 @@ describe('blendtype logging through Effect\'s logger', () => {
     expect(entries.filter(e => e.level === 'ERROR')).toEqual([{
       level: 'ERROR',
       message: '[downloadDatasetStreamEffect] error getting dataset',
-      annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
-      // Logged as its Cause, which a host writes as `effectCause`.
-      cause: expect.stringContaining('404'),
+      // The message only: no Cause, so no stack trace reaches the sync path.
+      annotations: {
+        historyId: 'hid',
+        datasetId: 'did',
+        function: 'downloadDatasetStreamEffect',
+        error: expect.stringContaining('404'),
+      },
     }])
   })
 })

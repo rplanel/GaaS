@@ -96,9 +96,8 @@ function mapEffectLogLevel(label: string): 'error' | 'warn' | 'info' | 'debug' {
 }
 
 function logToEvlogGlobal(level: 'error' | 'warn' | 'info' | 'debug', message: string, context: Record<string, unknown>): void {
-  // `message` last: a caller's context is arbitrary (blendtype passes its own
-  // record), and a key called `message` overwriting the message would lose the
-  // one field every query starts from.
+  // `message` last: a key called `message` in the context would otherwise
+  // overwrite the message and lose the one field every query starts from.
   const event = { ...context, message }
   switch (level) {
     case 'error':

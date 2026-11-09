@@ -110,6 +110,20 @@ vi.mock('tus-js-client', async (importOriginal) => {
   }
 })
 
+/**
+ * Stands in for tus-js-client deciding whether to retry a request that failed
+ * with `status`: asks the `onShouldRetry` the upload was given, the way tus's
+ * `_emitError` does, and returns its answer.
+ */
+function askRetry(status: number): boolean {
+  const error = Object.assign(new Error(`status ${status}`), {
+    originalRequest: {},
+    originalResponse: { getStatus: () => status },
+  }) as unknown as TusTypes.DetailedError
+  const options = mockUploadInstance!.options
+  return options.onShouldRetry!(error, 0, options)
+}
+
 // ============================================================================
 // createHistoryEffect
 // ============================================================================
@@ -409,6 +423,39 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
     // The key travels in the upload's headers; no line may carry it (#117).
     expect(JSON.stringify(entries)).not.toContain(apiKey)
   })
+
+  it('logs the retries an upload made before it gave up (!257 R2)', async () => {
+    const entries: CapturedLogEntry[] = []
+    setTimeout(() => {
+      askRetry(503)
+      askRetry(502)
+      mockUploadInstance?.triggerError(new Error('gave up'))
+    }, 10)
+
+    const exit = await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'reads.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.runPromiseExit,
+    )
+
+    expect(exit._tag).toBe('Failure')
+    expect(entries.filter(e => e.level === 'ERROR')).toEqual([{
+      level: 'ERROR',
+      message: '[uploadFileToHistoryFromBufferEffect] TUS upload failed',
+      annotations: {
+        historyId: 'history-id',
+        name: 'reads.fastq',
+        function: 'uploadFileToHistoryFromBufferEffect',
+        retries: 2,
+        error: 'TUS upload failed: gave up',
+      },
+    }])
+  })
 })
 
 describe('deleteHistory (Promise wrapper)', () => {
@@ -611,8 +658,7 @@ describe('downloadDatasetStreamEffect', () => {
       {
         level: 'ERROR',
         message: '[downloadDatasetStreamEffect] error getting dataset',
-        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
-        cause: expect.stringContaining('Error getting dataset did: dataset lookup failed'),
+        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect', error: 'Error getting dataset did: dataset lookup failed' },
       },
     ])
   })
@@ -658,8 +704,7 @@ describe('downloadDatasetStreamEffect', () => {
       {
         level: 'ERROR',
         message: '[downloadDatasetStreamEffect] error fetching stream',
-        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
-        cause: expect.stringContaining('stream fetch failed'),
+        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect', error: 'Error: stream fetch failed' },
       },
     ])
   })
@@ -848,17 +893,8 @@ describe('uploadWithTus', () => {
 
   // tus-js-client decides on its own whether to retry a failed request; the
   // upload counts the times it said yes. These stand in for tus by asking the
-  // `onShouldRetry` it was given, the way `_emitError` does.
+  // `onShouldRetry` it was given (`askRetry`), the way `_emitError` does.
   describe('retries', () => {
-    function askRetry(status: number): boolean {
-      const error = Object.assign(new Error(`status ${status}`), {
-        originalRequest: {},
-        originalResponse: { getStatus: () => status },
-      }) as unknown as TusTypes.DetailedError
-      const options = mockUploadInstance!.options
-      return options.onShouldRetry!(error, 0, options)
-    }
-
     it('keeps tus\'s own decision and counts the retries it makes', async () => {
       mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
       const upload = uploadWithTus(createTestFile('x', 'x.txt'), 'https://galaxy.example.com/api/upload/resumable_upload/', {}, 'key')
