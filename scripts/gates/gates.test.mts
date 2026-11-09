@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -160,6 +160,27 @@ describe('the reuse:lint job ADR 0007 promises', () => {
 
   it('runs on the same rules as test:packages, `when:` lines included', () => {
     assert.deepEqual(rules(job('reuse:lint')), rules(job('test:packages')))
+  })
+})
+
+describe('every client starts codegraph through scripts/codegraph-mcp.sh', () => {
+  // A bare `codegraph serve --mcp` serves the session's own checkout, whose
+  // .codegraph/ holds no index in a linked worktree, while every gate stays
+  // green (!256 R4). scripts/codegraph/ runs the command; this pins it.
+  /** opencode.jsonc's settings: its `//` comments dropped, a string's own `//` kept. */
+  const opencode = JSON.parse(read('opencode.jsonc').replace(/("(?:[^"\\]|\\.)*")|\/\/.*/g, (_, literal?: string) => literal ?? ''))
+
+  it('opencode.jsonc\'s codegraph command runs the script, which exists', () => {
+    const command: string[] = opencode.mcp.servers.codegraph.command
+    const script = command.join(' ').match(/\bscripts\/\S+?\.sh\b/)?.[0]
+    assert.equal(script, 'scripts/codegraph-mcp.sh', `the codegraph server's command, ${JSON.stringify(command)}, does not run scripts/codegraph-mcp.sh`)
+    assert.ok(existsSync(join(ROOT, script)), 'scripts/codegraph-mcp.sh, which the codegraph server\'s command runs, is missing')
+  })
+
+  it('.mcp.json\'s codegraph command is the same, so the two clients cannot drift (!256 R1)', () => {
+    const command: string[] = opencode.mcp.servers.codegraph.command
+    const claude = JSON.parse(read('.mcp.json')).mcpServers.codegraph
+    assert.deepEqual([claude.command, ...claude.args], command, `.mcp.json's codegraph command, ${JSON.stringify([claude.command, ...claude.args])}, differs from opencode.jsonc's, ${JSON.stringify(command)}`)
   })
 })
 

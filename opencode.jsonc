@@ -147,10 +147,16 @@
       },
       "codegraph": {
         "type": "local",
+        // Serves the MAIN checkout's index even from a linked worktree,
+        // whose .codegraph/ holds only the tracked .gitignore, no database.
+        // The script is found from the checkout's root, as the client may
+        // start the server in any directory of the checkout; outside a
+        // repository, git's own error stops it. `$root`, not `${root}`:
+        // Claude Code's .mcp.json would expand the braced form itself.
         "command": [
-          "codegraph",
-          "serve",
-          "--mcp"
+          "bash",
+          "-c",
+          "root=$(git rev-parse --show-toplevel) && exec bash \"$root/scripts/codegraph-mcp.sh\""
         ]
       }
     }
