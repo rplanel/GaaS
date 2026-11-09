@@ -133,3 +133,37 @@ describe('a download sends its display request once on a 404, which the retry po
     expect(await displayRequestsSentFor(operation, 404)).toBe(1)
   })
 })
+
+/**
+ * The waits the default policy makes between those attempts, pinned. The
+ * counts above pass while every wait is 0 ms: a rename of the schedule's
+ * delay combinator that loses the duration (Effect v4's `modifyDelay`
+ * callback receives a metadata object, not a duration) silently makes
+ * every wait 0 ms and no count test notices, so only the waits say it
+ * happened. The bounds sit around the nominal 100/200/400 ms with room for
+ * a loaded machine's overshoot; a 0 ms wait fails every lower bound.
+ */
+describe('the default policy waits before each retry', () => {
+  it('a read waits about 100, 200 and 400 ms between its four sends', async () => {
+    const sentAt: number[] = []
+    const layer = Layer.succeed(
+      GalaxyFetchTag,
+      (async () => {
+        sentAt.push(Date.now())
+        throw Object.assign(new Error('Service Unavailable'), { statusCode: 503 })
+      }) as unknown as typeof GalaxyFetchTag.Service,
+    )
+
+    await Effect.runPromise(getVersionEffect.pipe(Effect.provide(layer), Effect.either))
+
+    expect(sentAt).toHaveLength(4)
+    const waits = sentAt.slice(1).map((sent, index) => sent - sentAt[index]!)
+    const [first, second, third] = waits
+    expect(first).toBeGreaterThanOrEqual(50)
+    expect(first).toBeLessThanOrEqual(400)
+    expect(second).toBeGreaterThanOrEqual(150)
+    expect(second).toBeLessThanOrEqual(600)
+    expect(third).toBeGreaterThanOrEqual(350)
+    expect(third).toBeLessThanOrEqual(1100)
+  })
+})
