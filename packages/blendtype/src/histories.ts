@@ -11,8 +11,18 @@ import { galaxyCall } from './galaxyCall'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
   readonly message: string
+  /** The retries tus-js-client made before giving up. */
+  readonly retries: number
   readonly cause?: unknown
 }> {}
+
+/** What a finished TUS upload hands back. */
+export interface TusUploadResult {
+  /** The session Galaxy's `files_0|file_data` refers to. */
+  readonly sessionId: string
+  /** The retries tus-js-client made on the way, by its own decision. */
+  readonly retries: number
+}
 
 export type TusUploadSource = File | Blob | Buffer | Pick<ReadableStreamDefaultReader, 'read'>
 
@@ -22,8 +32,9 @@ export function uploadWithTus(
   metadata: Record<string, string>,
   apiKey: string,
   chunkSize: number = 10485760,
-): Effect.Effect<string, TusUploadError> {
+): Effect.Effect<TusUploadResult, TusUploadError> {
   return Effect.async((resume) => {
+    let retries = 0
     const upload = new tus.Upload(source, {
       endpoint: tusEndpoint,
       retryDelays: [0, 3000, 10000],
@@ -32,11 +43,20 @@ export function uploadWithTus(
       headers: {
         'x-api-key': apiKey,
       },
+      // tus-js-client's own decision, unchanged, only counted: passing any
+      // `onShouldRetry` replaces its default, so this asks the default.
+      onShouldRetry: (error, retryAttempt, options) => {
+        const retry = tus.defaultOptions.onShouldRetry?.(error, retryAttempt, options) ?? false
+        if (retry)
+          retries++
+        return retry
+      },
       onError: (error) => {
         resume(
           Effect.fail(
             new TusUploadError({
               message: `TUS upload failed: ${error.message}`,
+              retries,
               cause: error,
             }),
           ),
@@ -44,7 +64,7 @@ export function uploadWithTus(
       },
       onSuccess: () => {
         const sessionId = upload.url?.split('/').at(-1) || ''
-        resume(Effect.succeed(sessionId))
+        resume(Effect.succeed({ sessionId, retries }))
       },
     })
 
@@ -225,7 +245,7 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
     )
 
     // Perform TUS chunked upload
-    const sessionId = yield* uploadWithTus(
+    const { sessionId, retries } = yield* uploadWithTus(
       uploadSource,
       tusEndpoint,
       metadata,
@@ -233,7 +253,7 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
     )
 
     yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] TUS upload complete').pipe(
-      Effect.annotateLogs({ sessionId }),
+      Effect.annotateLogs({ sessionId, retries }),
     )
 
     // Submit the uploaded file reference to Galaxy

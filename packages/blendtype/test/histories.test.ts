@@ -398,7 +398,7 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
       {
         level: 'INFO',
         message: '[uploadFileToHistoryFromBufferEffect] TUS upload complete',
-        annotations: { ...upload, sessionId: 'session-abc123' },
+        annotations: { ...upload, sessionId: 'session-abc123', retries: 0 },
       },
       {
         level: 'INFO',
@@ -734,7 +734,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('session-abc123')
+          expect(result).toEqual({ sessionId: 'session-abc123', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -764,7 +764,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('session-xyz789')
+          expect(result).toEqual({ sessionId: 'session-xyz789', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -843,6 +843,50 @@ describe('uploadWithTus', () => {
         }),
         Effect.runPromise,
       )
+    })
+  })
+
+  // tus-js-client decides on its own whether to retry a failed request; the
+  // upload counts the times it said yes. These stand in for tus by asking the
+  // `onShouldRetry` it was given, the way `_emitError` does.
+  describe('retries', () => {
+    function askRetry(status: number): boolean {
+      const error = Object.assign(new Error(`status ${status}`), {
+        originalRequest: {},
+        originalResponse: { getStatus: () => status },
+      }) as unknown as TusTypes.DetailedError
+      const options = mockUploadInstance!.options
+      return options.onShouldRetry!(error, 0, options)
+    }
+
+    it('keeps tus\'s own decision and counts the retries it makes', async () => {
+      mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+      const upload = uploadWithTus(createTestFile('x', 'x.txt'), 'https://galaxy.example.com/api/upload/resumable_upload/', {}, 'key')
+      const decisions: boolean[] = []
+      setTimeout(() => {
+        decisions.push(askRetry(503), askRetry(404), askRetry(409))
+        mockUploadInstance?.triggerSuccess()
+      }, 10)
+
+      const result = await Effect.runPromise(upload)
+
+      // tus retries a 5xx and a 409, never another 4xx
+      expect(decisions).toEqual([true, false, true])
+      expect(result).toEqual({ sessionId: 'session-abc123', retries: 2 })
+    })
+
+    it('reports the retries made before the upload failed', async () => {
+      const upload = uploadWithTus(createTestFile('x', 'x.txt'), 'https://galaxy.example.com/api/upload/resumable_upload/', {}, 'key')
+      setTimeout(() => {
+        askRetry(503)
+        mockUploadInstance?.triggerError(new Error('gave up'))
+      }, 10)
+
+      const exit = await Effect.runPromiseExit(upload)
+
+      expectFailure(exit, (error: TusUploadError) => {
+        expect(error.retries).toBe(1)
+      })
     })
   })
 
@@ -937,7 +981,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('')
+          expect(result).toEqual({ sessionId: '', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -966,7 +1010,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('')
+          expect(result).toEqual({ sessionId: '', retries: 0 })
         }),
         Effect.runPromise,
       )
@@ -995,7 +1039,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('session-empty')
+          expect(result).toEqual({ sessionId: 'session-empty', retries: 0 })
 
           // Verify file was passed correctly
           expect(vi.mocked(tus.Upload)).toHaveBeenCalledWith(
@@ -1066,7 +1110,7 @@ describe('uploadWithTus', () => {
           setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
 
           const result = yield* effect
-          expect(result).toBe('galaxy.example.com')
+          expect(result).toEqual({ sessionId: 'galaxy.example.com', retries: 0 })
         }),
         Effect.runPromise,
       )
