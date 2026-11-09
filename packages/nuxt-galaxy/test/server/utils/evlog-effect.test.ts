@@ -67,7 +67,6 @@ describe('evlogEffectLogger', () => {
   })
 
   it('serializes the fiber\'s annotations and spans to plain JSON objects', () => {
-    const before = Date.now()
     logGlobally(Effect.logInfo('annotated message').pipe(
       Effect.annotateLogs({
         analysisId: '1',
@@ -92,12 +91,27 @@ describe('evlogEffectLogger', () => {
     })
     // The `{ label, startTime }` shape v3's spans had, from v4's
     // `[label, startTime]` pairs.
+    expect(context.effectSpans).toEqual([{ label: 'sync-analysis', startTime: expect.any(Number) }])
+  })
+
+  it('writes a span\'s start, not the time of the line logged inside it', async () => {
+    // Review R3: a bridge that wrote the line's own time would make every
+    // span look zero-length. The span opens, 100 ms pass, then the line.
+    const opened = Date.now()
+    await Effect.runPromise(Effect.gen(function* () {
+      yield* Effect.sleep('100 millis')
+      yield* Effect.logInfo('line inside the span')
+    }).pipe(
+      Effect.withLogSpan('sync-analysis'),
+      Effect.provide(Logger.layer([evlogEffectLogger])),
+    ))
+
+    const context = mockLog.info.mock.calls[0]![0] as Record<string, unknown>
     const [span] = context.effectSpans as Array<{ label: string, startTime: number }>
-    expect(context.effectSpans).toHaveLength(1)
     expect(span!.label).toBe('sync-analysis')
-    // The span's start, in epoch milliseconds, taken while the line ran.
-    expect(span!.startTime).toBeGreaterThanOrEqual(before)
-    expect(span!.startTime).toBeLessThanOrEqual(Date.now())
+    // Epoch milliseconds, taken when the span opened, well before the line.
+    expect(span!.startTime).toBeGreaterThanOrEqual(opened)
+    expect(span!.startTime).toBeLessThan(opened + 50)
   })
 })
 
@@ -149,6 +163,35 @@ describe('runGalaxyEffect', () => {
     expect(result).toBe(42)
     expect(mockLog.debug).toHaveBeenCalledWith(expect.objectContaining({ message: 'debug message' }))
     expect(requestLog.debug).not.toHaveBeenCalled()
+  })
+})
+
+// The bridge replaces Effect's loggers rather than joining them (#249,
+// review R1): a line written to evlog must not also print to the console
+// through Effect's default logger.
+describe('the logger the runners install', () => {
+  it('is the bridge alone: no line reaches the console', async () => {
+    const consoleMethods = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const
+    const spies = consoleMethods.map(method => vi.spyOn(console, method).mockImplementation(() => {}))
+    try {
+      vi.mocked(useLogger).mockReturnValue(createMockRequestLogger())
+      const lines = Effect.gen(function* () {
+        yield* Effect.logDebug('debug line')
+        yield* Effect.logInfo('info line')
+        yield* Effect.logWarning('warn line')
+        yield* Effect.logError('error line')
+      })
+
+      await runGalaxyEffect({ path: '/api/test', method: 'GET' } as any, lines)
+      await runTaskEffect(createMockRequestLogger(), lines)
+
+      for (const spy of spies)
+        expect(spy).not.toHaveBeenCalled()
+    }
+    finally {
+      for (const spy of spies)
+        spy.mockRestore()
+    }
   })
 })
 

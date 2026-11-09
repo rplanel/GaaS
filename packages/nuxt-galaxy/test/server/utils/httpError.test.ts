@@ -278,6 +278,23 @@ describe('toHttpError', () => {
     expect(requestLog.error).not.toHaveBeenCalled()
   })
 
+  it('logs a 500 for a defect beside an interruption, rather than rethrowing it', () => {
+    // Review R4: an `Effect.all` arm that dies while a sibling is
+    // interrupted leaves both in the cause. Only interruptions alone are
+    // rethrown unanswered; a defect still reaches the log (#40).
+    const cause = Cause.combine(
+      Cause.die(new TypeError('an arm died')),
+      Cause.interrupt(),
+    )
+
+    expect(() => toHttpError(event, cause, 'galaxy histories'))
+      .toThrowError(expect.objectContaining({ statusCode: 500 }))
+    expect(requestLog.error).toHaveBeenCalledWith(
+      'galaxy histories handler failed',
+      expect.objectContaining({ cause: expect.stringContaining('an arm died') }),
+    )
+  })
+
   it('answers the failure an interrupted fiber carries, rather than the interruption', () => {
     // Interruption after a real failure is still a real failure: something
     // named it before the fiber went away, and the caller may still be there.
