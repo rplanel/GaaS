@@ -105,8 +105,12 @@ describe('what a float widget does with the tool\'s declared range', () => {
   it('says nothing for an empty box under a minimum above 0', async () => {
     // `Number('')` is `0`, which is out of a range starting at 0.1, so this
     // is where reading an empty spelling as a number would show (!249, R4).
-    const wrapper = await mountFloat('', 0.1)
-    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+    // `Number(' ')` is `0` as well, so a spelling of whitespace only is
+    // trimmed before it is read (!249, R9).
+    for (const saved of ['', ' ']) {
+      const wrapper = await mountFloat(saved, 0.1)
+      expect(wrapper.find('[data-slot="error"]').exists(), `saved ${JSON.stringify(saved)}`).toBe(false)
+    }
   })
 
   it('follows the value after mount: says the range once it leaves it', async () => {

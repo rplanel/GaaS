@@ -664,6 +664,40 @@ describe('the parameters a reader sets', () => {
     await vi.waitFor(() => expect(attcOptions.text()).not.toContain('Must be at least 100'))
   })
 
+  it('says nothing under a box saved as whitespace only, as int(value) sets it aside', async () => {
+    // `Number(' ')` is `0` too, so the spelling is trimmed before it is read
+    // (!249, R10). Saved by hand: the box itself turns a typed `' '` into `''`.
+    declaredParameter(fixture, '1', 'dist_thresh', 'integer').min = 100
+    const settings = workflowSteps[1]!.tool_inputs.settings as Record<string, Record<string, unknown>>
+    settings.attc_settings!.dist_thresh = ' '
+    const page = await mountPage()
+    await chooseTheWorkflow(page)
+    const attcOptions = group(group(await stepWidgets(page, '1'), 'Advanced Parameters'), 'Attc options')
+    widget(attcOptions, 'Threshold for clustering (in base)')
+    expect(attcOptions.text()).not.toContain('Must be at least 100')
+  })
+
+  it('sends an integer below the minimum its tool declares, for Galaxy to refuse', async () => {
+    // The minimum's half of R7 (!249, R8): with `min` on the box, the
+    // browser's range check would leave the form invalid and Start would
+    // start nothing, while `@gaas/ui` submits the same value.
+    declaredParameter(fixture, '1', 'dist_thresh', 'integer').min = 100
+    const page = await mountPage()
+    await chooseTheWorkflow(page)
+    const attcOptions = group(group(await stepWidgets(page, '1'), 'Advanced Parameters'), 'Attc options')
+    await widget(attcOptions, 'Threshold for clustering (in base)').setValue('50')
+    await vi.waitFor(() => expect(attcOptions.text()).toContain('Must be at least 100'))
+
+    await fillIn(page, { name: 'Integron run', datasets: { 0: 'genome.fasta' } })
+    // Submitted through the browser's checks, as Start and Enter submit it.
+    const form = page.get('form').element as HTMLFormElement
+    expect(form.checkValidity(), 'the browser finds nothing to refuse in the form').toBe(true)
+    form.requestSubmit()
+
+    await vi.waitFor(() => expect(requestsMade).toBe(1))
+    expect(sentParameters()[1]).toMatchObject({ 'settings|attc_settings|dist_thresh': '50' })
+  })
+
   it('sends a number out of the range its tool declares, for Galaxy to refuse, as @gaas/ui does', async () => {
     // The box is handed none of the tool's bounds: with them, the browser's
     // range check would leave the form invalid, and Start would start nothing
