@@ -230,7 +230,13 @@ export default defineTask({
       // the shutdown that cut it short. The error is rethrown: the task
       // runner renders the failure, and every analysis the run did not
       // reach stays for the next run.
+      //
+      // The crash's message is the error's own, never its `String()`: the
+      // FiberFailure Effect rejects with renders `Cause.pretty`, a stack
+      // trace with server file paths (R11 of the !255 second review),
+      // which the logging spec forbids in an event.
       const interrupted = controller.signal.aborted
+      const crashMessage = error instanceof Error ? error.message : String(error)
       taskLog.emit({
         status: 500,
         ...(interrupted ? { interrupted: true } : {}),
@@ -242,7 +248,7 @@ export default defineTask({
           ...counts.errors,
           {
             analysisId: null,
-            message: interrupted ? 'Interrupted by shutdown' : `Task crashed: ${String(error).slice(0, 400)}`,
+            message: interrupted ? 'Interrupted by shutdown' : `Task crashed: ${crashMessage.slice(0, 400)}`,
           },
         ],
       })

@@ -287,8 +287,11 @@ describe('galaxy:sync-analyses task', () => {
     const [event] = emit.mock.calls[0] as [{ status: number, interrupted?: boolean, errors: Array<{ analysisId: number | null, message: string }> }]
     expect(event.status).toBe(500)
     expect(event).not.toHaveProperty('interrupted')
+    // The exact message, not a fragment of it: `String(error)` of the
+    // FiberFailure carries the stack, with server file paths (R11 of the
+    // !255 second review), and a `stringContaining` would let it through.
     expect(event.errors).toEqual([
-      { analysisId: null, message: expect.stringContaining('the client crashed') },
+      { analysisId: null, message: 'Task crashed: the client crashed' },
     ])
   })
 
