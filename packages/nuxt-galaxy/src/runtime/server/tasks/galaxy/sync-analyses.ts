@@ -123,6 +123,14 @@ export default defineTask({
                 : { status: 'failed', message: error?.message ?? String(error) },
             onSuccess: () => ({ status: 'synced' as const, message: null }),
           }),
+          // A crash in one analysis — a defect, not a typed failure — is
+          // that analysis's failure, not the run's (R2 of the !255 first
+          // review): it folds like any other failed attempt, and the batch
+          // goes on to the analyses still due.
+          Effect.catchAllDefect((defect) => {
+            const message = defect instanceof Error ? defect.message : String(defect)
+            return Effect.succeed({ status: 'failed' as const, message: `Analysis crashed: ${message}` })
+          }),
           Effect.tap((outcome) => {
             if (outcome.status !== 'failed') {
               return Effect.void
@@ -214,22 +222,30 @@ export default defineTask({
       return { result }
     }
     catch (error) {
-      // The shutdown interrupted the run (#238): the effect unwound
-      // through its finalizers — a held sync lock is released on the way —
-      // and the run reports the counts it reached before it answers. The
-      // error is rethrown: the task runner renders the failure, and every
-      // analysis the run did not reach stays for the next run.
-      if (controller.signal.aborted) {
-        taskLog.emit({
-          status: 500,
-          interrupted: true,
-          synced: counts.synced,
-          failed: counts.failed,
-          skipped: counts.skipped,
-          durationMs: Date.now() - start,
-          errors: [...counts.errors, { analysisId: null, message: 'Interrupted by shutdown' }],
-        })
-      }
+      // The run did not answer a result: either the shutdown interrupted it
+      // (#238) — the effect unwound through its finalizers, a held sync lock
+      // released on the way — or a run-level defect escaped it. The event
+      // the sync contract promises is always written (R2 of the !255 first
+      // review): the counts the run reached, named interrupted when it was
+      // the shutdown that cut it short. The error is rethrown: the task
+      // runner renders the failure, and every analysis the run did not
+      // reach stays for the next run.
+      const interrupted = controller.signal.aborted
+      taskLog.emit({
+        status: 500,
+        ...(interrupted ? { interrupted: true } : {}),
+        synced: counts.synced,
+        failed: counts.failed,
+        skipped: counts.skipped,
+        durationMs: Date.now() - start,
+        errors: [
+          ...counts.errors,
+          {
+            analysisId: null,
+            message: interrupted ? 'Interrupted by shutdown' : `Task crashed: ${String(error).slice(0, 400)}`,
+          },
+        ],
+      })
       throw error
     }
     finally {

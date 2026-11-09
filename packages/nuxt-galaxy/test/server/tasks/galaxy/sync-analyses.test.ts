@@ -233,6 +233,65 @@ describe('galaxy:sync-analyses task', () => {
     expect(result.result).toEqual({ synced: 1, failed: 1, skipped: 0, errors: [{ analysisId: 2, message: 'sync failed' }] })
   })
 
+  it('counts one analysis\'s crash as that analysis\'s failure and finishes the batch', async () => {
+    // A crash in one analysis — a defect, not a typed failure — is that
+    // analysis's failure, never the run's (R2 of the !255 first review):
+    // the batch goes on to the analyses still due, and the event the
+    // sync contract promises is still emitted, "without crashing the
+    // batch".
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: [{ id: 1, owner_id: 'owner-1' }, { id: 2, owner_id: 'owner-2' }, { id: 3, owner_id: 'owner-3' }], error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect
+      .mockReturnValueOnce(Effect.die(new TypeError('boom')))
+      .mockReturnValueOnce(Effect.void)
+      .mockReturnValueOnce(Effect.void)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 2,
+      failed: 1,
+      skipped: 0,
+      errors: [{ analysisId: 1, message: 'Analysis crashed: boom' }],
+    })
+    // The analyses after the crash still ran.
+    expect(mockSyncAnalysisEffect).toHaveBeenCalledTimes(3)
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      status: 500,
+      synced: 2,
+      failed: 1,
+      skipped: 0,
+      errors: [{ analysisId: 1, message: 'Analysis crashed: boom' }],
+    }))
+  })
+
+  it('emits its event without naming an interrupt, and rethrows, when the run itself crashes', async () => {
+    // A run-level defect — not a typed failure, not the shutdown's
+    // interrupt — escapes the effect too (R2 of the !255 first review):
+    // the event the sync contract promises is still written, it does not
+    // masquerade as an interruption, and the error still rejects the run.
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.die(new TypeError('the client crashed')))
+
+    const task = await loadTask()
+    await expect(task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })).rejects.toThrow()
+
+    const emit = mockCreateRequestLogger.mock.results[0]!.value.emit
+    expect(emit).toHaveBeenCalledTimes(1)
+    const [event] = emit.mock.calls[0] as [{ status: number, interrupted?: boolean, errors: Array<{ analysisId: number | null, message: string }> }]
+    expect(event.status).toBe(500)
+    expect(event).not.toHaveProperty('interrupted')
+    expect(event.errors).toEqual([
+      { analysisId: null, message: expect.stringContaining('the client crashed') },
+    ])
+  })
+
   it('reports all failures when every analysis in the batch fails', async () => {
     const { mockClient } = createMockSupabaseForTask({
       pageResults: [
@@ -477,7 +536,16 @@ describe('galaxy:sync-analyses task', () => {
     mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
       .mockReturnValueOnce(Effect.void) // the first analysis finishes, counted
-      .mockReturnValueOnce(Effect.never) // the second hangs until interrupted
+      // The second holds a resource whose release takes a moment, as one
+      // holding a sync lock does: the interrupt cuts the attempt, the
+      // release runs after it, and the run answers only once it has.
+      .mockReturnValueOnce(
+        Effect.scoped(
+          Effect.acquireRelease(Effect.void, () => Effect.sleep(50)).pipe(
+            Effect.flatMap(() => Effect.never),
+          ),
+        ),
+      )
 
     const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
     const run = task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
@@ -485,10 +553,13 @@ describe('galaxy:sync-analyses task', () => {
 
     // The Nitro close asks the holder to interrupt every live run (#238).
     await interruptTaskRuns(1000)
-    await expect(run).rejects.toThrow()
 
-    // The interrupted run still emits its wide event: the counts it
-    // reached, named as interrupted rather than failed.
+    // The close waited for this run to finish unwinding — its finalizers
+    // included, the held lock released on the way — before it returned
+    // (R3 of the !255 first review): the run's final event was already
+    // emitted by then, not only once its rejection is observed below. A
+    // holder that registered an already-settled completion would have
+    // returned right after the abort, with the lock still held.
     expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
       status: 500,
       interrupted: true,
@@ -497,6 +568,12 @@ describe('galaxy:sync-analyses task', () => {
       skipped: 0,
       errors: [{ analysisId: null, message: 'Interrupted by shutdown' }],
     }))
+
+    await expect(run).rejects.toThrow()
+
+    // The interrupted run still emits its wide event: the counts it
+    // reached, named as interrupted rather than failed.
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledTimes(1)
   })
 
   it('refuses a run that starts once the server is closing', async () => {
