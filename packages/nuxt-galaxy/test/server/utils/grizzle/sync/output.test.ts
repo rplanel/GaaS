@@ -1,38 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type * as bt from 'blendtype'
-import type { Context } from 'effect'
 import type { Database } from '../../../../../src/runtime/types/database'
 import { Buffer } from 'node:buffer'
 import { Readable } from 'node:stream'
 import { GalaxyFetch, makeConfigLayer } from 'blendtype'
-import { Cause, Effect, HashMap, Layer, Logger, LogLevel } from 'effect'
+import { Cause, Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logStreamBytes } from '../../../../../src/runtime/server/utils/grizzle/stream-log'
 import { isTransientError } from '../../../../../src/runtime/server/utils/grizzle/sync/analysis'
 import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
-import { createFailingGalaxyLayer, createRoutedGalaxyLayer, expectFailure, expectFailureOf, mockGalaxyDataset } from '../../../fixtures'
-
-function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
-  const logger = Logger.make(({ logLevel, message, annotations }) => {
-    const level = logLevel.label
-    const annotationString = HashMap.toEntries(annotations)
-      .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-      .join(' ')
-    const formatted = annotationString.length > 0
-      ? `[${level}] ${String(message)} ${annotationString}`
-      : `[${level}] ${String(message)}`
-    messages.push(formatted)
-  })
-
-  return Logger.replace(Logger.defaultLogger, logger).pipe(
-    Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
-  )
-}
-
-function createLogCaptureRuntime(messages: string[]) {
-  const logLayer = createLogCaptureLayer(messages)
-  return Effect.runSync(Effect.runtime().pipe(Effect.provide(logLayer)))
-}
+import { createFailingGalaxyLayer, createLogCaptureContext, createLogCaptureLayer, createRoutedGalaxyLayer, expectFailure, expectFailureOf, mockGalaxyDataset } from '../../../fixtures'
 
 const mockStorageUpload = vi.fn()
 
@@ -509,9 +486,9 @@ describe('syncOutputDatasetEffect', () => {
     })
   })
 
-  it('keeps the call limit\'s TimeoutException under its SyncOutputError, so a never-answering dataset fetch saves a backoff', async () => {
+  it('keeps the call limit\'s TimeoutError under its SyncOutputError, so a never-answering dataset fetch saves a backoff', async () => {
     // The dataset description fetch cut off by the 60 s call limit — 50 ms
-    // here — keeps its `TimeoutException` under the domain error (R5 of the
+    // here — keeps its `TimeoutError` under the domain error (R5 of the
     // !255 first review), which is what `isTransientError` walks to decide
     // the failure saves a backoff for the next run to read.
     const display: { signal?: AbortSignal } = {}
@@ -520,7 +497,7 @@ describe('syncOutputDatasetEffect', () => {
       ((_url: string, options?: { signal?: AbortSignal }) => {
         display.signal = options?.signal
         return new Promise(() => {})
-      }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+      }) as unknown as GalaxyFetch['Service'],
     )
     const layer = Layer.merge(
       fetchLayer,
@@ -536,7 +513,7 @@ describe('syncOutputDatasetEffect', () => {
     expectFailure(exit, (error) => {
       const syncError = error as SyncOutputError
       expect(syncError.message).toContain('Failed to fetch dataset from Galaxy')
-      expect(Cause.isTimeoutException((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
+      expect(Cause.isTimeoutError((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
       expect(isTransientError(syncError)).toBe(true)
     })
     // Effect's interruption aborted the request instead of letting it run on.
@@ -581,7 +558,7 @@ describe('a dataset download cut off mid-body (#238, R1 of the !255 first review
             signal?.addEventListener('abort', () => controller.error(signal.reason))
           },
         })
-      }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+      }) as unknown as GalaxyFetch['Service'],
     )
     const layer = Layer.merge(fetchLayer, makeConfigLayer({ apiKey: 'test-key', url: 'https://galaxy.test', ...blendtypeConfig }))
     return { layer, display }
@@ -638,7 +615,7 @@ describe('a dataset download cut off mid-body (#238, R1 of the !255 first review
       expect(error.message).toContain('Galaxy sent no data within 50 ms')
       // The download's error is kept, with the timeout under it — not the
       // upload's own "fetch failed", which says nothing of why …
-      expect(Cause.isTimeoutException((error.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
+      expect(Cause.isTimeoutError((error.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
       // … so the analysis saves a backoff, a timeout being transient.
       expect(isTransientError(error)).toBe(true)
     })
@@ -659,7 +636,7 @@ describe('a dataset download cut off mid-body (#238, R1 of the !255 first review
     )
 
     expectFailure(exit, (error) => {
-      expect(error).toBeInstanceOf(Cause.TimeoutException)
+      expect(error).toBeInstanceOf(Cause.TimeoutError)
     })
     expect(galaxy.display.signal?.aborted).toBe(true)
     // The upload the interruption left behind stops reading, so no body that
@@ -671,7 +648,7 @@ describe('a dataset download cut off mid-body (#238, R1 of the !255 first review
 describe('logStreamBytes', () => {
   it('logs a web stream read error', async () => {
     const logs: string[] = []
-    const runtime = createLogCaptureRuntime(logs)
+    const context = createLogCaptureContext(logs)
     const error = new Error('web read failed')
     const source = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -679,7 +656,7 @@ describe('logStreamBytes', () => {
       },
     })
 
-    const wrapped = logStreamBytes(source, runtime, 'history-id', 'dataset-id') as ReadableStream<Uint8Array>
+    const wrapped = logStreamBytes(source, context, 'history-id', 'dataset-id') as ReadableStream<Uint8Array>
 
     await expect((async () => {
       const reader = wrapped.getReader()
@@ -694,10 +671,10 @@ describe('logStreamBytes', () => {
 
   it('logs a Node stream error and destroys the passthrough', async () => {
     const logs: string[] = []
-    const runtime = createLogCaptureRuntime(logs)
+    const context = createLogCaptureContext(logs)
     const error = new Error('node read failed')
     const source = new Readable({ read() {} })
-    const wrapped = logStreamBytes(source, runtime, 'history-id', 'dataset-id') as Readable
+    const wrapped = logStreamBytes(source, context, 'history-id', 'dataset-id') as Readable
 
     const received: Buffer[] = []
     const endPromise = new Promise<void>((resolve, reject) => {

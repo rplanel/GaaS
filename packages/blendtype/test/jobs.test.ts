@@ -1,6 +1,7 @@
 import { Effect, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { JobError } from '../src/errors'
+import { GalaxyServiceUnavailable } from '../src/galaxy'
 import { getJob, getJobEffect } from '../src/jobs'
 import {
   createFailureLayer,
@@ -10,7 +11,6 @@ import {
   createUrlTrackingLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   HTTP_STATUS_CODES,
   mockGalaxyJob,
 } from './fixtures'
@@ -147,8 +147,7 @@ describe('getJob (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 
@@ -158,9 +157,8 @@ describe('getJob (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect(inner).toBeInstanceOf(JobError)
-      expect((inner as JobError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
+      expect(error).toBeInstanceOf(JobError)
+      expect((error as JobError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
     }
   })
 })

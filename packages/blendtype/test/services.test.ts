@@ -9,7 +9,7 @@ import * as blendtype from '../src/index'
  * exports no logging service at all.
  */
 describe('service ids', () => {
-  const services = Object.entries(blendtype).filter(([, value]) => Context.isTag(value))
+  const services = Object.entries(blendtype).flatMap(([name, value]) => Context.isKey(value) ? [[name, value.key]] : [])
 
   it('takes the <package>/<ClassName> shape', () => {
     expect(blendtype.GalaxyFetch.key).toBe('blendtype/GalaxyFetch')
@@ -17,7 +17,7 @@ describe('service ids', () => {
   })
 
   it('holds for every service the package exports, with no exception left', () => {
-    expect(services.map(([name, tag]) => [name, (tag as Context.Tag<unknown, unknown>).key]))
+    expect(services)
       .toEqual([
         ['BlendTypeConfig', 'blendtype/BlendTypeConfig'],
         ['GalaxyFetch', 'blendtype/GalaxyFetch'],

@@ -1,6 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type * as bt from 'blendtype'
-import type { Context } from 'effect'
 import type { Mock } from 'vitest'
 import type { Database } from '../../../../../src/runtime/types/database'
 import { GalaxyFetch, makeConfigLayer } from 'blendtype'
@@ -219,15 +218,15 @@ describe('syncJobEffect', () => {
     })
   })
 
-  it('keeps the call limit\'s TimeoutException under its SyncJobError, so a never-answering Galaxy saves a backoff', async () => {
+  it('keeps the call limit\'s TimeoutError under its SyncJobError, so a never-answering Galaxy saves a backoff', async () => {
     // A job fetch cut off by the 60 s call limit — 50 ms here — keeps its
-    // `TimeoutException` under the domain error (R5 of the !255 first
+    // `TimeoutError` under the domain error (R5 of the !255 first
     // review), which is what `isTransientError` walks to decide the
     // failure saves a backoff for the next run to read.
     const hangingJobGalaxy = Layer.merge(
       Layer.succeed(
         GalaxyFetch,
-        ((_url: string, _options?: { signal?: AbortSignal }) => new Promise(() => {})) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+        ((_url: string, _options?: { signal?: AbortSignal }) => new Promise(() => {})) as unknown as GalaxyFetch['Service'],
       ),
       makeConfigLayer({ apiKey: 'test-key', url: 'https://galaxy.test', callTimeoutMs: 50 }),
     )
@@ -241,7 +240,7 @@ describe('syncJobEffect', () => {
     expectFailure(exit, (error) => {
       const syncError = error as SyncJobError
       expect(syncError.message).toContain('Failed to fetch job from Galaxy')
-      expect(Cause.isTimeoutException((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
+      expect(Cause.isTimeoutError((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
       expect(isTransientError(syncError)).toBe(true)
     })
   })

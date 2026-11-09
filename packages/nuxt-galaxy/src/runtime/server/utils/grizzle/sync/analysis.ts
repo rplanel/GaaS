@@ -31,7 +31,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 /**
- * Whether a `TimeoutException` sits anywhere in the error's cause chain: a
+ * Whether a `TimeoutError` sits anywhere in the error's cause chain: a
  * timed-out call carries one under its domain error, a timed-out analysis
  * is one itself.
  */
@@ -39,7 +39,7 @@ function hasTimedOut(error: unknown): boolean {
   // The guard keeps a cause cycle from spinning; a real chain is short.
   let current: unknown = error
   for (let depth = 0; current !== null && current !== undefined && depth < 10; depth++) {
-    if (Cause.isTimeoutException(current)) {
+    if (Cause.isTimeoutError(current)) {
       return true
     }
     current = (current as { cause?: unknown }).cause
@@ -321,7 +321,7 @@ function clearSyncRequestEffect(
       )
     }
   }).pipe(
-    Effect.catchAll(error =>
+    Effect.catch(error =>
       Effect.logWarning('failed to clear sync request', { analysisId, message: error.message }),
     ),
   )
@@ -364,13 +364,13 @@ export function syncAnalysisEffect(
         // !255 first review): a held lock is the one reason an analysis
         // goes untouched without a failure, so evlog must name it.
         return Effect.logDebug('sync lock held, skipping analysis', { analysisId: String(analysisId) }).pipe(
-          Effect.zipRight(Effect.fail(new SyncLockHeld({ analysisId: String(analysisId) }))),
+          Effect.andThen(Effect.fail(new SyncLockHeld({ analysisId: String(analysisId) }))),
         )
       }),
     ),
     (lockedAt, _exit) =>
       releaseSyncLock(supabase, analysisId, lockedAt).pipe(
-        Effect.catchAll(error =>
+        Effect.catch(error =>
           Effect.logError('failed to release sync lock', { message: error.message }),
         ),
       ),
@@ -620,7 +620,7 @@ export function syncAnalysisEffect(
     // timeout is transient, and the sync request is spent.
     Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
-    Effect.catchAll((originalError) => {
+    Effect.catch((originalError) => {
       if (!currentAnalysis || !isTransientError(originalError)) {
         return Effect.fail(originalError)
       }
@@ -643,7 +643,7 @@ export function syncAnalysisEffect(
           catch: dbError =>
             new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
         }).pipe(
-          Effect.catchAll(dbError =>
+          Effect.catch(dbError =>
             Effect.logError('failed to record sync attempt', { message: dbError.message }),
           ),
         )

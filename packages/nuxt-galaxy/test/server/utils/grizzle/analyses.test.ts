@@ -1,4 +1,3 @@
-import type { Context } from 'effect'
 import { GalaxyFetch } from 'blendtype'
 import { and, eq, sql } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
@@ -71,7 +70,7 @@ function createBodyRecordingGalaxyLayer<T>(response: T): { requests: RecordedReq
       (async (url: string, options?: { body?: Record<string, unknown> }) => {
         requests.push({ url, body: options?.body })
         return response
-      }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+      }) as unknown as GalaxyFetch['Service'],
     ),
   }
 }
@@ -307,13 +306,12 @@ describe('insertAnalysis', () => {
 
   // #247, R4. The second of the two nested `Effect.runPromise` runs inside
   // a transaction, pinned like the delete path's (its own test sits in the
-  // `deleteAnalysis` describe below). On v3 the monitoring insert's rejection travels wrapped in a `FiberFailure`, so
-  // the message the outer `tryPromise` embeds carries the
-  // `(FiberFailure) ` prefix. On v4 `runPromise` rejects with the tagged
-  // error itself, so the same write's message reads
-  // `InsertAnalysisMonitoringError: …` without the prefix and this test
-  // fails until it is changed on purpose.
-  it('embeds the nested monitoring insert failure with the v3 FiberFailure prefix', async () => {
+  // `deleteAnalysis` describe below). Since the v4 bump (#249)
+  // `runPromise` rejects with the tagged error itself, so the message the
+  // outer `tryPromise` embeds reads `InsertAnalysisMonitoringError: …`. On
+  // v3 the rejection was a `FiberFailure` wrapping it, and the message
+  // carried a `(FiberFailure) ` prefix.
+  it('embeds the nested monitoring insert failure as the tagged error, with no FiberFailure prefix', async () => {
     const drizzle = createMockDrizzle()
     // the analysis insert succeeds, then the monitoring insert refuses, so
     // the nested run is what fails — not the write before it
@@ -342,7 +340,7 @@ describe('insertAnalysis', () => {
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(InsertAnalysisError)
       expect((error as InsertAnalysisError).message).toContain(
-        '(FiberFailure) InsertAnalysisMonitoringError: Error inserting analysis monitoring: Error: monitoring insert refused',
+        'Error inserting analysis: InsertAnalysisMonitoringError: Error inserting analysis monitoring: Error: monitoring insert refused',
       )
     })
   })
@@ -553,13 +551,12 @@ describe('deleteAnalysis', () => {
 
   // #247. The nested `Effect.runPromise` that runs the monitoring finalize
   // inside the transaction (`analyses.ts`), pinned by its rejection's text.
-  // On v3 that run rejects with a `FiberFailure` wrapping the tagged error,
-  // so the message the outer `tryPromise` embeds carries the
-  // `(FiberFailure) ` prefix. On v4 `runPromise` rejects with the tagged
-  // error itself, so the same write's message reads
-  // `FinalizeAnalysisMonitoringError: …` without the prefix and this test
-  // fails until it is changed on purpose.
-  it('embeds the nested monitoring finalize failure with the v3 FiberFailure prefix', async () => {
+  // Since the v4 bump (#249) that run rejects with the tagged error itself,
+  // so the message the outer `tryPromise` embeds reads
+  // `FinalizeAnalysisMonitoringError: …`. On v3 the rejection was a
+  // `FiberFailure` wrapping it, and the message carried a
+  // `(FiberFailure) ` prefix.
+  it('embeds the nested monitoring finalize failure as the tagged error, with no FiberFailure prefix', async () => {
     const drizzle = createMockDrizzle()
     setupDeletePath(drizzle)
     // the finalize's own update refuses, so the nested run is what fails —
@@ -580,7 +577,7 @@ describe('deleteAnalysis', () => {
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(DeleteAnalysisError)
       expect((error as DeleteAnalysisError).message).toContain(
-        '(FiberFailure) FinalizeAnalysisMonitoringError: Error finalizing analysis monitoring: Error: monitoring update refused',
+        'Error deleting analysis: FinalizeAnalysisMonitoringError: Error finalizing analysis monitoring: Error: monitoring update refused',
       )
     })
   })

@@ -1,14 +1,14 @@
 import { Effect, Exit, Layer, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { BlendTypeConfig } from '../src/config'
-import { GalaxyFetch, getVersion, getVersionEffect, isRetryableError, makeGalaxyLayer } from '../src/galaxy'
+import { GalaxyApiError } from '../src/errors'
+import { GalaxyFetch, GalaxyServiceUnavailable, getVersion, getVersionEffect, isRetryableError, makeGalaxyLayer } from '../src/galaxy'
 import {
   createFailureLayer,
   createServiceUnavailableLayer,
   createSuccessLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   mockGalaxyVersion,
 } from './fixtures'
 
@@ -88,10 +88,12 @@ describe('getVersion (Promise wrapper)', () => {
     expect(result.version_major).toBe('23')
   })
 
-  it('should reject when given a failure layer', async () => {
+  it('should reject with the tagged error itself when given a failure layer', async () => {
+    // The Promise wrappers' contract since the v4 bump (#249): a caller
+    // receives the operation's own tagged error, not a wrapper around it.
     await expect(
       getVersion(createFailureLayer(new Error(ERROR_MESSAGES.NETWORK_REFUSED))),
-    ).rejects.toThrow()
+    ).rejects.toBeInstanceOf(GalaxyApiError)
   })
 
   it('should map Service Unavailable to GalaxyServiceUnavailable', async () => {
@@ -100,8 +102,7 @@ describe('getVersion (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })

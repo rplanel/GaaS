@@ -1,4 +1,3 @@
-import type { Context } from 'effect'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -24,7 +23,7 @@ const callTimeoutMs = 50
 /** The budget of whatever reads the stream, as the sync's analysis limit is, scaled down. */
 const attemptLimitMs = 300
 
-type GalaxyFetchService = Context.Tag.Service<typeof GalaxyFetch>
+type GalaxyFetchService = GalaxyFetch['Service']
 
 /**
  * A Galaxy stand-in for one dataset download: it describes the dataset, then
@@ -116,19 +115,19 @@ describe('a dataset download with callTimeoutMs', () => {
       Effect.provide(galaxy.layer),
       Effect.provide(withCallLimit(callTimeoutMs)),
       Effect.timeout(attemptLimitMs),
-      Effect.either,
+      Effect.result,
     ))
 
     const elapsedMs = Date.now() - started
-    expect(outcome._tag, 'the read ended before the reader\'s own budget ran out').toBe('Right')
-    const { read, abortedByTheStall } = (outcome as Extract<typeof outcome, { _tag: 'Right' }>).right
+    expect(outcome._tag, 'the read ended before the reader\'s own budget ran out').toBe('Success')
+    const { read, abortedByTheStall } = (outcome as Extract<typeof outcome, { _tag: 'Success' }>).success
     // The chunk Galaxy did send arrived; then the body failed, as a call
     // past its limit does: with the operation's own domain error and the
     // timeout as its cause.
     expect(read.chunks).toEqual([new Uint8Array([1, 2, 3])])
     expect(read.error).toBeInstanceOf(HistoryError)
     expect((read.error as HistoryError).message).toContain('Galaxy sent no data within 50 ms')
-    expect(Cause.isTimeoutException((read.error as HistoryError).cause)).toBe(true)
+    expect(Cause.isTimeoutError((read.error as HistoryError).cause)).toBe(true)
     expect(abortedByTheStall).toBe(true)
     expect(elapsedMs).toBeGreaterThanOrEqual(callTimeoutMs)
     expect(elapsedMs).toBeLessThan(attemptLimitMs)
@@ -138,7 +137,7 @@ describe('a dataset download with callTimeoutMs', () => {
     const standin = createRequestHoldingLayer({ 'api/histories/hid/contents/did': mockGalaxyDataset })
 
     const { result, abortedBeforeTheScopeClosed } = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-      const result = yield* Effect.either(downloadDatasetStreamEffect('hid', 'did'))
+      const result = yield* Effect.result(downloadDatasetStreamEffect('hid', 'did'))
       const display = standin.requests.find(request => request.url.endsWith('/display'))
       return { result, abortedBeforeTheScopeClosed: display?.signal?.aborted }
     })).pipe(
@@ -147,10 +146,10 @@ describe('a dataset download with callTimeoutMs', () => {
       Effect.timeout(attemptLimitMs),
     ))
 
-    expect(result._tag).toBe('Left')
-    const error = (result as Extract<typeof result, { _tag: 'Left' }>).left
+    expect(result._tag).toBe('Failure')
+    const error = (result as Extract<typeof result, { _tag: 'Failure' }>).failure
     expect(error).toBeInstanceOf(HistoryError)
-    expect(Cause.isTimeoutException(error.cause)).toBe(true)
+    expect(Cause.isTimeoutError(error.cause)).toBe(true)
     expect(abortedBeforeTheScopeClosed).toBe(true)
   })
 
@@ -186,11 +185,11 @@ describe('a dataset download read in a scope', () => {
       Effect.provide(galaxy.layer),
       Effect.provide(withCallLimit()),
       Effect.timeout(readerBudgetMs),
-      Effect.either,
+      Effect.result,
     ))
 
-    expect(outcome._tag).toBe('Left')
-    expect(Cause.isTimeoutException((outcome as Extract<typeof outcome, { _tag: 'Left' }>).left)).toBe(true)
+    expect(outcome._tag).toBe('Failure')
+    expect(Cause.isTimeoutError((outcome as Extract<typeof outcome, { _tag: 'Failure' }>).failure)).toBe(true)
     expect(galaxy.display.signal?.aborted).toBe(true)
     // The reader the interruption left behind — the sync's upload — stops
     // too: its read fails instead of waiting for a body that may still come.
@@ -264,7 +263,7 @@ describe('against a real HTTP server', () => {
       ))
 
       expect(read.error).toBeInstanceOf(HistoryError)
-      expect(Cause.isTimeoutException((read.error as HistoryError).cause)).toBe(true)
+      expect(Cause.isTimeoutError((read.error as HistoryError).cause)).toBe(true)
       expect(Date.now() - started).toBeLessThan(attemptLimitMs)
     }
     finally {

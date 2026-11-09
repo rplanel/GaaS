@@ -13,10 +13,10 @@ export default defineEventHandler(async (event): Promise<GalaxyHealth> => {
 
   const result = await runGalaxyEffect(event, checkGalaxyHealthEffect().pipe(
     Effect.provide(Drizzle.layer),
-    Effect.catchAll(() => Effect.succeed(down)),
+    Effect.catch(() => Effect.succeed(down)),
     // Drizzle.layer dies, rather than fails, on an empty database URL
     // (useDrizzle throws); that is a database the server cannot reach too.
-    Effect.catchAllDefect(() => Effect.succeed(down)),
+    Effect.catchDefect(() => Effect.succeed(down)),
   ))
 
   return {

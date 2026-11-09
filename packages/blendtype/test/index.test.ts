@@ -1,5 +1,5 @@
 import type { CapturedLogEntry } from './fixtures'
-import { Effect } from 'effect'
+import { Cause, Effect, Option } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { BlendTypeConfig, makeConfigLayer } from '../src/config'
 import { GalaxyServiceUnavailable, toGalaxyServiceUnavailable } from '../src/galaxy'
@@ -41,10 +41,9 @@ describe('toGalaxyServiceUnavailable', () => {
 
     const exit = await Effect.runPromiseExit(effect)
     expect(exit._tag).toBe('Failure')
-    if (exit._tag === 'Failure' && exit.cause._tag === 'Fail') {
-      expect(exit.cause.error).toBeInstanceOf(GalaxyServiceUnavailable)
-      expect((exit.cause.error as GalaxyServiceUnavailable).message).toBe('Galaxy service is unavailable')
-    }
+    const error = exit._tag === 'Failure' ? Cause.findErrorOption(exit.cause) : Option.none()
+    expect(Option.getOrUndefined(error)).toBeInstanceOf(GalaxyServiceUnavailable)
+    expect(Option.getOrUndefined(error)).toMatchObject({ message: 'Galaxy service is unavailable' })
   })
 
   it('should pass through non-Service-Unavailable errors unchanged', async () => {
@@ -55,9 +54,8 @@ describe('toGalaxyServiceUnavailable', () => {
 
     const exit = await Effect.runPromiseExit(effect)
     expect(exit._tag).toBe('Failure')
-    if (exit._tag === 'Failure' && exit.cause._tag === 'Fail') {
-      expect(exit.cause.error).toBe(originalError)
-    }
+    const error = exit._tag === 'Failure' ? Cause.findErrorOption(exit.cause) : Option.none()
+    expect(Option.getOrUndefined(error)).toBe(originalError)
   })
 
   it('should not affect successful effects', async () => {

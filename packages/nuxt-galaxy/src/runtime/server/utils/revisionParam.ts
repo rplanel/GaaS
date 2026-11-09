@@ -26,7 +26,8 @@ const REVISION = /^\d{1,9}$/
  * Shared by the two endpoints that take a revision in their path, so that
  * what names a revision is decided once. Thrown rather than returned on
  * purpose: h3 reads a status off a throw in ordinary async code only, and
- * one raised inside `Effect.gen` would be buried in a `FiberFailure`.
+ * one raised inside `Effect.gen` would be a defect, which the fold answers
+ * with a logged 500.
  */
 export function requestedRevisionParam(event: H3Event): number {
   const revision = getRouterParam(event, 'revision') ?? ''

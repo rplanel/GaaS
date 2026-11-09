@@ -1,4 +1,3 @@
-import type { Context } from 'effect'
 import type * as TusTypes from 'tus-js-client'
 import type { TusUploadError } from '../src/histories'
 import type { CapturedLogEntry } from './fixtures'
@@ -8,7 +7,7 @@ import * as tus from 'tus-js-client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeConfigLayer } from '../src/config'
 import { HistoryError } from '../src/errors'
-import { GalaxyFetch } from '../src/galaxy'
+import { GalaxyFetch, GalaxyServiceUnavailable } from '../src/galaxy'
 import {
   createHistory,
   createHistoryEffect,
@@ -36,7 +35,6 @@ import {
   createUrlTrackingLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   HTTP_STATUS_CODES,
   mockGalaxyDataset,
   mockGalaxyHistory,
@@ -181,8 +179,7 @@ describe('createHistory (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -251,8 +248,7 @@ describe('getHistory (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -302,8 +298,7 @@ describe('getHistories (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -484,8 +479,7 @@ describe('deleteHistory (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -545,8 +539,7 @@ describe('downloadDataset (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -559,7 +552,7 @@ function createMockGalaxyLayer(responses: Record<string, unknown>): Layer.Layer<
       if (response !== undefined)
         return response
       throw new Error(`Unexpected request URL: ${url}`)
-    }) as unknown as Context.Tag.Service<GalaxyFetch>,
+    }) as unknown as GalaxyFetch['Service'],
   )
 }
 
@@ -656,7 +649,7 @@ describe('downloadDatasetStreamEffect', () => {
         if (url === 'api/histories/hid/contents/did')
           throw new Error('dataset lookup failed')
         throw new Error(`Unexpected request URL: ${url}`)
-      }) as unknown as Context.Tag.Service<GalaxyFetch>,
+      }) as unknown as GalaxyFetch['Service'],
     )
 
     const exit = await downloadDatasetStreamEffect('hid', 'did').pipe(
@@ -694,7 +687,7 @@ describe('downloadDatasetStreamEffect', () => {
         if (url === 'api/histories/hid/contents/did/display')
           throw new Error('stream fetch failed')
         throw new Error(`Unexpected request URL: ${url}`)
-      }) as unknown as Context.Tag.Service<GalaxyFetch>,
+      }) as unknown as GalaxyFetch['Service'],
     )
 
     const exit = await downloadDatasetStreamEffect('hid', 'did').pipe(

@@ -1,5 +1,5 @@
 import type { H3Event } from 'h3'
-import { Cause, Data, FiberId } from 'effect'
+import { Cause, Data } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toHttpError } from '../../../src/runtime/server/utils/httpError'
@@ -12,6 +12,7 @@ class ForbiddenError extends Data.TaggedError('ForbiddenError')<{ readonly messa
 class GalaxyServiceUnavailable extends Data.TaggedError('GalaxyServiceUnavailable')<{ readonly message: string }> {}
 class NotFoundError extends Data.TaggedError('NotFoundError')<{ readonly message: string }> {}
 class SomethingElseError extends Data.TaggedError('SomethingElseError')<{ readonly message: string }> {}
+class CarryingError extends Data.TaggedError('CarryingError')<{ readonly message: string, readonly cause: unknown }> {}
 
 const event = { path: '/api/db/things', method: 'GET' } as H3Event
 
@@ -101,6 +102,22 @@ describe('toHttpError', () => {
       'sync analysis handler failed',
       expect.objectContaining({ cause: expect.stringContaining('the database fell over') }),
     )
+  })
+
+  it('logs the error a failure carries as its cause, in a [cause] block', () => {
+    // Effect v4's `Cause.pretty` renders an error's own `cause` below its
+    // stack (#249): the caught Galaxy error's text now reaches the 500 log
+    // beside the named failure that wraps it.
+    const galaxyError = Object.assign(new Error('[GET] "/api/histories/hid": 502 Bad Gateway'), { statusCode: 502 })
+    expect(() => toHttpError(
+      event,
+      Cause.fail(new CarryingError({ message: 'Error getting history hid', cause: galaxyError })),
+      'galaxy histories',
+    )).toThrow()
+
+    const [, context] = vi.mocked(requestLog.error).mock.calls[0] as [string, { cause: string }]
+    expect(context.cause).toContain('CarryingError: Error getting history hid')
+    expect(context.cause).toMatch(/\[cause\]: Error: \[GET\] "\/api\/histories\/hid": 502 Bad Gateway/)
   })
 
   it('keeps the extra context a handler attaches to its 500 log', () => {
@@ -234,7 +251,7 @@ describe('toHttpError', () => {
     // and a defect together. Answering the failure's mapped status would drop
     // the defect on the floor, which is the loss this helper exists to stop,
     // so the bug wins and the whole cause is logged.
-    const cause = Cause.sequential(
+    const cause = Cause.combine(
       Cause.fail(new NotFoundError({ message: 'Analysis not found' })),
       Cause.die(new TypeError('discard failed')),
     )
@@ -251,9 +268,12 @@ describe('toHttpError', () => {
   it('rethrows an interruption and logs nothing', () => {
     // An aborted request has nobody left to answer, and giving up is not a
     // fault: there is no status worth inventing and nothing worth recording.
-    const thrown = thrownBy(() => toHttpError(event, Cause.interrupt(FiberId.none), 'galaxy histories'))
+    const thrown = thrownBy(() => toHttpError(event, Cause.interrupt(), 'galaxy histories'))
 
-    expect(Cause.isInterruptedException(thrown)).toBe(true)
+    // v4 squashes a cause holding interruptions alone to this plain Error;
+    // v3 threw an `InterruptedException`, which v4 no longer has.
+    expect(thrown).toBeInstanceOf(Error)
+    expect(thrown).toHaveProperty('message', 'All fibers interrupted without error')
     expect(thrown).not.toHaveProperty('statusCode')
     expect(requestLog.error).not.toHaveBeenCalled()
   })
@@ -261,9 +281,9 @@ describe('toHttpError', () => {
   it('answers the failure an interrupted fiber carries, rather than the interruption', () => {
     // Interruption after a real failure is still a real failure: something
     // named it before the fiber went away, and the caller may still be there.
-    const cause = Cause.sequential(
+    const cause = Cause.combine(
       Cause.fail(new NotFoundError({ message: 'Analysis not found' })),
-      Cause.interrupt(FiberId.none),
+      Cause.interrupt(),
     )
 
     expect(() => toHttpError(event, cause, 'sync analysis', { statuses: { NotFoundError: 404 } }))

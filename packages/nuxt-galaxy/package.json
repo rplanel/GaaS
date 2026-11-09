@@ -65,6 +65,7 @@
     "drizzle:migrate": "pnpm drizzle-kit migrate"
   },
   "peerDependencies": {
+    "effect": "catalog:",
     "h3": "catalog:"
   },
   "dependencies": {
@@ -79,7 +80,6 @@
     "d3-dsv": "catalog:dataviz",
     "defu": "catalog:",
     "drizzle-orm": "catalog:",
-    "effect": "catalog:",
     "evlog": "catalog:",
     "jwt-decode": "catalog:",
     "postgres": "catalog:",
@@ -95,6 +95,7 @@
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:testing",
     "@vue/test-utils": "catalog:testing",
+    "effect": "catalog:",
     "eslint": "catalog:",
     "h3": "catalog:",
     "happy-dom": "catalog:testing",

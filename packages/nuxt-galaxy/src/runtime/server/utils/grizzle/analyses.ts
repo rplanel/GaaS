@@ -1,5 +1,4 @@
 import type { GalaxyInvocation, GalaxyWorkflowInput, GalaxyWorkflowParameters } from 'blendtype'
-import type { Context } from 'effect'
 import type { NewAnalysis } from '../../../types/nuxt-galaxy'
 import type { AnalysisDatamap } from '../analysisBody'
 import type { WorkflowSnapshot } from './analysisMonitoring'
@@ -191,7 +190,7 @@ export function insertAnalysis(analysis: NewAnalysis, workflowSnapshot?: Workflo
           workflowSnapshot,
           tx,
         ).pipe(
-          Effect.provideService(Drizzle, tx as unknown as Context.Tag.Service<typeof Drizzle>),
+          Effect.provideService(Drizzle, tx as unknown as Drizzle['Service']),
           Effect.runPromise,
         )
         return inserted

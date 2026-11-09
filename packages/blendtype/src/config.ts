@@ -8,7 +8,7 @@ export interface BlendTypeConfigImpl {
    * (#238). When set, `galaxyCall` wraps the call with `Effect.timeout`:
    * the interruption aborts the call's HTTP request through the signal
    * Effect hands a running `tryPromise`, and the call fails with the
-   * operation's own domain error, the `TimeoutException` as its cause.
+   * operation's own domain error, the `TimeoutError` as its cause.
    *
    * A value that is not a positive finite number — `0`, a negative number,
    * `NaN` — reads as no limit, ofetch's own convention for `timeout` (R7
@@ -31,7 +31,7 @@ export class NoConfigError extends Data.TaggedError('NoConfigError')<{
   readonly message: string
 }> {}
 
-export class BlendTypeConfig extends Context.Tag('blendtype/BlendTypeConfig')<BlendTypeConfig, BlendTypeConfigImpl>() {}
+export class BlendTypeConfig extends Context.Service<BlendTypeConfig, BlendTypeConfigImpl>()('blendtype/BlendTypeConfig') {}
 
 export function makeConfigLayer(config: BlendTypeConfigImpl) {
   return Layer.effect(

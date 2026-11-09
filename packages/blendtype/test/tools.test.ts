@@ -1,6 +1,7 @@
 import { Effect, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { ToolError } from '../src/errors'
+import { GalaxyServiceUnavailable } from '../src/galaxy'
 import { getTool, getToolEffect } from '../src/tools'
 import {
   createFailureLayer,
@@ -10,7 +11,6 @@ import {
   createUrlTrackingLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   HTTP_STATUS_CODES,
   mockComplexTool,
   mockGalaxyTool,
@@ -233,8 +233,7 @@ describe('getTool (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 
@@ -244,9 +243,8 @@ describe('getTool (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect(inner).toBeInstanceOf(ToolError)
-      expect((inner as ToolError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
+      expect(error).toBeInstanceOf(ToolError)
+      expect((error as ToolError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
     }
   })
 })

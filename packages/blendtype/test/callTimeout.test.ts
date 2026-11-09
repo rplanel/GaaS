@@ -1,4 +1,3 @@
-import type { Context } from 'effect'
 import type { GalaxyFetch } from '../src/galaxy'
 import { Cause, Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
@@ -16,7 +15,7 @@ import { createRequestHoldingLayer, mockGalaxyVersion } from './fixtures'
 
 const callTimeoutMs = 50
 
-type GalaxyFetchService = Context.Tag.Service<typeof GalaxyFetchTag>
+type GalaxyFetchService = GalaxyFetchTag['Service']
 
 /** A GalaxyFetch stand-in that answers every request after `delayMs`. */
 function slowLayer(delayMs: number): Layer.Layer<GalaxyFetch> {
@@ -47,7 +46,7 @@ describe('a call with callTimeoutMs', () => {
     const error = Cause.squash((exit as Exclude<typeof exit, { _tag: 'Success' }>).cause)
     expect(error).toBeInstanceOf(GalaxyApiError)
     expect((error as GalaxyApiError).message).toContain('Galaxy did not answer within')
-    expect(Cause.isTimeoutException((error as GalaxyApiError).cause)).toBe(true)
+    expect(Cause.isTimeoutError((error as GalaxyApiError).cause)).toBe(true)
     // The limit was the config's.
     expect(Date.now() - started).toBeGreaterThanOrEqual(callTimeoutMs)
     // Effect's interruption aborted the held HTTP request instead of

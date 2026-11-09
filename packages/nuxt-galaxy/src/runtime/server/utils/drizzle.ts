@@ -33,9 +33,9 @@ export function useDrizzle(): ReturnType<typeof drizzle> {
   return db
 }
 
-export class Drizzle extends Context.Tag('nuxt-galaxy/Drizzle')<
+export class Drizzle extends Context.Service<
   Drizzle,
   ReturnType<typeof drizzle>
->() {
+>()('nuxt-galaxy/Drizzle') {
   static readonly layer = Layer.sync(Drizzle, useDrizzle)
 }

@@ -1,6 +1,6 @@
 import type { InvocationJobsSummary } from 'blendtype'
 import { and, eq } from 'drizzle-orm'
-import { Effect, Exit } from 'effect'
+import { Cause, Effect, Exit, Option } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { analysisMonitoring } from '../../../../src/runtime/server/db/schema/galaxy/analysisMonitoring'
 import {
@@ -700,14 +700,10 @@ describe('getWorkflowUsage boundary and error paths', () => {
     if (!Exit.isFailure(exit)) {
       return
     }
-    if (exit.cause._tag === 'Fail') {
-      expect(exit.cause.error).toBeInstanceOf(GetWorkflowUsageError)
-      expect((exit.cause.error as GetWorkflowUsageError)._tag).toBe('GetWorkflowUsageError')
-      expect((exit.cause.error as GetWorkflowUsageError).message).toContain('boom')
-    }
-    else {
-      throw new Error(`Unexpected cause: ${exit.cause._tag}`)
-    }
+    const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+    expect(error).toBeInstanceOf(GetWorkflowUsageError)
+    expect(error?._tag).toBe('GetWorkflowUsageError')
+    expect(error?.message).toContain('boom')
   })
 
   it('returns deep-equal, identically ordered arrays across repeated calls', async () => {

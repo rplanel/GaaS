@@ -42,7 +42,7 @@ export function uploadWithTus(
   apiKey: string,
   chunkSize: number = 10485760,
 ): Effect.Effect<TusUploadResult, TusUploadError> {
-  return Effect.async((resume) => {
+  return Effect.callback<TusUploadResult, TusUploadError>((resume) => {
     let retries = 0
     const upload = new tus.Upload(source, {
       endpoint: tusEndpoint,
@@ -322,7 +322,7 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
         }),
     ).pipe(
       Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromBufferEffect] uploaded file to history')),
-      Effect.catchAll((error) => {
+      Effect.catch((error) => {
         return deleteHistoryEffect(historyId).pipe(
           Effect.flatMap(() => Effect.fail(error)),
         )
@@ -382,7 +382,7 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
         }),
     ).pipe(
       Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromUrlEffect] uploaded file to history')),
-      Effect.catchAll((error) => {
+      Effect.catch((error) => {
         return deleteHistoryEffect(historyId).pipe(
           Effect.flatMap(() => Effect.fail(error)),
         )
@@ -446,7 +446,7 @@ export function downloadDataset(historyId: string, datasetId: string, layer: Lay
  */
 export function downloadDatasetStream(historyId: string, datasetId: string, layer: Layer.Layer<GalaxyFetch>) {
   return Effect.flatMap(Scope.make(), scope =>
-    downloadDatasetStreamEffect(historyId, datasetId).pipe(Scope.extend(scope))).pipe(
+    downloadDatasetStreamEffect(historyId, datasetId).pipe(Scope.provide(scope))).pipe(
     toGalaxyServiceUnavailable,
     Effect.provide(layer),
     Effect.runPromise,
@@ -460,7 +460,7 @@ export function downloadDatasetStream(historyId: string, datasetId: string, laye
  * closes, since closing it aborts the request, as an interrupted reader —
  * one past its time limit, one shut down — must. With `callTimeoutMs` set,
  * a body that sends nothing for that long fails the stream with a
- * `HistoryError`, its cause the `TimeoutException`, as a download whose
+ * `HistoryError`, its cause the `TimeoutError`, as a download whose
  * headers never come fails the effect; a body that keeps sending is never
  * cut off.
  *

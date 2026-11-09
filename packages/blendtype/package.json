@@ -40,9 +40,11 @@
     "typecheck": "tsc --noEmit --skipLibCheck",
     "cleandep": "rm -rf node_modules dist"
   },
+  "peerDependencies": {
+    "effect": "catalog:"
+  },
   "dependencies": {
     "dotenv": "catalog:",
-    "effect": "catalog:",
     "ofetch": "catalog:",
     "tus-js-client": "catalog:",
     "ufo": "catalog:",
@@ -53,6 +55,7 @@
     "@types/tus-js-client": "catalog:",
     "@vue/compiler-core": "catalog:",
     "automd": "catalog:",
+    "effect": "catalog:",
     "esbuild": "catalog:",
     "eslint": "catalog:",
     "eslint-config-unjs": "catalog:",

@@ -78,7 +78,7 @@ function alwaysUnavailable() {
 /** How many times the operation sent its first request. */
 async function requestsSentFor(operation: Operation): Promise<number> {
   const fetch = alwaysUnavailable()
-  await Effect.runPromise(operation.pipe(Effect.provide(fetch.layer), Effect.either))
+  await Effect.runPromise(operation.pipe(Effect.provide(fetch.layer), Effect.result))
   const [first] = fetch.requests
   return fetch.requests.filter(request => request === first).length
 }
@@ -118,7 +118,7 @@ function datasetDescribedButDisplayRefused(statusCode: number) {
  */
 async function displayRequestsSentFor(operation: Operation, statusCode: number): Promise<number> {
   const fetch = datasetDescribedButDisplayRefused(statusCode)
-  await Effect.runPromise(operation.pipe(Effect.provide(fetch.layer), Effect.either))
+  await Effect.runPromise(operation.pipe(Effect.provide(fetch.layer), Effect.result))
   return fetch.requests.filter(request => request.endsWith('/display')).length
 }
 
@@ -137,18 +137,17 @@ describe('a download sends its display request once on a 404, which the retry po
 /**
  * The waits the default policy makes between those attempts, pinned. The
  * counts above pass while every wait is 0 ms or while the waits move to
- * another shape, so only the waits say either happened. What the bump
- * (#249) must do on purpose is rewrite this policy's
- * `Schedule.intersect(recurs(3))` — v4 has no `intersect`; the decided
- * form is `Schedule.max` of the exponential and `recurs(3)` (the research
- * note, §2.2) — and a rewrite that loses the waits, or doubles them, shows
- * up here. The bounds sit around the nominal 100/200/400 ms with room for
- * a loaded machine's overshoot (measured 106/202/404 in the note); a 0 ms
- * wait fails every lower bound; the first upper bound fails a tripled base
- * (300 ms) and any constant wait over 250 ms, so no schedule of one wait
- * length can pass it together with the third's 350 lower bound; the third
- * wait's upper bound fails a doubled base (800 ms) or a factor of 3
- * (900 ms).
+ * another shape, so only the waits say either happened. The v4 bump (#249)
+ * rewrote this policy's `Schedule.intersect(recurs(3))` — v4 has no
+ * `intersect` — as `Schedule.max` of the exponential and `recurs(3)` (the
+ * research note, §2.2), and these waits are what show it kept them; a
+ * rewrite that loses the waits, or doubles them, shows up here. The bounds
+ * sit around the nominal 100/200/400 ms with room for a loaded machine's
+ * overshoot (measured 106/202/404 in the note); a 0 ms wait fails every
+ * lower bound; the first upper bound fails a tripled base (300 ms) and any
+ * constant wait over 250 ms, so no schedule of one wait length can pass it
+ * together with the third's 350 lower bound; the third wait's upper bound
+ * fails a doubled base (800 ms) or a factor of 3 (900 ms).
  */
 describe('the default policy waits before each retry', () => {
   it('a read waits about 100, 200 and 400 ms between its four sends', async () => {
@@ -161,7 +160,7 @@ describe('the default policy waits before each retry', () => {
       }) as unknown as typeof GalaxyFetchTag.Service,
     )
 
-    await Effect.runPromise(getVersionEffect.pipe(Effect.provide(layer), Effect.either))
+    await Effect.runPromise(getVersionEffect.pipe(Effect.provide(layer), Effect.result))
 
     expect(sentAt).toHaveLength(4)
     const waits = sentAt.slice(1).map((sent, index) => sent - sentAt[index]!)

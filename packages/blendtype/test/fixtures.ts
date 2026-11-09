@@ -1,6 +1,6 @@
-import type { Context } from 'effect'
+import type { LogLevel } from 'effect'
 import type { GalaxyDataset, GalaxyHistoryDetailed, GalaxyInvocation, GalaxyTool, GalaxyVersion, GalaxyWorkflow, GalaxyWorkflowsItem, HistoryStateDetails, HistoryStateIds, InvocationJobsSummary, ShowFullJobResponse } from '../src/types'
-import { Cause, Effect, Exit, HashMap, Layer, Logger, LogLevel } from 'effect'
+import { Cause, Effect, Exit, Layer, Logger, Option, References } from 'effect'
 import { GalaxyFetch } from '../src/galaxy'
 
 // ============================================================================
@@ -223,7 +223,7 @@ export const mockGalaxyVersion: GalaxyVersion = {
 /**
  * Type alias for the GalaxyFetch service
  */
-type GalaxyFetchService = Context.Tag.Service<GalaxyFetch>
+type GalaxyFetchService = GalaxyFetch['Service']
 
 /**
  * Creates a mock GalaxyFetch layer that returns a successful response.
@@ -273,13 +273,29 @@ export function createHttpErrorLayer(
 }
 
 /**
+ * A captured line's level in capitals (`INFO`, `WARN`), which is how the
+ * tests have always written it: v3 named a level by such a label, v4 by
+ * the string `'Info'`.
+ */
+const LOG_LEVEL_LABELS: Record<LogLevel.LogLevel, Uppercase<LogLevel.LogLevel>> = {
+  All: 'ALL',
+  Fatal: 'FATAL',
+  Error: 'ERROR',
+  Warn: 'WARN',
+  Info: 'INFO',
+  Debug: 'DEBUG',
+  Trace: 'TRACE',
+  None: 'NONE',
+}
+
+/**
  * Creates a test layer that captures all log output at Debug level and above.
  * Pushes formatted strings `[LEVEL] message key=value ...` into the provided array.
  */
 export function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
-  const logger = Logger.make(({ logLevel, message, annotations }) => {
-    const level = logLevel.label
-    const annotationString = HashMap.toEntries(annotations)
+  const logger = Logger.make(({ logLevel, message, fiber }) => {
+    const level = LOG_LEVEL_LABELS[logLevel]
+    const annotationString = Object.entries(fiber.getRef(References.CurrentLogAnnotations))
       .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
       .join(' ')
     const formatted = annotationString.length > 0
@@ -288,14 +304,20 @@ export function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
     messages.push(formatted)
   })
 
-  return Logger.replace(Logger.defaultLogger, logger).pipe(
-    Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
+  return debugLoggerLayer(logger)
+}
+
+/** The logger as the only one, with debug entries let through. */
+function debugLoggerLayer(logger: Logger.Logger<unknown, void>): Layer.Layer<never> {
+  return Layer.merge(
+    Logger.layer([logger]),
+    Layer.succeed(References.MinimumLogLevel, 'Debug'),
   )
 }
 
 /** One entry captured by {@link createLogEntryCaptureLayer}. */
 export interface CapturedLogEntry {
-  level: LogLevel.LogLevel['label']
+  level: Uppercase<LogLevel.LogLevel>
   message: string
   annotations: Record<string, unknown>
   /** The pretty cause, only when the line was logged with a non-empty one. */
@@ -309,18 +331,16 @@ export interface CapturedLogEntry {
  * when you want the rendered line instead.
  */
 export function createLogEntryCaptureLayer(entries: CapturedLogEntry[]): Layer.Layer<never> {
-  const logger = Logger.make(({ logLevel, message, annotations, cause }) => {
+  const logger = Logger.make(({ logLevel, message, fiber, cause }) => {
     entries.push({
-      level: logLevel.label,
+      level: LOG_LEVEL_LABELS[logLevel],
       message: Array.isArray(message) ? message.map(String).join(' ') : String(message),
-      annotations: Object.fromEntries(HashMap.toEntries(annotations)),
-      ...(Cause.isEmpty(cause) ? {} : { cause: Cause.pretty(cause) }),
+      annotations: { ...fiber.getRef(References.CurrentLogAnnotations) },
+      ...(cause.reasons.length === 0 ? {} : { cause: Cause.pretty(cause) }),
     })
   })
 
-  return Logger.replace(Logger.defaultLogger, logger).pipe(
-    Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
-  )
+  return debugLoggerLayer(logger)
 }
 
 /** The options an effect handed to `$fetch`, as far as tests read them. */
@@ -420,14 +440,17 @@ export function expectFailure<E, A>(
   if (Exit.isSuccess(exit)) {
     throw new Error('Expected failure but got success')
   }
-  if (exit.cause._tag === 'Fail') {
-    assertionFn(exit.cause.error)
+  // One reason, as v3's lone `Fail` or `Die` node: a cause that holds
+  // more than one is not what these tests expect.
+  const reason = exit.cause.reasons.length === 1 ? exit.cause.reasons[0] : undefined
+  if (reason && Cause.isFailReason(reason)) {
+    assertionFn(reason.error)
   }
-  else if (exit.cause._tag === 'Die') {
-    throw new Error(`Effect died with defect: ${exit.cause.defect}`)
+  else if (reason && Cause.isDieReason(reason)) {
+    throw new Error(`Effect died with defect: ${reason.defect}`)
   }
   else {
-    throw new Error(`Unexpected cause: ${exit.cause._tag}`)
+    throw new Error(`Unexpected cause: ${Cause.pretty(exit.cause)}`)
   }
 }
 
@@ -440,32 +463,15 @@ export function expectSuccess<E, A>(
 ): void {
   if (Exit.isFailure(exit)) {
     const error = Exit.match(exit, {
-      onFailure: cause =>
-        cause._tag === 'Fail'
-          ? cause.error
-          : new Error(`Unexpected cause: ${cause._tag}`),
+      onFailure: cause => Option.getOrElse(
+        Cause.findErrorOption(cause),
+        () => new Error(`Unexpected cause: ${Cause.pretty(cause)}`),
+      ),
       onSuccess: () => undefined,
     })
     throw new Error(`Expected success but got failure: ${error}`)
   }
   assertionFn(exit.value)
-}
-
-/**
- * Extracts the inner error from a FiberFailure thrown by Effect.runPromise.
- *
- * Effect.runPromise wraps errors in FiberFailure, so `instanceof` checks
- * and `_tag` access on the raw caught error won't match the original error type.
- * Use this helper in Promise wrapper tests to unwrap the original error.
- */
-export function extractFiberFailure(error: unknown): unknown {
-  if (error && typeof error === 'object') {
-    const cause = (error as any)[Symbol.for('effect/Runtime/FiberFailure/Cause')]
-    if (cause?._tag === 'Fail') {
-      return cause.error
-    }
-  }
-  return error
 }
 
 // ============================================================================

@@ -1,11 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { GalaxyDataset, GalaxyHistoryDetailed, GalaxyInvocation, GalaxyVersion, GalaxyWorkflow, GalaxyWorkflowExport, InvocationJobsSummary, ShowFullJobResponse } from 'blendtype'
-import type { Context } from 'effect'
+import type { LogLevel } from 'effect'
 import type { EventHandlerRequest, H3Event } from 'h3'
 import type { Mock } from 'vitest'
 import type { Database } from '../../src/runtime/types/database'
 import { GalaxyApiError, GalaxyFetch } from 'blendtype'
-import { Effect, Exit, Layer } from 'effect'
+import { Cause, Effect, Exit, Layer, Logger, References } from 'effect'
 import { expect, vi } from 'vitest'
 import { Drizzle } from '../../src/runtime/server/utils/drizzle'
 import { ServerSupabaseClaims, ServerSupabaseClient } from '../../src/runtime/server/utils/grizzle/supabase'
@@ -278,7 +278,7 @@ export const mockSupabaseUser = {
 // Mock Layer Factories
 // ============================================================================
 
-type GalaxyFetchService = Context.Tag.Service<typeof GalaxyFetch>
+type GalaxyFetchService = GalaxyFetch['Service']
 
 /**
  * Creates a mock GalaxyFetch layer that returns a configured response.
@@ -1041,15 +1041,64 @@ export function expectFailure<E, A>(
   if (Exit.isSuccess(exit)) {
     throw new Error('Expected failure but got success')
   }
-  if (exit.cause._tag === 'Fail') {
-    assertionFn(exit.cause.error)
+  // One reason, as v3's lone `Fail` or `Die` node: a cause that holds
+  // more than one is not what these tests expect.
+  const reason = exit.cause.reasons.length === 1 ? exit.cause.reasons[0] : undefined
+  if (reason && Cause.isFailReason(reason)) {
+    assertionFn(reason.error)
   }
-  else if (exit.cause._tag === 'Die') {
-    throw new Error(`Effect died with defect: ${exit.cause.defect}`)
+  else if (reason && Cause.isDieReason(reason)) {
+    throw new Error(`Effect died with defect: ${reason.defect}`)
   }
   else {
-    throw new Error(`Unexpected cause: ${exit.cause._tag}`)
+    throw new Error(`Unexpected cause: ${Cause.pretty(exit.cause)}`)
   }
+}
+
+/**
+ * A captured line's level in capitals (`INFO`, `WARN`), as the tests have
+ * always written it: v3 named a level by such a label, v4 by `'Info'`.
+ */
+const LOG_LEVEL_LABELS: Record<LogLevel.LogLevel, Uppercase<LogLevel.LogLevel>> = {
+  All: 'ALL',
+  Fatal: 'FATAL',
+  Error: 'ERROR',
+  Warn: 'WARN',
+  Info: 'INFO',
+  Debug: 'DEBUG',
+  Trace: 'TRACE',
+  None: 'NONE',
+}
+
+/**
+ * Every log line a run wrote, at debug level and above, captured in place of
+ * the default logger as `[LEVEL] message key=value …`.
+ */
+export function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
+  const logger = Logger.make(({ logLevel, message, fiber }) => {
+    const messageString = (Array.isArray(message) ? message : [message])
+      .map(part => typeof part === 'string' ? part : JSON.stringify(part))
+      .join(' ')
+    const annotationString = Object.entries(fiber.getRef(References.CurrentLogAnnotations))
+      .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+      .join(' ')
+    messages.push(annotationString.length > 0
+      ? `[${LOG_LEVEL_LABELS[logLevel]}] ${messageString} ${annotationString}`
+      : `[${LOG_LEVEL_LABELS[logLevel]}] ${messageString}`)
+  })
+
+  return Layer.merge(
+    Logger.layer([logger]),
+    Layer.succeed(References.MinimumLogLevel, 'Debug'),
+  )
+}
+
+/**
+ * The context {@link createLogCaptureLayer} builds, for code that runs an
+ * effect from a plain callback with `Effect.runSyncWith`.
+ */
+export function createLogCaptureContext(messages: string[]) {
+  return Effect.runSync(Effect.context<never>().pipe(Effect.provide(createLogCaptureLayer(messages))))
 }
 
 /**

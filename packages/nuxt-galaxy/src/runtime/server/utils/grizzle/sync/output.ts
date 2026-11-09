@@ -103,7 +103,7 @@ export function syncOutputDatasetEffect(
       .pipe(
         Effect.mapError(error =>
           // The cause rides along: a timed-out Galaxy call keeps its
-          // `TimeoutException` under the domain error, and the backoff
+          // `TimeoutError` under the domain error, and the backoff
           // decision walks that chain (#238).
           new SyncOutputError({
             message: `Failed to fetch dataset from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
@@ -125,7 +125,7 @@ export function syncOutputDatasetEffect(
 
     if (isTerminalOk) {
       const downloadResult = yield* Effect.gen(function* () {
-        const runtime = yield* Effect.runtime()
+        const context = yield* Effect.context()
         yield* Effect.logDebug('dataset download started', {
           analysisId,
           ownerId,
@@ -144,7 +144,7 @@ export function syncOutputDatasetEffect(
             ),
             Effect.mapError(error =>
               // The cause rides along, as above: a timed-out download
-              // keeps its `TimeoutException` under the domain error (#238).
+              // keeps its `TimeoutError` under the domain error (#238).
               new SyncOutputError({
                 message: `Failed to download dataset stream from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
                 cause: error,
@@ -170,10 +170,10 @@ export function syncOutputDatasetEffect(
           // The upload reads the download as its body, and answers only its
           // own failure ("fetch failed") when the download fails under it.
           // The download's error says why — a body that sent nothing past
-          // the call limit keeps its `TimeoutException`, which the backoff
+          // the call limit keeps its `TimeoutError`, which the backoff
           // decision walks to (#238) — so it is the one this fails with.
           let downloadFailure: { readonly error: unknown } | undefined
-          const loggedStream = logStreamBytes(stream, runtime, historyGalaxyId, galaxyDatasetId, (error) => {
+          const loggedStream = logStreamBytes(stream, context, historyGalaxyId, galaxyDatasetId, (error) => {
             downloadFailure = { error }
           })
           const uploaded = yield* uploadStreamToStorage(supabase, path, loggedStream).pipe(
