@@ -4,6 +4,7 @@ import { Context, Data, Effect, Layer, Schedule } from 'effect'
 import { $fetch } from 'ofetch'
 import { BlendTypeConfig, makeConfigLayer, NoConfigError } from './config'
 import { extractStatusCode, formatErrorMessage, GalaxyApiError } from './errors'
+import { galaxyCall } from './galaxyCall'
 
 /**
  * GalaxyFetch is a service that provides a fetch function that is configured with the Galaxy API key.
@@ -153,10 +154,10 @@ export function createHttpError(
 
 export const getVersionEffect = Effect.gen(function* () {
   const fetchApi = yield* GalaxyFetch
-  return yield* Effect.tryPromise({
-    try: () => fetchApi<GalaxyVersion>('/api/version'),
-    catch: caughtError => createHttpError(caughtError, 'version'),
-  })
+  return yield* galaxyCall(
+    signal => fetchApi<GalaxyVersion>('/api/version', { signal }),
+    caughtError => createHttpError(caughtError, 'version'),
+  )
 }).pipe(withRetry)
 
 /**

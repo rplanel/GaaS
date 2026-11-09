@@ -3,6 +3,7 @@ import type { GalaxyBooleanToolParameter, GalaxyTool } from './types'
 import { Effect } from 'effect'
 import { extractStatusCode, formatErrorMessage, ToolError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
+import { galaxyCall } from './galaxyCall'
 
 /**
  * Retrieves a tool by ID and version using Effect-based error handling.
@@ -37,21 +38,21 @@ import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
 export function getToolEffect(toolId: string, version: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const tool = Effect.tryPromise({
-      try: () => fetchApi<GalaxyTool>(
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyTool>(
         `api/tools/${toolId}?io_details=true&tool_version=${encodeURIComponent(version)}`,
         {
           method: 'GET',
+          signal,
         },
       ),
-      catch: caughtError => new ToolError({
+      caughtError => new ToolError({
         message: formatErrorMessage('tool', toolId, 'Error getting', caughtError),
         toolId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* tool
+    )
   }).pipe(withRetry)
 }
 

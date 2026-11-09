@@ -3,6 +3,7 @@ import type { GalaxyInvoke, GalaxyWorkflow, GalaxyWorkflowInput, GalaxyWorkflowP
 import { Effect } from 'effect'
 import { extractStatusCode, formatErrorMessage, WorkflowError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
+import { galaxyCall } from './galaxyCall'
 import { galaxyWorkflowExportSchema } from './types'
 
 /**
@@ -17,22 +18,22 @@ import { galaxyWorkflowExportSchema } from './types'
 export function getWorkflowEffect(workflowId: string, revision?: number) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const workflow = Effect.tryPromise({
-      try: () => fetchApi<GalaxyWorkflow>(
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyWorkflow>(
         `api/workflows/${workflowId}`,
         {
           method: 'GET',
+          signal,
           ...(revision === undefined ? {} : { query: { version: revision } }),
         },
       ),
-      catch: caughtError => new WorkflowError({
+      caughtError => new WorkflowError({
         message: formatErrorMessage('workflow', workflowId, 'Error getting', caughtError),
         workflowId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* workflow
+    )
   }).pipe(withRetry)
 }
 
@@ -56,8 +57,8 @@ export function getWorkflow(workflowId: string, layer: Layer.Layer<GalaxyFetch>,
 export function exportWorkflowEffect(workflowId: string, style: 'export' | 'run' | 'editor' | 'instance' = 'export', revision?: number) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const workflowEffect = Effect.tryPromise({
-      try: () => fetchApi<rawGalaxyWorkflowExport>(
+    const workflow = yield* galaxyCall(
+      signal => fetchApi<rawGalaxyWorkflowExport>(
         `api/workflows/${workflowId}/download?style=${style}${revision === undefined ? '' : `&version=${revision}`}`,
         {
           credentials: 'include',
@@ -65,16 +66,16 @@ export function exportWorkflowEffect(workflowId: string, style: 'export' | 'run'
             accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
           },
           method: 'GET',
+          signal,
         },
       ),
-      catch: caughtError => new WorkflowError({
+      caughtError => new WorkflowError({
         message: formatErrorMessage('workflow', workflowId, 'Error exporting', caughtError),
         workflowId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    const workflow = yield* workflowEffect
+    )
     return yield* Effect.try({
       try: () => galaxyWorkflowExportSchema.loose().parse(workflow),
       catch: cause => new WorkflowError({
@@ -116,20 +117,21 @@ export interface GetWorkflowsOptions {
 export function getWorkflowsEffect(options: GetWorkflowsOptions = {}) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const list = (query?: { show_hidden: true }) => Effect.tryPromise({
-      try: () => fetchApi<GalaxyWorkflowsItem[]>(
+    const list = (query?: { show_hidden: true }) => galaxyCall(
+      signal => fetchApi<GalaxyWorkflowsItem[]>(
         'api/workflows',
         {
           method: 'GET',
+          signal,
           ...(query === undefined ? {} : { query }),
         },
       ),
-      catch: caughtError => new WorkflowError({
+      caughtError => new WorkflowError({
         message: formatErrorMessage('workflows', undefined, 'Error getting', caughtError),
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
+    )
     if (!options.includeHidden) {
       return yield* list()
     }
@@ -157,21 +159,21 @@ export function getWorkflows(layer: Layer.Layer<GalaxyFetch>, options: GetWorkfl
 export function getWorkflowRevisionsEffect(workflowId: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const revisions = Effect.tryPromise({
-      try: () => fetchApi<GalaxyWorkflowRevision[]>(
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyWorkflowRevision[]>(
         `api/workflows/${workflowId}/versions`,
         {
           method: 'GET',
+          signal,
         },
       ),
-      catch: caughtError => new WorkflowError({
+      caughtError => new WorkflowError({
         message: formatErrorMessage('workflow', workflowId, 'Error listing the revisions of', caughtError),
         workflowId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* revisions
+    )
   }).pipe(withRetry)
 }
 
@@ -196,11 +198,12 @@ export function getWorkflowRevisions(workflowId: string, layer: Layer.Layer<Gala
 export function invokeWorkflowEffect(historyGalaxyId: string, workflowId: string, inputs: GalaxyWorkflowInput, parameters: GalaxyWorkflowParameters, revision?: number) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const workflow = Effect.tryPromise({
-      try: () => fetchApi<GalaxyInvoke>(
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyInvoke>(
         `api/workflows/${workflowId}/invocations`,
         {
           method: 'POST',
+          signal,
           body: {
             history_id: historyGalaxyId,
             inputs,
@@ -209,14 +212,13 @@ export function invokeWorkflowEffect(historyGalaxyId: string, workflowId: string
           },
         },
       ),
-      catch: caughtError => new WorkflowError({
+      caughtError => new WorkflowError({
         message: formatErrorMessage('workflow', workflowId, 'Error invoking', caughtError),
         workflowId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* workflow
+    )
   })
 }
 

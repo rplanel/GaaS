@@ -2,12 +2,13 @@ import type { Layer } from 'effect'
 import type { Buffer } from 'node:buffer'
 import type { BlendTypeLogLevel } from './logger'
 import type { GalaxyHistoryDetailed, GalaxyUploadedDataset } from './types'
-import { Console, Data, Effect } from 'effect'
+import { Data, Effect } from 'effect'
 import * as tus from 'tus-js-client'
 import { BlendTypeConfig } from './config'
 import { getDatasetEffect } from './datasets'
 import { extractStatusCode, formatErrorMessage, HistoryError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
+import { galaxyCall } from './galaxyCall'
 import { blendTypeLog } from './logger'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
@@ -56,14 +57,14 @@ export function uploadWithTus(
 export function createHistoryEffect(name: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const history = Effect.tryPromise({
-      try: () =>
-        fetchApi<GalaxyHistoryDetailed>('api/histories', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: `name=${name}`,
-        }),
-      catch: caughtError =>
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyHistoryDetailed>('api/histories', {
+        method: 'POST',
+        signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `name=${name}`,
+      }),
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage(
             'history',
@@ -74,8 +75,7 @@ export function createHistoryEffect(name: string) {
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-    })
-    return yield* history
+    )
   })
 }
 
@@ -90,12 +90,12 @@ export function createHistory(name: string, layer: Layer.Layer<GalaxyFetch>) {
 export function getHistoryEffect(historyId: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const histories = Effect.tryPromise({
-      try: () =>
-        fetchApi<GalaxyHistoryDetailed>(`api/histories/${historyId}`, {
-          method: 'GET',
-        }),
-      catch: caughtError =>
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyHistoryDetailed>(`api/histories/${historyId}`, {
+        method: 'GET',
+        signal,
+      }),
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage(
             'history',
@@ -107,8 +107,7 @@ export function getHistoryEffect(historyId: string) {
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-    })
-    return yield* histories
+    )
   }).pipe(withRetry)
 }
 
@@ -123,12 +122,12 @@ export function getHistory(historyId: string, layer: Layer.Layer<GalaxyFetch>) {
 export function getHistoriesEffect() {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const histories = Effect.tryPromise({
-      try: () =>
-        fetchApi<GalaxyHistoryDetailed[]>('api/histories', {
-          method: 'GET',
-        }),
-      catch: caughtError =>
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyHistoryDetailed[]>('api/histories', {
+        method: 'GET',
+        signal,
+      }),
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage(
             'histories',
@@ -139,8 +138,7 @@ export function getHistoriesEffect() {
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-    })
-    return yield* histories
+    )
   }).pipe(withRetry)
 }
 
@@ -155,13 +153,13 @@ export function getHistories(layer: Layer.Layer<GalaxyFetch>) {
 export function deleteHistoryEffect(historyId: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const history = Effect.tryPromise({
-      try: () =>
-        fetchApi<GalaxyHistoryDetailed>(`api/histories/${historyId}`, {
-          method: 'DELETE',
-          body: { purge: true },
-        }),
-      catch: caughtError =>
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyHistoryDetailed>(`api/histories/${historyId}`, {
+        method: 'DELETE',
+        signal,
+        body: { purge: true },
+      }),
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage(
             'history',
@@ -173,9 +171,13 @@ export function deleteHistoryEffect(historyId: string) {
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-    })
-    return yield* history.pipe(
-      Effect.tap(() => Console.log(`Deleted history ${historyId}`)),
+    ).pipe(
+      Effect.tap(() =>
+        blendTypeLog('info', `[deleteHistoryEffect] deleted history ${historyId}`, {
+          historyId,
+          function: 'deleteHistoryEffect',
+        }),
+      ),
     )
   })
 }
@@ -219,8 +221,10 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       name,
     }
 
-    yield* Console.log(
-      `Starting TUS upload for ${name} to history ${historyId}`,
+    yield* blendTypeLog(
+      'info',
+      `[uploadFileToHistoryFromBufferEffect] starting TUS upload for ${name}`,
+      { historyId, name, function: 'uploadFileToHistoryFromBufferEffect' },
     )
 
     // Perform TUS chunked upload
@@ -231,7 +235,11 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       config.apiKey,
     )
 
-    yield* Console.log(`TUS upload complete, session_id: ${sessionId}`)
+    yield* blendTypeLog(
+      'info',
+      `[uploadFileToHistoryFromBufferEffect] TUS upload complete`,
+      { historyId, name, sessionId, function: 'uploadFileToHistoryFromBufferEffect' },
+    )
 
     // Submit the uploaded file reference to Galaxy
     const payload: Record<string, unknown> = {
@@ -258,13 +266,13 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       },
     }
 
-    const uploadedDataset = yield* Effect.tryPromise({
-      try: () =>
-        fetchApi<GalaxyUploadedDataset>('api/tools/fetch', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
-      catch: caughtError =>
+    const uploadedDataset = yield* galaxyCall(
+      signal => fetchApi<GalaxyUploadedDataset>('api/tools/fetch', {
+        method: 'POST',
+        signal,
+        body: JSON.stringify(payload),
+      }),
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage(
             'file',
@@ -276,9 +284,13 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-    }).pipe(
+    ).pipe(
       Effect.tap(() =>
-        Console.log(`Uploaded file ${name} to history ${historyId}`),
+        blendTypeLog(
+          'info',
+          `[uploadFileToHistoryFromBufferEffect] uploaded file ${name} to history ${historyId}`,
+          { historyId, name, function: 'uploadFileToHistoryFromBufferEffect' },
+        ),
       ),
       Effect.catchAll((error) => {
         return deleteHistoryEffect(historyId).pipe(
@@ -317,13 +329,13 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
       files: [],
     }
 
-    return yield* Effect.tryPromise({
-      try: () =>
-        fetchApi<GalaxyUploadedDataset>('api/tools/fetch', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }),
-      catch: caughtError =>
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyUploadedDataset>('api/tools/fetch', {
+        method: 'POST',
+        signal,
+        body: JSON.stringify(payload),
+      }),
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage(
             'file from URL',
@@ -335,10 +347,15 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-    }).pipe(
-      Effect.tap(input =>
-        Console.log(
-          `Uploaded file ${name} to history ${historyId}\n input: ${input}`,
+    ).pipe(
+      Effect.tap(() =>
+        blendTypeLog(
+          'info',
+          `[uploadFileToHistoryFromUrlEffect] uploaded file ${name} to history ${historyId}`,
+          // srcUrl is left out on purpose: a host passes a signed URL here,
+          // whose query string is an access token no log may carry
+          // (docs/LOGGING-SPEC.md, "Do not put secrets into wide events").
+          { historyId, name, function: 'uploadFileToHistoryFromUrlEffect' },
         ),
       ),
       Effect.catchAll((error) => {
@@ -358,15 +375,15 @@ export function downloadDatasetEffect(historyId: string, datasetId: string) {
       return yield* Effect.succeed(new Blob([]))
     }
     else {
-      const dataset = Effect.tryPromise({
-        try: () =>
-          fetchApi<Blob>(
-            `api/histories/${historyId}/contents/${datasetId}/display`,
-            {
-              method: 'GET',
-            },
-          ),
-        catch: caughtError =>
+      const dataset = galaxyCall(
+        signal => fetchApi<Blob>(
+          `api/histories/${historyId}/contents/${datasetId}/display`,
+          {
+            method: 'GET',
+            signal,
+          },
+        ),
+        caughtError =>
           new HistoryError({
             message: formatErrorMessage(
               'dataset',
@@ -378,7 +395,7 @@ export function downloadDatasetEffect(historyId: string, datasetId: string) {
             statusCode: extractStatusCode(caughtError),
             cause: caughtError,
           }),
-      }).pipe(withRetry)
+      ).pipe(withRetry)
       return yield* dataset
     }
   })
@@ -430,10 +447,10 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
     }
     const url = `api/histories/${historyId}/contents/${datasetId}/display`
     yield* log('info', 'fetching stream', { url })
-    const stream = yield* Effect.tryPromise<ReadableStream<Uint8Array> | NodeJS.ReadableStream, unknown>({
-      try: () => fetchApi<ReadableStream<Uint8Array>, 'stream'>(url, { method: 'GET', responseType: 'stream' }),
-      catch: caughtError => caughtError,
-    }).pipe(
+    const stream = yield* galaxyCall<ReadableStream<Uint8Array> | NodeJS.ReadableStream, unknown>(
+      signal => fetchApi<ReadableStream<Uint8Array>, 'stream'>(url, { method: 'GET', responseType: 'stream', signal }),
+      caughtError => caughtError,
+    ).pipe(
       Effect.tapError(caughtError => log('error', 'error fetching stream', { error: String(caughtError) })),
       Effect.mapError((caughtError: unknown) =>
         new HistoryError({

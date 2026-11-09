@@ -3,6 +3,7 @@ import type { GalaxyInvocation, InvocationJobsSummary } from './types'
 import { Effect } from 'effect'
 import { extractStatusCode, formatErrorMessage, InvocationError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
+import { galaxyCall } from './galaxyCall'
 
 /** How much of an invocation to ask Galaxy for. */
 export interface GetInvocationOptions {
@@ -18,37 +19,37 @@ export function getInvocationEffect(invocationId: string, options: GetInvocation
   const query = options.stepDetails ? { step_details: true } : undefined
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const invocation = Effect.tryPromise({
-      try: () => fetchApi<GalaxyInvocation>(`api/invocations/${encodeURIComponent(invocationId)}`, {
+    return yield* galaxyCall(
+      signal => fetchApi<GalaxyInvocation>(`api/invocations/${encodeURIComponent(invocationId)}`, {
         method: 'GET',
+        signal,
         ...(query === undefined ? {} : { query }),
       }),
-      catch: caughtError => new InvocationError({
+      caughtError => new InvocationError({
         message: formatErrorMessage('invocation', invocationId, 'Error getting', caughtError),
         invocationId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* invocation
+    )
   }).pipe(withRetry)
 }
 
 export function getInvocationJobsSummaryEffect(invocationId: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const summary = Effect.tryPromise({
-      try: () => fetchApi<InvocationJobsSummary>(`api/invocations/${encodeURIComponent(invocationId)}/jobs_summary`, {
+    return yield* galaxyCall(
+      signal => fetchApi<InvocationJobsSummary>(`api/invocations/${encodeURIComponent(invocationId)}/jobs_summary`, {
         method: 'GET',
+        signal,
       }),
-      catch: caughtError => new InvocationError({
+      caughtError => new InvocationError({
         message: formatErrorMessage('invocation jobs summary', invocationId, 'Error getting', caughtError),
         invocationId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* summary
+    )
   }).pipe(withRetry)
 }
 
