@@ -1,12 +1,12 @@
 {
-  "recordedAt": "2026-09-25",
+  "recordedAt": "2026-11-09",
   "instance": "usegalaxy.eu",
   "toolsRecorded": true,
-  "galaxyVersion": "26.1.2.dev0",
-  "workflowId": "95dfc6403c0edd08",
-  "workflowName": "Integron finder",
+  "galaxyVersion": "26.1.3.dev0",
+  "workflowId": "276b7b574733c79b",
+  "workflowName": "Integron finder (MIT)",
   "revision": 1,
-  "command": "node scripts/record-workflow-fixtures.mts 95dfc6403c0edd08 --name conditional-repeat-runtime",
+  "command": "node scripts/record-workflow-fixtures.mts 276b7b574733c79b --instance https://usegalaxy.eu --name conditional-repeat-runtime",
   "datasetOptionsRedacted": true,
   "shapes": {
     "live": {
@@ -23,12 +23,12 @@
         "repeat"
       ],
       "3": [
-        "RuntimeValue",
+        "ConnectedValue",
         "conditional",
         "repeat"
       ],
       "4": [
-        "RuntimeValue",
+        "ConnectedValue",
         "conditional",
         "repeat"
       ]
@@ -47,12 +47,12 @@
         "repeat"
       ],
       "3": [
-        "RuntimeValue",
+        "ConnectedValue",
         "conditional",
         "repeat"
       ],
       "4": [
-        "RuntimeValue",
+        "ConnectedValue",
         "conditional",
         "repeat"
       ]

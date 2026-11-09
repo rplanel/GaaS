@@ -40,7 +40,7 @@ the normaliser changes.
 | Directory | Instance | Galaxy | Steps | Why it is here |
 |---|---|---|---|---|
 | `ccqtl-today` | galaxy.pasteur.fr | 22.05.1 | 7 | The baseline: what production reads today. A data input and a `RuntimeValue`. |
-| `conditional-repeat-runtime` | usegalaxy.eu | 26.1 | 5 | A conditional inside a repeat, a conditional inside a section, a repeat, a `RuntimeValue`. |
+| `conditional-repeat-runtime` | usegalaxy.eu | 26.1 | 5 | A conditional inside a repeat, a conditional inside a section, a repeat, a `RuntimeValue`. Recorded from "Integron finder (MIT)" (`276b7b574733c79b`), rebuilt for GaaS under MIT (ADR 0007) once the original recording turned out to be from a workflow whose author set no licence. |
 | `fan-in` | usegalaxy.eu | 26.1 | 23 | An input fed by two upstream outputs, keyed `batchmode\|input_fastas`. Export only — a fan-in lives in the connections and never reaches a tool definition. |
 | `subworkflow-nested` | usegalaxy.eu | 26.1 | 14 | A subworkflow step, and a subworkflow inside that subworkflow (#89). Export only, as `fan-in` is. |
 
@@ -77,7 +77,7 @@ set -a && . ./playground/.env && set +a
 node scripts/record-workflow-fixtures.mts 0bd41bf44b0f6f7d --name ccqtl-today
 
 # the two public ones — no key needed, published workflows are public
-node scripts/record-workflow-fixtures.mts 95dfc6403c0edd08 \
+node scripts/record-workflow-fixtures.mts 276b7b574733c79b \
   --instance https://usegalaxy.eu --name conditional-repeat-runtime
 node scripts/record-workflow-fixtures.mts 5a30e01ff719f396 \
   --instance https://usegalaxy.eu --name fan-in --no-tools

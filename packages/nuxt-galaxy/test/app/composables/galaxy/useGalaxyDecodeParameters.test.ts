@@ -222,12 +222,15 @@ describe('the recorded step shapes, round-tripped', () => {
 
 describe('the round trip over the shapes Galaxy leaves whole', () => {
   it('returns step 3 of conditional-repeat-runtime, a conditional inside a section', () => {
+    // The repeat entries read `ConnectedValue` since the re-recording (#153):
+    // a `RuntimeValue` marker on a connected input survives nowhere but a
+    // workflow saved before Galaxy began marking them connected.
     const model = {
       3: {
         advanced: { conflict: { __current_case__: 3, duplicate_options: 'keep_first' } },
         inputs: [
-          { __index__: 0, input: { __class__: 'RuntimeValue' } },
-          { __index__: 1, input: { __class__: 'RuntimeValue' } },
+          { __index__: 0, input: { __class__: 'ConnectedValue' } },
+          { __index__: 1, input: { __class__: 'ConnectedValue' } },
         ],
       },
     }

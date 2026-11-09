@@ -1,7 +1,9 @@
 # Who holds the copyright in each file and under which licence (ADR 0007).
 # The first entry covers everything. Each later one wins over the entries
-# above it: a third-party source, which overrides whatever its files say, or,
-# at the end, files left unlabelled on purpose.
+# above it: a third-party source, which overrides whatever its files say.
+# A file that must not pass as GaaS's own is parked at the end instead, with
+# an entry and no `SPDX-` fields, so it fails `reuse lint` until it is
+# relabelled (ADR 0007's 2026-11-08 amendment).
 #
 # Institut Pasteur's line also stands in every entry for a third-party file
 # GaaS changed, each with the contributor line, so a new holder wording
@@ -253,14 +255,3 @@ path = "packages/nuxt-galaxy/test/fixtures/galaxy-workflow/*/tools/__*__@*.json"
 precedence = "override"
 SPDX-FileCopyrightText = "2005-2026 Galaxy Contributors"
 SPDX-License-Identifier = "MIT"
-
-# Left unlabelled, last so that no entry above can label them, and each fails
-# `reuse lint` rather than passing as GaaS's.
-
-# Recorded from a workflow whose author set no licence, so it is not GaaS's to
-# label. Unlabelled until it is re-recorded from a workflow rebuilt for GaaS.
-[[annotations]]
-path = [
-  "packages/nuxt-galaxy/test/fixtures/galaxy-workflow/conditional-repeat-runtime/workflow.*.json",
-  "packages/nuxt-galaxy/test/fixtures/galaxy-workflow/conditional-repeat-runtime/revisions.json",
-]

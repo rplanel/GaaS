@@ -303,13 +303,13 @@ describe('a nested data parameter', () => {
   })
 
   it('is reported for a repeat instance even where a sibling is connected', () => {
-    // `__MERGE_COLLECTION__` on steps 3 and 4 carries `RuntimeValue` in both
-    // its entries and a connection for both, so it is clean; this is the same
-    // shape with one edge missing.
+    // `__MERGE_COLLECTION__` on steps 3 and 4 carries `ConnectedValue` in
+    // both its entries and a connection for both, so it is clean; this is
+    // the same shape with one edge missing.
     const unsupplied = unconnectedDatasetInputs(
       tool([{ name: 'inputs', type: 'repeat', inputs: [{ name: 'input', label: 'Input', type: 'data_collection', optional: false }] }]),
       step(
-        { inputs: [{ __index__: 0, input: runtime() }, { __index__: 1, input: runtime() }] },
+        { inputs: [{ __index__: 0, input: runtime('ConnectedValue') }, { __index__: 1, input: runtime('ConnectedValue') }] },
         { 'inputs_0|input': { id: 2, output_name: 'output' } },
       ),
     )
