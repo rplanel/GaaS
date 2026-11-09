@@ -1,30 +1,48 @@
 {
   "model_class": "StoredWorkflow",
-  "id": "95dfc6403c0edd08",
-  "create_time": "2026-08-07T15:33:06.989626",
-  "update_time": "2026-08-28T20:55:03.492867",
-  "name": "Integron finder",
-  "url": "/api/workflows/95dfc6403c0edd08",
+  "id": "276b7b574733c79b",
+  "create_time": "2026-11-09T09:37:41.609338",
+  "update_time": "2026-11-09T09:47:12.735710",
+  "name": "Integron finder (MIT)",
+  "url": "/api/workflows/276b7b574733c79b",
   "published": true,
   "annotations": null,
   "tags": [],
   "deleted": false,
   "hidden": false,
-  "owner": "nicola_falcioni",
-  "latest_workflow_uuid": "fe679b21-ab4b-4b35-9f7c-12cccd4e3fc7",
+  "owner": "rplanel",
+  "latest_workflow_uuid": "c114d0b5-4521-41a8-ab17-38a3fbc8d4cc",
   "number_of_steps": null,
   "show_in_tool_panel": null,
-  "annotation": "",
-  "license": null,
+  "annotation": "Rebuilt for GaaS to replace the unlicensed workflow this fixture was recorded from (https://gitlab.pasteur.fr/gaas/GaaS, ADR 0007). Same steps, tools and settings; Institut Pasteur, MIT.",
+  "license": "MIT",
   "version": 1,
   "inputs": {
     "0": {
       "label": "genoma",
       "value": "",
-      "uuid": "14edf856-f439-446a-8013-2b6a086e77d7"
+      "uuid": "b92be97b-ccd0-4216-917e-f6bd62760205"
     }
   },
-  "creator": null,
+  "creator": [
+    {
+      "class": "Organization",
+      "name": "Institut Pasteur",
+      "address": null,
+      "alternateName": null,
+      "email": null,
+      "faxNumber": null,
+      "identifier": null,
+      "image": null,
+      "telephone": null,
+      "url": null,
+      "familyName": null,
+      "givenName": null,
+      "honorificPrefix": null,
+      "honorificSuffix": null,
+      "jobTitle": null
+    }
+  ],
   "creator_deleted": false,
   "doi": null,
   "steps": {
@@ -199,13 +217,13 @@
           {
             "__index__": 0,
             "input": {
-              "__class__": "RuntimeValue"
+              "__class__": "ConnectedValue"
             }
           },
           {
             "__index__": 1,
             "input": {
-              "__class__": "RuntimeValue"
+              "__class__": "ConnectedValue"
             }
           }
         ]
@@ -242,13 +260,13 @@
           {
             "__index__": 0,
             "input": {
-              "__class__": "RuntimeValue"
+              "__class__": "ConnectedValue"
             }
           },
           {
             "__index__": 1,
             "input": {
-              "__class__": "RuntimeValue"
+              "__class__": "ConnectedValue"
             }
           }
         ]
@@ -257,9 +275,9 @@
     }
   },
   "importable": true,
-  "email_hash": "9d2e70a6cf98b4fcb8a78ef7a15a5d54",
+  "email_hash": "1df378256608bc5748fc01724284ce4c",
   "readme": null,
   "help": null,
-  "slug": "integron-finder",
+  "slug": "integron-finder-mit-imported-from-uploaded-file-1",
   "source_metadata": null
 }

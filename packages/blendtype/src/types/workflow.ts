@@ -112,7 +112,7 @@ export interface WorkflowConditionalParametersValue {
  * its rule objects, which is no parameter of any kind. So finding one says
  * the run will fill it, not that a dataset is what gets filled in.
  *
- * 52 `ConnectedValue` and 10 `RuntimeValue` across the four recorded live
+ * 56 `ConnectedValue` and 6 `RuntimeValue` across the four recorded live
  * payloads, and more again in the exports.
  */
 export interface WorkflowRuntimeValue {

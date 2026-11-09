@@ -12,7 +12,8 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const FIXTURE_ROOT = path.join(
+/** The directory every recorded payload sits in, so a test can read what sits beside them. */
+export const FIXTURE_ROOT = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
   'fixtures',
@@ -93,7 +94,10 @@ export const FIXTURES = {
    * A conditional, a repeat and a `RuntimeValue` in five steps, from
    * usegalaxy.eu at 26.1 — the version this refactor targets, and the only
    * place these shapes were available: no workflow in Pasteur's account has a
-   * conditional or a repeat at all.
+   * conditional or a repeat at all. The Galaxy workflow is "Integron finder
+   * (MIT)" (`276b7b574733c79b`), rebuilt for GaaS under MIT (ADR 0007): the
+   * recording this replaced was made from a workflow whose author set no
+   * licence, so it was not GaaS's to redistribute.
    */
   conditionalRepeatRuntime: 'conditional-repeat-runtime',
   /**

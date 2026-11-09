@@ -1,9 +1,16 @@
 {
   "a_galaxy_workflow": "true",
-  "annotation": "",
+  "annotation": "Rebuilt for GaaS to replace the unlicensed workflow this fixture was recorded from (https://gitlab.pasteur.fr/gaas/GaaS, ADR 0007). Same steps, tools and settings; Institut Pasteur, MIT.",
   "comments": [],
+  "creator": [
+    {
+      "class": "Organization",
+      "name": "Institut Pasteur"
+    }
+  ],
   "format-version": "0.1",
-  "name": "Integron finder",
+  "license": "MIT",
+  "name": "Integron finder (MIT)",
   "report": {
     "markdown": "\n# Workflow Execution Report\n\n## Workflow Inputs\n```galaxy\ninvocation_inputs()\n```\n\n## Workflow Outputs\n```galaxy\ninvocation_outputs()\n```\n\n## Workflow\n```galaxy\nworkflow_display()\n```\n"
   },
@@ -31,7 +38,7 @@
       "tool_state": "{\"optional\": false, \"tag\": null}",
       "tool_version": null,
       "type": "data_input",
-      "uuid": "14edf856-f439-446a-8013-2b6a086e77d7",
+      "uuid": "b92be97b-ccd0-4216-917e-f6bd62760205",
       "when": null,
       "workflow_outputs": []
     },
@@ -118,7 +125,7 @@
       "tool_uuid": null,
       "tool_version": "2.0.5+galaxy1",
       "type": "tool",
-      "uuid": "166759ac-ff9c-4ffc-a816-b6e4d72a1798",
+      "uuid": "2fdcacdb-c5bb-4b4a-af14-e72123d5ebde",
       "when": null,
       "workflow_outputs": []
     },
@@ -166,7 +173,7 @@
       "tool_uuid": null,
       "tool_version": "1.2.0",
       "type": "tool",
-      "uuid": "b01a759f-5a28-48a6-8b30-1c9a4b516a86",
+      "uuid": "f693f1f1-5062-453a-88a1-c3a05632e67d",
       "when": null,
       "workflow_outputs": []
     },
@@ -206,11 +213,11 @@
         }
       },
       "tool_id": "__MERGE_COLLECTION__",
-      "tool_state": "{\"advanced\": {\"conflict\": {\"duplicate_options\": \"keep_first\", \"__current_case__\": 3}}, \"inputs\": [{\"__index__\": 0, \"input\": {\"__class__\": \"RuntimeValue\"}}, {\"__index__\": 1, \"input\": {\"__class__\": \"RuntimeValue\"}}], \"__page__\": 0, \"__rerun_remap_job_id__\": null}",
+      "tool_state": "{\"advanced\": {\"conflict\": {\"duplicate_options\": \"keep_first\", \"__current_case__\": 3}}, \"inputs\": [{\"__index__\": 0, \"input\": {\"__class__\": \"ConnectedValue\"}}, {\"__index__\": 1, \"input\": {\"__class__\": \"ConnectedValue\"}}], \"__page__\": 0, \"__rerun_remap_job_id__\": null}",
       "tool_uuid": null,
       "tool_version": "1.0.0",
       "type": "tool",
-      "uuid": "8ddeb635-89de-458b-af03-d236c7d1e440",
+      "uuid": "cc67254b-26ef-4a99-ba8e-16d249f36630",
       "when": null,
       "workflow_outputs": []
     },
@@ -244,16 +251,16 @@
       },
       "post_job_actions": {},
       "tool_id": "__MERGE_COLLECTION__",
-      "tool_state": "{\"advanced\": {\"conflict\": {\"duplicate_options\": \"keep_first\", \"__current_case__\": 3}}, \"inputs\": [{\"__index__\": 0, \"input\": {\"__class__\": \"RuntimeValue\"}}, {\"__index__\": 1, \"input\": {\"__class__\": \"RuntimeValue\"}}], \"__page__\": 0, \"__rerun_remap_job_id__\": null}",
+      "tool_state": "{\"advanced\": {\"conflict\": {\"duplicate_options\": \"keep_first\", \"__current_case__\": 3}}, \"inputs\": [{\"__index__\": 0, \"input\": {\"__class__\": \"ConnectedValue\"}}, {\"__index__\": 1, \"input\": {\"__class__\": \"ConnectedValue\"}}], \"__page__\": 0, \"__rerun_remap_job_id__\": null}",
       "tool_uuid": null,
       "tool_version": "1.0.0",
       "type": "tool",
-      "uuid": "e8d5f3d9-00d4-4980-9a18-e659833e74f8",
+      "uuid": "fc2a4018-89cb-473a-ba3c-097101aa19e7",
       "when": null,
       "workflow_outputs": []
     }
   },
   "tags": [],
-  "uuid": "fe679b21-ab4b-4b35-9f7c-12cccd4e3fc7",
+  "uuid": "c114d0b5-4521-41a8-ab17-38a3fbc8d4cc",
   "version": 1
 }
