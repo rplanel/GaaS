@@ -11,6 +11,11 @@ export interface BlendTypeConfigImpl {
    * Effect hands a running `tryPromise`, and the call fails with the
    * operation's own domain error, the `TimeoutException` as its cause.
    *
+   * A value that is not a positive finite number — `0`, a negative number,
+   * `NaN` — reads as no limit, ofetch's own convention for `timeout` (R7
+   * of the !255 first review), so a `Number(process.env…)` of an unset
+   * variable cannot fail every call at once.
+   *
    * A streamed download resolves when its headers arrive, so its body has a
    * limit of its own: Galaxy may send nothing for at most this long while a
    * read waits, or the stream fails with that same error and its request is

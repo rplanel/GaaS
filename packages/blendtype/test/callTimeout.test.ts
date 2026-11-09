@@ -102,3 +102,20 @@ describe('a call without callTimeoutMs', () => {
     expect(result).toEqual(mockGalaxyVersion)
   })
 })
+
+describe('a callTimeoutMs that is not a positive finite number', () => {
+  // ofetch, the client blendtype builds on, reads `timeout: 0` as no limit,
+  // and a `Number(process.env…)` of an unset variable comes back NaN (R7 of
+  // the !255 first review): each such value must read as no limit, not fail
+  // every call at once.
+  it.each([0, -1, Number.NaN])('reads %s as no limit, so a slow call still runs to its answer', async (callTimeoutMs) => {
+    const result = await Effect.runPromise(
+      getVersionEffect.pipe(
+        Effect.provide(slowLayer(80)),
+        Effect.provide(makeConfigLayer({ apiKey: 'test-key', url: 'https://galaxy.test', callTimeoutMs })),
+      ),
+    )
+
+    expect(result).toEqual(mockGalaxyVersion)
+  })
+})

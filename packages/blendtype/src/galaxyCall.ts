@@ -5,11 +5,21 @@ import { BlendTypeConfig } from './config'
 /**
  * The config's `callTimeoutMs`, or `null` when there is none. Unset by
  * default: a host that passes no `callTimeoutMs` — every request handler —
- * gets a call with no limit.
+ * gets a call with no limit. A limit that is not a positive finite number
+ * reads as none too (R7 of the !255 first review), ofetch's own reading of
+ * `timeout: 0`: a `Number(process.env…)` the variable behind came back
+ * `NaN` or `0` must not fail every call at once.
  */
 const callTimeoutMsOf: Effect.Effect<number | null> = Effect.map(
   Effect.serviceOption(BlendTypeConfig),
-  config => Option.getOrNull(Option.flatMap(config, ({ callTimeoutMs }) => Option.fromNullable(callTimeoutMs))),
+  (config) => {
+    const configured = Option.getOrNull(
+      Option.flatMap(config, ({ callTimeoutMs }) => Option.fromNullable(callTimeoutMs)),
+    )
+    return typeof configured === 'number' && Number.isFinite(configured) && configured > 0
+      ? configured
+      : null
+  },
 )
 
 /**
