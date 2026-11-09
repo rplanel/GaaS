@@ -16,8 +16,13 @@
  * Galaxy reads back through `int(value)`. The box takes only a decimal
  * integer's spelling — the one `int(value)` accepts — so the unset
  * spellings and anything else read as empty, in the box and in the badge,
- * and an empty box blurred leaves the parameter out — which closes #232,
- * where the 22.05 spelling showed and submitted a `0` nobody saved.
+ * and an empty box blurred on a spelling that already reads as empty
+ * writes nothing back, so the saved spelling stays what it was — which
+ * closes #232, where the 22.05 spelling showed and submitted a `0` nobody
+ * saved, and #241, where the blur invented an absence instead (#241's
+ * design note: a blur on the empty box is a write only when the reader
+ * put a number in it). A blur on a box that holds a number still writes
+ * reka-ui's parse back, clamped to the tool's bounds (#252).
  */
 
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -76,21 +81,49 @@ describe('what an integer widget puts on screen', () => {
     expect(wrapper.get('input').element.value).toBe('')
   })
 
-  it('shows an empty box for the 22.05 spelling too, and blurring invents no value', async () => {
+  it('shows an empty box for the 22.05 spelling too, and blurring invents nothing', async () => {
     // Hand-written, as above. At 22.05 the same `None` is written `''`
     // (`SimpleTextToolParameter.to_json`, `basic.py:335-341`). Handed to
     // the box as it stands it read as `0` — `isNaN('')` is `false`,
     // because `Number('')` is `0` — and blurring submitted the tool's
     // declared minimum for it (#232). The box now reads both spellings as
-    // empty, and blurring an empty box leaves the parameter out, so Galaxy
-    // substitutes the tool's own default (`CONTEXT.md`, *Absent value*).
+    // empty, and blurring that empty box writes nothing back: reka-ui's
+    // `applyInputValue` runs on blur (`NumberFieldRoot.js:173-175`) and
+    // hands `undefined` for empty text, and the setter emits it only when
+    // the saved spelling is one the read could show — so the saved `''`
+    // stays what it was and the submission still carries it (#241, the
+    // design note's Option A). Galaxy then refuses it loudly for a
+    // non-optional number, naming the parameter — what `CONTEXT.md`'s
+    // *Absent value* asks, and what silently leaving it out broke.
     const wrapper = await mountSuspended(IntegerToolParameter, {
       props: { ...nPerm, modelValue: '', variant: 'form' },
     })
     expect(wrapper.get('input').element.value).toBe('')
 
     await wrapper.get('input').trigger('blur')
-    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([undefined])
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('writes nothing for a blur on any spelling the read treats as empty', async () => {
+    // Each spelling here reads as empty in the box, so the saved value is
+    // what a submission carries whether or not the box was touched. The
+    // `null` is the 26.1 spelling of an integer nothing was saved for, and
+    // `1_000`, `abc` and `5.5` are hand-written spellings the read leaves
+    // empty — the measurement on #241 watched each of the first three go
+    // from a submission carrying the saved spelling to `{}` after a tab
+    // through the box. The `RuntimeValue` marker reads as empty the same
+    // way, so an untouched blur on a connection-fed parameter does not
+    // drop the marker and cut the connection's feed (#234's probe; the
+    // broader question of offering a widget there stays in that ticket).
+    for (const saved of [null, '1_000', 'abc', '5.5', { __class__: 'RuntimeValue' }] as const) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'form' },
+      })
+      expect(wrapper.get('input').element.value).toBe('')
+
+      await wrapper.get('input').trigger('blur')
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    }
   })
 
   it('shows an empty box for a string that is no decimal integer\'s spelling', async () => {
@@ -172,12 +205,58 @@ describe('what an integer widget writes back', () => {
     // `parameterRules.ts` says this is the rule `@gaas/ui`'s emptied box
     // follows (#187): `UInputNumber` passes on what reka-ui writes for a
     // box that holds no number, and the encoder leaves the parameter out
-    // so Galaxy substitutes the tool's own default.
+    // so Galaxy substitutes the tool's own default. The saved `'5'` reads
+    // in the box, so this blur is a chosen deletion — the one blur that
+    // still writes `undefined`, since the saved spelling is one the read
+    // could show (#241's design note). This is the deletion path's
+    // positive control against the untouched blur above emitting nothing.
     const wrapper = await mountSuspended(IntegerToolParameter, {
       props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
     })
 
     const box = wrapper.get('input')
+    await box.setValue('')
+    await box.trigger('blur')
+
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([undefined])
+  })
+
+  it('writes the number typed into the box of a spelling that reads as empty', async () => {
+    // R1 of !247's first review, from its mutation M3: with the guard also
+    // swallowing numbers, no test failed, because the only typing test
+    // mounts on a saved `'5'`. Typing into the box of a saved `''` or
+    // `null` — the main way a reader fills in an integer nothing was
+    // saved for — must reach the saved state.
+    for (const saved of ['', null] as (string | null)[]) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'form' },
+      })
+
+      const box = wrapper.get('input')
+      await box.setValue('6')
+      await box.trigger('blur')
+
+      expect(wrapper.emitted('update:modelValue')).toEqual([[6]])
+    }
+  })
+
+  it('emits undefined for a box emptied after an edit the saved state took over', async () => {
+    // R2 of !247's first review, from its mutations M6 and M8: the guard
+    // could have read the value saved at mount, or treated a saved number
+    // as empty, and this deletion would have been swallowed — the box
+    // showing empty while the submission carried the edit. The guard must
+    // read the current `modelValue`: once `Step.vue`'s v-model hands the
+    // edit back, the saved value is the number `6`, which the read could
+    // show, so emptying the box is a chosen deletion.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: '', variant: 'form' },
+    })
+
+    const box = wrapper.get('input')
+    await box.setValue('6')
+    await box.trigger('blur')
+    await wrapper.setProps({ modelValue: 6 })
+
     await box.setValue('')
     await box.trigger('blur')
 
