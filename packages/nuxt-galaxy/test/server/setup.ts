@@ -87,9 +87,10 @@ vi.mock('#imports', () => ({
         enabled: true,
       },
       sync: {
-        lockTtlSeconds: 900,
+        lockTtlSeconds: 420,
         batchSize: 20,
-        maxRetries: 3,
+        callTimeoutSeconds: 60,
+        analysisTimeoutSeconds: 300,
         retryBaseDelayMs: 200,
         retryMaxDelayMs: 2000,
       },

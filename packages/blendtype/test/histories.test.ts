@@ -469,6 +469,7 @@ describe('downloadDatasetStreamEffect', () => {
       'api/histories/hid/contents/did': { file_size: 0, id: 'did', state: 'ok' },
     })
     const result = await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.scoped,
       Effect.provide(layer),
       Effect.provide(logLayer),
       Effect.runPromise,
@@ -490,6 +491,7 @@ describe('downloadDatasetStreamEffect', () => {
     })
 
     const result = await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.scoped,
       Effect.provide(layer),
       Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
       Effect.provide(createLogCaptureLayer(logs)),
@@ -522,12 +524,15 @@ describe('downloadDatasetStreamEffect', () => {
       'api/histories/hid/contents/did/display': stream,
       'api/histories/hid/contents/did': { file_size: 3, id: 'did', state: 'ok' },
     })
-    const result = await downloadDatasetStreamEffect('hid', 'did').pipe(
+    // The stream is read inside the scope, which owns its request.
+    const bytes = await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.flatMap(result => Effect.promise(() => new Response(result as ReadableStream<Uint8Array>).arrayBuffer())),
+      Effect.scoped,
       Effect.provide(layer),
       Effect.provide(logLayer),
       Effect.runPromise,
     )
-    expect(result).toBe(stream)
+    expect(new Uint8Array(bytes)).toEqual(new Uint8Array([1, 2, 3]))
     expect(logs).toHaveLength(4)
     expect(logs.some(l => l.includes('[INFO] [downloadDatasetStreamEffect] start'))).toBe(true)
     expect(logs.some(l => l.includes('file_size=3'))).toBe(true)
@@ -552,6 +557,7 @@ describe('downloadDatasetStreamEffect', () => {
     )
 
     const exit = await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.scoped,
       Effect.provide(layer),
       Effect.provide(logLayer),
       Effect.exit,
@@ -585,6 +591,7 @@ describe('downloadDatasetStreamEffect', () => {
     )
 
     const exit = await downloadDatasetStreamEffect('hid', 'did').pipe(
+      Effect.scoped,
       Effect.provide(layer),
       Effect.provide(logLayer),
       Effect.exit,
@@ -635,7 +642,9 @@ describe('downloadDatasetStream (Promise wrapper)', () => {
         'api/histories/hid/contents/did': { file_size: 3, id: 'did', state: 'ok' },
       }),
     )
-    expect(result).toBe(stream)
+    // Read after the wrapper resolved: no scope closed under the caller.
+    const bytes = await new Response(result as ReadableStream<Uint8Array>).arrayBuffer()
+    expect(new Uint8Array(bytes)).toEqual(new Uint8Array([1, 2, 3]))
   })
 })
 

@@ -97,8 +97,10 @@ const DISCARDING = SERVER_STEPS.filter(step => !('error' in step))
 
 /**
  * The sync task's steps, in the order `syncAnalysisEffect` runs them.
- * Releasing the lock is a finalizer, registered before the work and run
- * after it, so its marker comes first in the source.
+ * The lock is a scoped resource (#238): `Effect.acquireRelease` takes it
+ * uninterruptibly and registers its release with it, so the release runs
+ * after the work — and on an interruption too — while its marker comes
+ * first in the source.
  */
 const SYNC_STEPS = [
   { id: 'take-lock', marker: 'acquireSyncLock(' },
@@ -262,8 +264,12 @@ describe('the sync task lane follows syncAnalysisEffect', () => {
     expect(indices).toEqual([...indices].sort((a, b) => a - b))
   })
 
-  it('releases the lock in a finalizer, so last', () => {
-    expect(syncSource).toMatch(/Effect\.addFinalizer\(\(\) =>\s*releaseSyncLock\(/)
+  it('releases the lock as its scoped resource\'s finalizer, so last', () => {
+    // The lock is a scoped resource (#238): `Effect.acquireRelease` takes it
+    // uninterruptibly and registers the release with it, so the release
+    // marker follows the acquisition's.
+    expect(syncSource).toMatch(/Effect\.acquireRelease\(/)
+    expect(syncSource).toMatch(/acquireSyncLock\(\s*[\s\S]*releaseSyncLock\(/)
   })
 
   it('draws them left to right in that order, after its two triggers', () => {

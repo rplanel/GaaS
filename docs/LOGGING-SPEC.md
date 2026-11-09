@@ -184,7 +184,7 @@ Every request-scoped wide event contains at least the following base fields:
 | Surface | Common context fields |
 |---|---|
 | Server routes | `handler`, `requestLogs[]`, `user.id?`, `galaxy.*`, `db.*`, `cause` |
-| Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped` |
+| Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped`, `interrupted?` (boolean, `true` only on an event whose run was cut short by the server shutdown) |
 | Client composables | `action`, `tag` / `component`, client-side error codes |
 | Module lifecycle | `@nuxt/kit` logger tag (not a wide event) |
 | Effect programs | `effectSpans`, `effectAnnotations`, `effectCause` |
@@ -196,7 +196,7 @@ Guidelines for adding context:
 
 - Set `handler` to a stable route identifier (e.g., `'workflows:list'`, `'probe'`).
 - Use explicit field names: `user.id`, `galaxy.workflowId`, `db.analysisId`. Never attach whole request bodies, raw Galaxy responses, or headers.
-- For tasks, include outcome counts (`synced`, `failed`, `skipped`) in the final `emit()`.
+- For tasks, include outcome counts (`synced`, `failed`, `skipped`) in the final `emit()`. A run interrupted by the server shutdown emits `interrupted: true` with the counts it reached before rethrowing.
 - For client logs, use `action` and `tag` to identify the source composable or component.
 
 ## Severity usage
@@ -233,8 +233,11 @@ The canonical Galaxy analysis sync path logs only the following field categories
 - **Scalar identifiers** (string or `null` when unknown): `analysisId`, `ownerId`, `galaxyInvocationId`, `historyId`, `jobId`, `datasetId`.
 - **States and outcomes**: `state`, `isSync`, `derivedOutcome`.
 - **Counts**: `synced`, `failed`, `skipped`, `steps`, `rowCount`.
+- **Flags**: `interrupted` (boolean).
+- **Config scalars** (a task's refusal to run, in seconds): `lockTtlSeconds`, `callTimeoutSeconds`, `analysisTimeoutSeconds`.
 - **Durations**: `durationMs` (integer milliseconds).
 - **Sanitized short messages**: `message` truncated to 500 characters.
+- **Lock token**: `lockedAt` — the raw `locked_at` string the lock's acquisition returns, PostgREST's timestamptz format with microseconds (#238).
 - **Stream presence flag**: `hasStream` (boolean) in place of the actual stream value.
 
 ### Forbidden fields

@@ -10,6 +10,7 @@ import { uploadStreamToStorage } from '../supabase'
 
 export class SyncOutputError extends Data.TaggedError('SyncOutputError')<{
   readonly message: string
+  readonly cause?: unknown
 }> {}
 
 async function updateStorageObjectOwner(
@@ -101,8 +102,12 @@ export function syncOutputDatasetEffect(
       .getDatasetEffect(galaxyDatasetId, historyGalaxyId)
       .pipe(
         Effect.mapError(error =>
+          // The cause rides along: a timed-out Galaxy call keeps its
+          // `TimeoutException` under the domain error, and the backoff
+          // decision walks that chain (#238).
           new SyncOutputError({
             message: `Failed to fetch dataset from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
+            cause: error,
           }),
         ),
         Effect.provide(galaxyLayer),
@@ -138,8 +143,11 @@ export function syncOutputDatasetEffect(
               }),
             ),
             Effect.mapError(error =>
+              // The cause rides along, as above: a timed-out download
+              // keeps its `TimeoutException` under the domain error (#238).
               new SyncOutputError({
                 message: `Failed to download dataset stream from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
+                cause: error,
               }),
             ),
             Effect.provide(galaxyLayer),
@@ -159,10 +167,23 @@ export function syncOutputDatasetEffect(
 
         if (stream) {
           const path = `${crypto.randomUUID()}/${galaxyDataset.name}`
-          const loggedStream = logStreamBytes(stream, runtime, historyGalaxyId, galaxyDatasetId)
+          // The upload reads the download as its body, and answers only its
+          // own failure ("fetch failed") when the download fails under it.
+          // The download's error says why — a body that sent nothing past
+          // the call limit keeps its `TimeoutException`, which the backoff
+          // decision walks to (#238) — so it is the one this fails with.
+          let downloadFailure: { readonly error: unknown } | undefined
+          const loggedStream = logStreamBytes(stream, runtime, historyGalaxyId, galaxyDatasetId, (error) => {
+            downloadFailure = { error }
+          })
           const uploaded = yield* uploadStreamToStorage(supabase, path, loggedStream).pipe(
             Effect.mapError(error =>
-              new SyncOutputError({ message: `Failed to upload stream to storage: ${error.message}` }),
+              downloadFailure
+                ? new SyncOutputError({
+                    message: `Failed to download dataset stream from Galaxy: ${downloadFailure.error instanceof Error ? downloadFailure.error.message : String(downloadFailure.error)}`,
+                    cause: downloadFailure.error,
+                  })
+                : new SyncOutputError({ message: `Failed to upload stream to storage: ${error.message}` }),
             ),
           )
           resultStorageObjectId = uploaded.id
@@ -188,6 +209,12 @@ export function syncOutputDatasetEffect(
 
         return { storageObjectId: resultStorageObjectId, storagePath: resultStoragePath }
       }).pipe(
+        // The download's request lives in this scope (#238, R1 of the !255
+        // first review): the upload reads its body inside it, and an
+        // attempt cut off mid-body — the analysis's time limit, a shutdown —
+        // closes it, which aborts the request, so the upload's read fails
+        // and no body Galaxy finishes later lands in storage.
+        Effect.scoped,
         Effect.annotateLogs({
           analysisId: String(analysisId),
           ownerId,

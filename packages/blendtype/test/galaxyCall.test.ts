@@ -75,7 +75,7 @@ const operations: ReadonlyArray<readonly [string, Operation]> = [
   ['getWorkflowsEffect', getWorkflowsEffect()],
   ['getWorkflowRevisionsEffect', getWorkflowRevisionsEffect('workflow-id')],
   ['downloadDatasetEffect', downloadDatasetEffect('history-id', 'dataset-id')],
-  ['downloadDatasetStreamEffect', downloadDatasetStreamEffect('history-id', 'dataset-id')],
+  ['downloadDatasetStreamEffect', Effect.scoped(downloadDatasetStreamEffect('history-id', 'dataset-id'))],
   ['createHistoryEffect', createHistoryEffect('history name')],
   ['deleteHistoryEffect', deleteHistoryEffect('history-id')],
   ['uploadFileToHistoryFromUrlEffect', uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'file.txt', srcUrl: 'https://example.org/file.txt' })],
@@ -147,5 +147,6 @@ describe('one wrapper wraps every Galaxy call', () => {
 
   it('galaxyCall is not part of the package surface', () => {
     expect(Object.keys(blendtype)).not.toContain('galaxyCall')
+    expect(Object.keys(blendtype)).not.toContain('galaxyStreamCall')
   })
 })

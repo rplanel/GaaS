@@ -33,6 +33,28 @@ describe('module task registration', () => {
     expect(nitro.scheduledTasks).toHaveProperty('*/30 * * * * *')
   })
 
+  it('registers the plugin that interrupts the scheduled tasks on close', async () => {
+    const nitro = await loadModuleConfig()
+    expect(nitro.plugins?.some(plugin => String(plugin).includes('syncShutdown.server'))).toBe(true)
+  })
+
+  it('gives the sync the decided defaults when the app sets none of them', async () => {
+    // The lease, the batch, the two limits and the backoff caps are
+    // decisions of #238, and the module is where they come from when the
+    // app sets none (R6 of the !255 first review): a runtime config read
+    // straight from the fixture, which asks for no sync options of its
+    // own.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync)
+    expect(sync).toEqual({
+      lockTtlSeconds: 420,
+      batchSize: 20,
+      callTimeoutSeconds: 60,
+      analysisTimeoutSeconds: 300,
+      retryBaseDelayMs: 200,
+      retryMaxDelayMs: 2000,
+    })
+  })
+
   it('does not register legacy /sync route', async () => {
     const nitro = await loadModuleConfig()
     expect(nitro.handlers?.some((h: any) => h.route === '/sync')).toBeFalsy()
@@ -42,12 +64,33 @@ describe('module task registration', () => {
     await expect(loadModuleConfig({ syncBatchSize: 0 })).rejects.toThrow('syncBatchSize must be positive')
   })
 
-  it('rejects negative syncMaxRetries', async () => {
-    await expect(loadModuleConfig({ syncMaxRetries: -1 })).rejects.toThrow('syncMaxRetries must be non-negative')
-  })
-
   it('rejects non-positive syncLockTtlSeconds', async () => {
     await expect(loadModuleConfig({ syncLockTtlSeconds: 0 })).rejects.toThrow('syncLockTtlSeconds must be positive')
+  })
+
+  it('rejects non-positive syncCallTimeoutSeconds', async () => {
+    // Effect reads a duration of zero or less as zero, so a non-positive
+    // limit would fail every call at once (#238).
+    await expect(loadModuleConfig({ syncCallTimeoutSeconds: 0 })).rejects.toThrow('syncCallTimeoutSeconds must be positive')
+  })
+
+  it('rejects non-positive syncAnalysisTimeoutSeconds', async () => {
+    await expect(loadModuleConfig({ syncAnalysisTimeoutSeconds: 0 })).rejects.toThrow('syncAnalysisTimeoutSeconds must be positive')
+  })
+
+  it('rejects a syncAnalysisTimeoutSeconds that reaches the lease', async () => {
+    // A sync that outlived its lease would release a lock another sync now
+    // holds (#238), so the analysis timeout must stay below it.
+    await expect(loadModuleConfig({ syncLockTtlSeconds: 300, syncAnalysisTimeoutSeconds: 300 })).rejects.toThrow('syncAnalysisTimeoutSeconds must be below syncLockTtlSeconds')
+  })
+
+  it('rejects a syncCallTimeoutSeconds above the analysis timeout', async () => {
+    await expect(loadModuleConfig({ syncCallTimeoutSeconds: 301, syncAnalysisTimeoutSeconds: 300 })).rejects.toThrow('syncCallTimeoutSeconds must not exceed syncAnalysisTimeoutSeconds')
+  })
+
+  it('accepts a syncCallTimeoutSeconds equal to the analysis timeout', async () => {
+    const nitro = await loadModuleConfig({ syncCallTimeoutSeconds: 300, syncAnalysisTimeoutSeconds: 300 })
+    expect(nitro.experimental?.tasks).toBe(true)
   })
 
   it('rejects negative syncRetryBaseDelayMs', async () => {
