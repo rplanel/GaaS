@@ -79,11 +79,19 @@ function numberInBox(saved: WorkflowParameterValue): number | null {
  * `applyInputValue` on whatever the box holds, and for empty text that
  * hands `undefined` — passing that on would leave the parameter out of
  * the submission, an absence nobody chose, where untouched it carried the
- * saved spelling and Galaxy refused it loudly. So a blur is a write only
- * when the reader put a number in the box, and the saved spelling — `''`
- * at 22.05, `null` at 26.1, a hand-written one, a `RuntimeValue` marker —
- * stays what it was (`CONTEXT.md`, *Absent value*; the marker's untouched
- * blur therefore does not cut a connection's feed, #234).
+ * saved spelling and Galaxy refused it loudly. So the guard covers the
+ * empty box: a blur on it is a write only when the reader put a number
+ * in it, and a saved spelling that reads as empty — `''` at 22.05,
+ * `null` at 26.1, a hand-written one, a `RuntimeValue` marker — stays
+ * what it was (`CONTEXT.md`, *Absent value*; the marker's untouched blur
+ * therefore does not cut a connection's feed, #234). A blur on a box
+ * that holds a number still writes reka-ui's parse back, and the parse
+ * is clamped to the tool's declared bounds (`clampInputValue`,
+ * `NumberFieldRoot.js:166-175`): an untouched box of a saved spelling
+ * outside them writes the bound — `n_perm` declares min 2 and max 20000,
+ * and a saved `'1'` goes back as `2` — a silent change this guard
+ * cannot see, because an untouched clamp is indistinguishable from a
+ * typed number without tracking what the reader did (#252).
  */
 const proxyValue = computed<number | null>({
   get: () => numberInBox(props.modelValue),

@@ -20,8 +20,9 @@
  * writes nothing back, so the saved spelling stays what it was — which
  * closes #232, where the 22.05 spelling showed and submitted a `0` nobody
  * saved, and #241, where the blur invented an absence instead (#241's
- * design note: a blur is a write only when the reader put a number in the
- * box).
+ * design note: a blur on the empty box is a write only when the reader
+ * put a number in it). A blur on a box that holds a number still writes
+ * reka-ui's parse back, clamped to the tool's bounds (#252).
  */
 
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -214,6 +215,48 @@ describe('what an integer widget writes back', () => {
     })
 
     const box = wrapper.get('input')
+    await box.setValue('')
+    await box.trigger('blur')
+
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([undefined])
+  })
+
+  it('writes the number typed into the box of a spelling that reads as empty', async () => {
+    // R1 of !247's first review, from its mutation M3: with the guard also
+    // swallowing numbers, no test failed, because the only typing test
+    // mounts on a saved `'5'`. Typing into the box of a saved `''` or
+    // `null` — the main way a reader fills in an integer nothing was
+    // saved for — must reach the saved state.
+    for (const saved of ['', null] as (string | null)[]) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'form' },
+      })
+
+      const box = wrapper.get('input')
+      await box.setValue('6')
+      await box.trigger('blur')
+
+      expect(wrapper.emitted('update:modelValue')).toEqual([[6]])
+    }
+  })
+
+  it('emits undefined for a box emptied after an edit the saved state took over', async () => {
+    // R2 of !247's first review, from its mutations M6 and M8: the guard
+    // could have read the value saved at mount, or treated a saved number
+    // as empty, and this deletion would have been swallowed — the box
+    // showing empty while the submission carried the edit. The guard must
+    // read the current `modelValue`: once `Step.vue`'s v-model hands the
+    // edit back, the saved value is the number `6`, which the read could
+    // show, so emptying the box is a chosen deletion.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: '', variant: 'form' },
+    })
+
+    const box = wrapper.get('input')
+    await box.setValue('6')
+    await box.trigger('blur')
+    await wrapper.setProps({ modelValue: 6 })
+
     await box.setValue('')
     await box.trigger('blur')
 
