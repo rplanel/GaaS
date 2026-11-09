@@ -16,6 +16,15 @@ export class TusUploadError extends Data.TaggedError('TusUploadError')<{
   readonly cause?: unknown
 }> {}
 
+/**
+ * The HTTP status a tus-js-client `DetailedError` got back, or `null` when the
+ * failure carries no response (a network error, or not a tus error at all).
+ */
+function responseStatus(cause: unknown): number | null {
+  const response = (cause as Partial<tus.DetailedError> | undefined)?.originalResponse
+  return response ? response.getStatus() : null
+}
+
 /** What a finished TUS upload hands back. */
 export interface TusUploadResult {
   /** The session Galaxy's `files_0|file_data` refers to. */
@@ -252,11 +261,14 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       config.apiKey,
     ).pipe(
       // The retries matter most when the upload gives up, and the error that
-      // reaches a handler's log does not name them. The message, not the
-      // Cause, for the same reason as downloadDatasetStreamEffect's lines.
+      // reaches a handler's log does not name them. The status, not the
+      // message: tus ends its message with the response's whole body, a raw
+      // Galaxy (or proxy) response no log may carry (docs/LOGGING-SPEC.md).
+      // Not the Cause either, for the same reason as
+      // downloadDatasetStreamEffect's lines.
       Effect.tapError(error =>
         Effect.logError('[uploadFileToHistoryFromBufferEffect] TUS upload failed').pipe(
-          Effect.annotateLogs({ retries: error.retries, error: error.message }),
+          Effect.annotateLogs({ retries: error.retries, status: responseStatus(error.cause) }),
         ),
       ),
     )

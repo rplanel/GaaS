@@ -424,12 +424,20 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
     expect(JSON.stringify(entries)).not.toContain(apiKey)
   })
 
-  it('logs the retries an upload made before it gave up (!257 R2)', async () => {
+  it('logs the retries and the status an upload gave up on, and not Galaxy\'s response body (!257 R2, R3)', async () => {
     const entries: CapturedLogEntry[] = []
+    // What tus hands `onError` when it gives up: its message ends with the
+    // response's body (tus-js-client 4.3.1, lib.esm/error.js), here a proxy's
+    // error page.
+    const body = `<html><body>${'Bad Gateway '.repeat(400)}</body></html>`
+    const gaveUp = Object.assign(
+      new Error(`tus: unexpected response while uploading chunk, originated from request (method: PATCH, url: https://galaxy.example.com/api/upload/resumable_upload/abc, response code: 502, response text: ${body}, request id: n/a)`),
+      { originalRequest: {}, originalResponse: { getStatus: () => 502 } },
+    ) as unknown as TusTypes.DetailedError
     setTimeout(() => {
       askRetry(503)
       askRetry(502)
-      mockUploadInstance?.triggerError(new Error('gave up'))
+      mockUploadInstance?.options.onError?.(gaveUp)
     }, 10)
 
     const exit = await uploadFileToHistoryFromBufferEffect({
@@ -452,9 +460,15 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
         name: 'reads.fastq',
         function: 'uploadFileToHistoryFromBufferEffect',
         retries: 2,
-        error: 'TUS upload failed: gave up',
+        status: 502,
       },
     }])
+    // Effect's own runtime adds a debug line holding the whole failure when a
+    // test runs the failing effect bare; a host folds the exit first
+    // (nuxt-galaxy's handlers end in `Effect.exit`). blendtype's lines are the
+    // ones under test.
+    const blendtypeLines = entries.filter(e => e.message.startsWith('[uploadFileToHistoryFromBufferEffect]'))
+    expect(JSON.stringify(blendtypeLines)).not.toContain('Bad Gateway')
   })
 })
 
