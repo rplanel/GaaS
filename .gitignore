@@ -1,5 +1,7 @@
 # Dependencies
 node_modules
+# CI keeps the pnpm store inside its checkout (.gitlab-ci.yml's store-dir)
+.pnpm-store
 
 # Logs
 *.log*
