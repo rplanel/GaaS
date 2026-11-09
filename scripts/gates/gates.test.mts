@@ -194,18 +194,25 @@ describe('REUSE.toml labels every vendored skill directory', () => {
       { cwd, encoding: 'utf8' },
     ).split('\n').filter(Boolean)
 
-  /** The skill files, grouped by the skill directory each is under. */
-  const skillFiles: [dir: string, files: string[]][] = (() => {
+  /**
+   * The skill files grouped by the skill directory each is under; a file
+   * a skills folder holds directly is a group of its own, so the check
+   * demands an annotation for it too — every child of `.agents/skills/`,
+   * a directory or a file (#236). A file in no skills folder is left
+   * out of the groups.
+   */
+  const grouped = (files: string[]): [dir: string, files: string[]][] => {
     const groups = new Map<string, string[]>()
-    for (const file of listedSkillFiles(ROOT)) {
-      const dir = file.match(/^((?:.*\/)?\.agents\/skills\/[^/]+)\//)?.[1]
+    for (const file of files) {
+      const dir = file.match(/^((?:.*\/)?\.agents\/skills\/[^/]+)(?:\/.*)?$/)?.[1]
       if (dir)
         groups.set(dir, [...groups.get(dir) ?? [], file])
     }
     return [...groups]
       .map(([dir, files]) => [dir, files.sort()] as [string, string[]])
       .sort(([a], [b]) => a.localeCompare(b))
-  })()
+  }
+  const skillFiles = grouped(listedSkillFiles(ROOT))
 
   /** The path globs of a REUSE.toml's `precedence = "override"` annotations. */
   const annotationGlobs = (toml: string) =>
@@ -259,20 +266,41 @@ describe('REUSE.toml labels every vendored skill directory', () => {
     )
   })
 
-  it('lists a skill file that is not tracked yet', () => {
+  it('lists an untracked skill file, and neither a gitignored skill nor a non-skill file', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gates-skill-files-'))
     try {
       execFileSync('git', ['init'], { cwd: dir })
       mkdirSync(join(dir, '.agents/skills/fake-vendored-skill'), { recursive: true })
       writeFileSync(join(dir, '.agents/skills/fake-vendored-skill/SKILL.md'), '#')
-      assert.ok(
-        listedSkillFiles(dir).includes('.agents/skills/fake-vendored-skill/SKILL.md'),
-        'git ls-files lists no untracked skill file, so a skill vendored but not git-added yet passes pnpm test:scripts',
+      // a gitignored skill folder, and a file that is no skill, stay out
+      writeFileSync(join(dir, '.gitignore'), 'fake-ignored-skill/\n')
+      mkdirSync(join(dir, '.agents/skills/fake-ignored-skill'), { recursive: true })
+      writeFileSync(join(dir, '.agents/skills/fake-ignored-skill/SKILL.md'), '#')
+      writeFileSync(join(dir, 'README.md'), '#')
+      assert.deepEqual(
+        listedSkillFiles(dir),
+        ['.agents/skills/fake-vendored-skill/SKILL.md'],
+        'git ls-files lists the wrong files for reuse lint to read',
       )
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('groups a file a skills folder holds directly', () => {
+    assert.deepEqual(
+      grouped([
+        '.agents/skills/single-file-skill.md',
+        'packages/ui/.agents/skills/nuxt-ui/SKILL.md',
+        'packages/ui/.agents/skills/nuxt-ui/references/button.md',
+        'docs/content/index.md',
+      ]),
+      [
+        ['.agents/skills/single-file-skill.md', ['.agents/skills/single-file-skill.md']],
+        ['packages/ui/.agents/skills/nuxt-ui', ['packages/ui/.agents/skills/nuxt-ui/SKILL.md', 'packages/ui/.agents/skills/nuxt-ui/references/button.md']],
+      ],
+    )
   })
 
   it('every declared GaaS-own skill is in the files git sees', () => {
