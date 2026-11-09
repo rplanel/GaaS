@@ -306,8 +306,8 @@ describe('insertAnalysis', () => {
   })
 
   // #247, R4. The second of the two nested `Effect.runPromise` runs inside
-  // a transaction, pinned like the delete path's above. On v3 the
-  // monitoring insert's rejection travels wrapped in a `FiberFailure`, so
+  // a transaction, pinned like the delete path's (its own test sits in the
+  // `deleteAnalysis` describe below). On v3 the monitoring insert's rejection travels wrapped in a `FiberFailure`, so
   // the message the outer `tryPromise` embeds carries the
   // `(FiberFailure) ` prefix. On v4 `runPromise` rejects with the tagged
   // error itself, so the same write's message reads
