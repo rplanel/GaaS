@@ -3,22 +3,23 @@ import type { ShowFullJobResponse } from './types'
 import { Effect } from 'effect'
 import { extractStatusCode, formatErrorMessage, JobError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
+import { galaxyCall } from './galaxyCall'
 
 export function getJobEffect(jobId: string) {
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const job = Effect.tryPromise({
-      try: () => fetchApi<ShowFullJobResponse>(`api/jobs/${jobId}?full=true`, {
+    return yield* galaxyCall(
+      signal => fetchApi<ShowFullJobResponse>(`api/jobs/${jobId}?full=true`, {
         method: 'GET',
+        signal,
       }),
-      catch: caughtError => new JobError({
+      caughtError => new JobError({
         message: formatErrorMessage('job', jobId, 'Error getting', caughtError),
         jobId,
         statusCode: extractStatusCode(caughtError),
         cause: caughtError,
       }),
-    })
-    return yield* job
+    )
   }).pipe(withRetry)
 }
 

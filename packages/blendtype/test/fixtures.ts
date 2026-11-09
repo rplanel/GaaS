@@ -359,6 +359,30 @@ export function createUrlTrackingLayer<T>(
 // ============================================================================
 
 /**
+ * Creates a mock GalaxyFetch layer that holds every request open: it
+ * records the `AbortSignal` each request was handed, and answers only when
+ * that signal aborts, as a request in flight does. Use it to assert that an
+ * interrupted call aborts its HTTP request (#246).
+ */
+export function createRequestHoldingLayer(): Layer.Layer<GalaxyFetch> & { signals: Array<AbortSignal | undefined> } {
+  const signals: Array<AbortSignal | undefined> = []
+
+  const fetchMock = async (url: string, options?: { signal?: AbortSignal }) => {
+    signals.push(options?.signal)
+    return await new Promise<never>((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+    })
+  }
+
+  const layer = Layer.succeed(
+    GalaxyFetch,
+    fetchMock as unknown as GalaxyFetchService,
+  )
+
+  return Object.assign(layer, { signals })
+}
+
+/**
  * Asserts that an Effect exits with a failure containing the expected error.
  * More idiomatic than Effect.runPromiseExit + manual Exit.isFailure check.
  */

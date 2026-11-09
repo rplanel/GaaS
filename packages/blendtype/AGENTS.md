@@ -9,7 +9,7 @@ Each Galaxy call comes as a pair, as in `src/workflows.ts`:
 - `<name>Effect(…)` yields `GalaxyFetch`, fails with the domain's tagged error from `src/errors.ts` (its message from `formatErrorMessage`, its status from `extractStatusCode`, the caught error as `cause`). A read retries each Galaxy request it sends with one `withRetry`, and never two: an effect that calls another read inherits its retries, and a second `withRetry` around it multiplies them, so a read that sends its own request wraps that request, not the whole effect. A write (a POST or DELETE) runs once, because a retried write can land twice in Galaxy. `test/retries.test.ts` holds every operation to this; add a new one to its lists.
 - `<name>(…, layer)` is the Promise wrapper for callers outside Effect: it takes a `Layer<GalaxyFetch>` (a host builds one with `makeGalaxyLayer`), applies `toGalaxyServiceUnavailable`, provides the layer and runs the effect.
 
-Export a new module from `src/index.ts`, which is the package's whole public surface.
+Export a new module from `src/index.ts`, which is the package's whole public surface. A module a caller never names stays out of `index.ts` instead: `src/galaxyCall.ts`, the one wrapper every Galaxy call goes through (#246), is not exported from the package.
 
 ## Runtime and logging
 
