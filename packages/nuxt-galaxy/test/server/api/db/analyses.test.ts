@@ -71,12 +71,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // Hoisted mock service classes using real Effect imports (available at top-level)
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
+class MockDrizzle extends Context.Tag('nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
+  static readonly layer = Layer.succeed(MockDrizzle, {})
 }
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
+class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
+  static readonly layer = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
 }
 
 // Mock blendtype

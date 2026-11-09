@@ -32,16 +32,16 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // Define mock service classes at top-level (before vi.mock hoisting)
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
+class MockDrizzle extends Context.Tag('nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
+  static readonly layer = Layer.succeed(MockDrizzle, {})
 }
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
+class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
+  static readonly layer = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
 }
 
-class MockServerSupabaseClaims extends Context.Tag('@nuxt-galaxy/ServerSupabaseClaims')<MockServerSupabaseClaims, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClaims, () => Effect.succeed(null))
+class MockServerSupabaseClaims extends Context.Tag('nuxt-galaxy/ServerSupabaseClaims')<MockServerSupabaseClaims, any>() {
+  static readonly layer = Layer.succeed(MockServerSupabaseClaims, () => Effect.succeed(null))
 }
 
 // Mock blendtype

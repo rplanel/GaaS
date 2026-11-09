@@ -17,7 +17,7 @@ import { GalaxyHasNoSuchThing, galaxyHasNoSuchThing } from '../../../../utils/gr
  * Administrators only, and not because of anything in this file: the level is
  * `admin` in `galaxyAccess.ts`, and the `galaxyGuard` middleware settles it
  * before the request arrives (#99). Until then this handler provided
- * `ServerSupabaseClaims.Live` and read it nowhere, which made an absent check
+ * `ServerSupabaseClaims.layer` and read it nowhere, which made an absent check
  * look like a considered one.
  */
 export default defineEventHandler(async (event) => {

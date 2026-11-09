@@ -27,11 +27,11 @@ External dependencies (HTTP client, configuration) are modeled as services using
 
 ```typescript
 // GalaxyFetch service wraps ofetch
-export class GalaxyFetch extends Context.Tag('@blendtype/GalaxyFetch')<
+export class GalaxyFetch extends Context.Tag('blendtype/GalaxyFetch')<
   GalaxyFetch,
   ReturnType<typeof $fetch.create>
 >() {
-  static readonly Live = Layer.effect(GalaxyFetch, /* implementation */)
+  static readonly layer = Layer.effect(GalaxyFetch, /* implementation */)
 }
 ```
 
@@ -65,7 +65,7 @@ Services are provided via Effect Layers for testability and modularity:
 Effect.gen(function* () {
   const result = yield* someOperation()
   return result
-}).pipe(Effect.provide(GalaxyFetch.Live))
+}).pipe(Effect.provide(GalaxyFetch.layer))
 
 // Testing
 const testLayer = Layer.succeed(GalaxyFetch, mockFetch)
@@ -233,7 +233,7 @@ const workflowProgram = Effect.gen(function* () {
   Effect.catchTag('WorkflowError', (error) => {
     return Effect.logError(`Workflow failed: ${error.message}`)
   }),
-  Effect.provide(GalaxyFetch.Live),
+  Effect.provide(GalaxyFetch.layer),
   Effect.runPromise
 )
 ```
@@ -293,7 +293,7 @@ const analysisPipeline = pipe(
 
     return { history, invocation }
   }),
-  Effect.provide(GalaxyFetch.Live),
+  Effect.provide(GalaxyFetch.layer),
   Effect.tap(({ invocation }) =>
     Effect.log(`Workflow ${invocation.id} started`)
   )
@@ -449,7 +449,7 @@ export function myOperationEffect(param: string) { /* ... */ }
 
 export function myOperation(param: string) {
   return myOperationEffect(param).pipe(
-    Effect.provide(GalaxyFetch.Live),
+    Effect.provide(GalaxyFetch.layer),
     runWithConfig,
     Effect.runPromise
   )

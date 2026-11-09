@@ -26,9 +26,9 @@ export default defineEventHandler(async (event) => {
   }
 
   const finalLayer = Layer.mergeAll(
-    ServerSupabaseClient.Live,
-    ServerSupabaseClaims.Live,
-    Drizzle.Live,
+    ServerSupabaseClient.layer,
+    ServerSupabaseClaims.layer,
+    Drizzle.layer,
   )
 
   const result = await runGalaxyEffect(

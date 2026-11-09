@@ -48,12 +48,12 @@ const mockDrizzle = {
   select: vi.fn(),
 }
 
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, typeof mockDrizzle>() {
-  static readonly Live = Layer.succeed(MockDrizzle, mockDrizzle)
+class MockDrizzle extends Context.Tag('nuxt-galaxy/Drizzle')<MockDrizzle, typeof mockDrizzle>() {
+  static readonly layer = Layer.succeed(MockDrizzle, mockDrizzle)
 }
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, unknown>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
+class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, unknown>() {
+  static readonly layer = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
 }
 
 vi.mock('../../../../../src/runtime/server/utils/drizzle.js', () => ({

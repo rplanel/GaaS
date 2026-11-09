@@ -1,7 +1,7 @@
 import type { AnalysisRow, WorkflowRow } from '../../types/nuxt-galaxy'
 import { Data, Effect } from 'effect'
 import { toValue } from 'vue'
-import { NoSupabaseUserError, SupabaseClaimsLayer, SupabaseClientLayer } from './supabase'
+import { BrowserSupabaseClaims, BrowserSupabaseClient, NoSupabaseUserError } from './supabase'
 
 export interface WorkflowAnalysis extends AnalysisRow {
   workflows: WorkflowRow
@@ -22,8 +22,8 @@ export class GetWorkflowAnalysesError extends Data.TaggedError('GetWorkflowAnaly
 
 export function getWorkflowAnalysesEffect(workflowId: number) {
   return Effect.gen(function* () {
-    const supabase = yield* SupabaseClientLayer
-    const user = yield* SupabaseClaimsLayer
+    const supabase = yield* BrowserSupabaseClient
+    const user = yield* BrowserSupabaseClaims
     const userVal = toValue(user)
 
     if (!userVal) {

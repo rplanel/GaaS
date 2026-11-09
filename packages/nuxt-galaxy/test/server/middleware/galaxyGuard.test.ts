@@ -36,12 +36,12 @@ const mockRequireRole = vi.fn<(user: { id: string }, role: string) => Effect.Eff
   () => Effect.void,
 )
 
-class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, object>() {
-  static readonly Live = Layer.succeed(MockDrizzle, {})
+class MockDrizzle extends Context.Tag('nuxt-galaxy/Drizzle')<MockDrizzle, object>() {
+  static readonly layer = Layer.succeed(MockDrizzle, {})
 }
 
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
+class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
+  static readonly layer = Layer.succeed(MockServerSupabaseClient, () => Effect.succeed({}))
 }
 
 vi.mock('../../../src/runtime/server/utils/drizzle.js', () => ({

@@ -45,6 +45,6 @@ export default defineEventHandler(async (event) => {
     // the histories listing comes from this application's own database, not
     // from Galaxy, so the client that reads it is provided here rather than
     // left to the envelope
-    Effect.provide(ServerSupabaseClient.Live),
+    Effect.provide(ServerSupabaseClient.layer),
   ))
 })

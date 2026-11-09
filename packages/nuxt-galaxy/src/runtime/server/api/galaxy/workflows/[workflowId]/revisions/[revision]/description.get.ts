@@ -47,7 +47,7 @@ export default defineEventHandler(async (event) => {
       // the description reads the stored definition from this application's
       // own database, so the client that reads it is provided here rather
       // than left to the envelope
-      Effect.provide(Drizzle.Live),
+      Effect.provide(Drizzle.layer),
     ),
     {
       statuses: {

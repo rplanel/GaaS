@@ -28,8 +28,8 @@ let resolveHistory: (galaxyId: string) => Effect.Effect<unknown, unknown> = (gal
 }
 
 // Define mock service classes at top-level (before vi.mock hoisting)
-class MockServerSupabaseClient extends Context.Tag('@nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
-  static readonly Live = Layer.succeed(MockServerSupabaseClient, (_event: any) => {
+class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
+  static readonly layer = Layer.succeed(MockServerSupabaseClient, (_event: any) => {
     return Effect.succeed({
       schema: () => ({
         from: () => ({

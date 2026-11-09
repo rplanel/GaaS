@@ -72,7 +72,7 @@ vi.mock('../../../../src/runtime/server/utils/grizzle/workflowDescription', () =
 }))
 
 vi.mock('../../../../src/runtime/server/utils/drizzle', () => ({
-  Drizzle: { Live: Layer.empty },
+  Drizzle: { layer: Layer.empty },
 }))
 
 vi.mock('../../../../src/runtime/server/utils/galaxyCache', () => ({

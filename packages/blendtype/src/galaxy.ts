@@ -24,16 +24,16 @@ import { galaxyCall } from './galaxyCall'
  *
  * const myEffect = Effect.gen(function* () {
  *   yield* Effect.logInfo('Using GalaxyFetch layer')
- * }).pipe(Effect.provide(GalaxyFetch.Live))
+ * }).pipe(Effect.provide(GalaxyFetch.layer))
  *
  * Effect.runPromise(myEffect)
  * ```
  */
-export class GalaxyFetch extends Context.Tag('@blendtype/GalaxyFetch')<
+export class GalaxyFetch extends Context.Tag('blendtype/GalaxyFetch')<
   GalaxyFetch,
   ReturnType<typeof $fetch.create>
 >() {
-  static readonly Live = Layer.effect(
+  static readonly layer = Layer.effect(
     GalaxyFetch,
     Effect.gen(function* () {
       const { apiKey, url } = yield* BlendTypeConfig
@@ -78,7 +78,7 @@ export class GalaxyFetch extends Context.Tag('@blendtype/GalaxyFetch')<
  */
 export function makeGalaxyLayer(config: BlendTypeConfigImpl) {
   const configLayer = makeConfigLayer(config)
-  const galaxyFetchLayer = GalaxyFetch.Live.pipe(Layer.provide(configLayer))
+  const galaxyFetchLayer = GalaxyFetch.layer.pipe(Layer.provide(configLayer))
   // Expose both GalaxyFetch and BlendTypeConfig so downstream effects
   // that directly read config (e.g., uploadFileToHistoryFromBufferEffect for TUS endpoint)
   // are also satisfied.
