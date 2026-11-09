@@ -61,11 +61,11 @@ Example: `getWorkflowEffect()` and `getWorkflow()`
 Services are provided via Effect Layers for testability and modularity:
 
 ```typescript
-// Production
+// Production: makeGalaxyLayer provides GalaxyFetch and the config it reads
 Effect.gen(function* () {
   const result = yield* someOperation()
   return result
-}).pipe(Effect.provide(GalaxyFetch.layer))
+}).pipe(Effect.provide(makeGalaxyLayer({ url: 'https://galaxy.example.com', apiKey: 'key' })))
 
 // Testing
 const testLayer = Layer.succeed(GalaxyFetch, mockFetch)
@@ -233,7 +233,7 @@ const workflowProgram = Effect.gen(function* () {
   Effect.catchTag('WorkflowError', (error) => {
     return Effect.logError(`Workflow failed: ${error.message}`)
   }),
-  Effect.provide(GalaxyFetch.layer),
+  Effect.provide(makeGalaxyLayer({ url: 'https://galaxy.example.com', apiKey: 'key' })),
   Effect.runPromise
 )
 ```
@@ -293,7 +293,7 @@ const analysisPipeline = pipe(
 
     return { history, invocation }
   }),
-  Effect.provide(GalaxyFetch.layer),
+  Effect.provide(makeGalaxyLayer({ url: 'https://galaxy.example.com', apiKey: 'key' })),
   Effect.tap(({ invocation }) =>
     Effect.log(`Workflow ${invocation.id} started`)
   )
@@ -447,10 +447,9 @@ When contributing, follow these patterns:
 ```typescript
 export function myOperationEffect(param: string) { /* ... */ }
 
-export function myOperation(param: string) {
+export function myOperation(param: string, config: BlendTypeConfigImpl) {
   return myOperationEffect(param).pipe(
-    Effect.provide(GalaxyFetch.layer),
-    runWithConfig,
+    Effect.provide(makeGalaxyLayer(config)),
     Effect.runPromise
   )
 }
