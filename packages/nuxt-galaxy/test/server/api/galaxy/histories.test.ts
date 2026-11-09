@@ -28,8 +28,10 @@ let resolveHistory: (galaxyId: string) => Effect.Effect<unknown, unknown> = (gal
   return Effect.succeed(histories[galaxyId])
 }
 
-// The mock tag comes from the fixtures, keyed on the real service's id, so a
-// stale id cannot pass for the real one (see test/server/fixtures.ts).
+// The mock tag comes from test/server/mockServices.ts, keyed on the real
+// service's id, so a stale id cannot pass for the real one. It is not in
+// fixtures.ts: that module imports the real service modules, which would
+// evaluate the mock's factory too early (see mockServices.ts).
 const MockServerSupabaseClient = mockServerSupabaseClientTag((_event: any) => {
   return Effect.succeed({
     schema: () => ({
