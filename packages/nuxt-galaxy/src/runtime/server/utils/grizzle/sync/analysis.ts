@@ -250,9 +250,10 @@ export function updateAnalysisMonitoringOutcome(
 /**
  * Spends the on-demand sync request this attempt was holding (#237).
  *
- * `heldSince` is when the attempt started: a request made during the sync
- * carries a later `sync_requested_at` and survives it, for the next run's
- * page query to take up. A run that never acquired the lock holds nothing
+ * `heldSince` is when this run's first attempt took the lock, from the
+ * database's clock (`acquire_sync_lock`'s `locked_at`): a request made during
+ * the sync carries a later `sync_requested_at` and survives it, for the next
+ * run's page query to take up. A run that never acquired the lock holds nothing
  * (`heldSince` null) and clears nothing, and a defect or an interruption —
  * which `Effect.tap`/`Effect.tapError` never see — clears nothing either.
  *
@@ -303,7 +304,8 @@ export function syncAnalysisEffect(
 ) {
   let currentAnalysis: { sync_attempts: number } | null = null
   /**
-   * When this run's first attempt started, set once its lock is acquired:
+   * When this run's first attempt took the lock — `acquire_sync_lock`'s
+   * `locked_at`, from the database's clock — set once the lock is acquired:
    * the bound the request clear compares against, so a request made during
    * the sync — after this moment — survives it and the next run reads
    * it. `null` until the lock is held, which is also what keeps a
@@ -312,16 +314,18 @@ export function syncAnalysisEffect(
   let attemptStartedAt: Date | null = null
   return Effect.gen(function* () {
     yield* Effect.logDebug('starting analysis')
-    const acquired = yield* acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds)
-    yield* Effect.logDebug('lock acquired', { acquired })
-    if (!acquired) {
+    const lockedAt = yield* acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds)
+    yield* Effect.logDebug('lock acquired', { lockedAt: lockedAt?.toISOString() ?? null })
+    if (!lockedAt) {
       return
     }
     // The first attempt of this run fixes the bound: a retried attempt is
     // the same sync run, so a request made during any of its attempts
-    // survives the whole run.
+    // survives the whole run. Both `lockedAt` and `sync_requested_at` are
+    // stamped by the database's clock, so no app-server skew can blur the
+    // "made during the sync" boundary (R7).
     if (!attemptStartedAt) {
-      attemptStartedAt = new Date()
+      attemptStartedAt = lockedAt
     }
     yield* Effect.addFinalizer(() =>
       releaseSyncLock(supabase, analysisId).pipe(

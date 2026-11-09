@@ -179,6 +179,9 @@ describe('post /api/db/analyses/:id/sync', () => {
       statusCode: 404,
       statusMessage: 'Analysis not found',
     })
+    // The refusal must leave no request behind: nothing is stored for an
+    // analysis the caller does not own or cannot name (R1).
+    expect(mockMarkAnalysisSyncRequested).not.toHaveBeenCalled()
   })
 
   it('returns 403 when caller is not the owner', async () => {
@@ -190,6 +193,9 @@ describe('post /api/db/analyses/:id/sync', () => {
       statusCode: 403,
       statusMessage: 'Forbidden',
     })
+    // Another user's analysis: the 403 must not have stored a request on
+    // it (R1) — that would force its sync past its backoff.
+    expect(mockMarkAnalysisSyncRequested).not.toHaveBeenCalled()
   })
 
   it('returns 404 when route id is not numeric', async () => {
@@ -202,6 +208,8 @@ describe('post /api/db/analyses/:id/sync', () => {
       statusCode: 404,
       statusMessage: 'Analysis not found',
     })
+    // No analysis is named, so nothing may be stored (R1).
+    expect(mockMarkAnalysisSyncRequested).not.toHaveBeenCalled()
   })
 
   it('returns 401 when user is unauthenticated', async () => {

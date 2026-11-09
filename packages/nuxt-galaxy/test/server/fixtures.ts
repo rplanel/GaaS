@@ -777,8 +777,9 @@ function parseOrCondition(condition: string): OrCondition {
  * storage schema's `objects` is seeded as `objects`.
  *
  * `options.rpc` answers one `rpc` call per entry, in call order, and refuses
- * once the list runs out; without it every call is granted, which is what
- * `acquire_sync_lock` does. `options.failures` makes one write fail, keyed
+ * once the list runs out; without it every call is granted — the `locked_at`
+ * the real `acquire_sync_lock` answers — so a sync the double runs takes its
+ * lock. `options.failures` makes one write fail, keyed
  * `'<table>:<insert | update | delete>'` and consumed by the first write
  * that matches — keyed by table and action rather than by position, for
  * the same reason as the answers.
@@ -960,7 +961,10 @@ export function createStatefulSupabase(
     },
     rpc: (name: string, params?: unknown) => {
       recordCall('rpc', name, params)
-      const response = options?.rpc ? options.rpc[rpcIndex++] : { data: true, error: null }
+      // The default answer is what `acquire_sync_lock` answers now: the
+      // lock's `locked_at` as an ISO string, the database's clock's word for
+      // "acquired".
+      const response = options?.rpc ? options.rpc[rpcIndex++] : { data: new Date().toISOString(), error: null }
       if (!response) {
         throw new Error(`the stateful Supabase double has no rpc answer left for \`${name}\``)
       }

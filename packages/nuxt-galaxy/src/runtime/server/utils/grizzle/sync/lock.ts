@@ -12,11 +12,20 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * Takes the analysis's sync lock, answering the lock's `locked_at` — stamped
+ * by the database's clock, in the same statement that took the lock — or null
+ * when the lock was already held (#237, R7).
+ *
+ * The timestamp is the sync request clear's bound: it comes from the same
+ * clock that writes `sync_requested_at`, so no app-server skew can blur the
+ * "made during the sync" boundary.
+ */
 export function acquireSyncLock(
   supabase: SupabaseClient<Database>,
   analysisId: number,
   ttlSeconds: number,
-): Effect.Effect<boolean, SyncLockError, never> {
+): Effect.Effect<Date | null, SyncLockError, never> {
   return Effect.gen(function* () {
     yield* Effect.logDebug('acquiring sync lock', { analysisId, ttlSeconds })
 
@@ -37,7 +46,12 @@ export function acquireSyncLock(
       )
     }
 
-    return data ?? false
+    // PostgREST hands a timestamptz back as an ISO string; null means the
+    // lock was held and not acquired.
+    if (data === null) {
+      return null
+    }
+    return new Date(data)
   }).pipe(
     Effect.annotateLogs({
       analysisId: String(analysisId),

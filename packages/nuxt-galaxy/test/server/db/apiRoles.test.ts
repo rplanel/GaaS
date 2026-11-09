@@ -668,7 +668,10 @@ describe.skipIf(!live)('the server', () => {
       const { mine } = await twoOwners(tx)
       await actAs(tx, 'service_role')
 
-      expect(await tx`select galaxy.acquire_sync_lock(${mine.analysisId}, 60) as locked`).toEqual([{ locked: true }])
+      // The RPC answers `locked_at` — a timestamptz from the database's
+      // clock — now, not a boolean (#237's clear bound).
+      const [lock] = await tx`select galaxy.acquire_sync_lock(${mine.analysisId}, 60) as locked`
+      expect(lock).toMatchObject({ locked: expect.any(Date) })
       await tx`update galaxy.analyses set state = 'scheduled', is_sync = true, sync_attempts = 0 where id = ${mine.analysisId}`
       await tx`update galaxy.histories set state = 'ok', is_sync = true where id = ${mine.historyId}`
       const [job] = await tx`insert into galaxy.jobs (state, tool_id, owner_id, galaxy_id, step_id, analysis_id) values ('running', 'cat1', ${OWNER}, 'job-171-synced', 2, ${mine.analysisId}) returning id`

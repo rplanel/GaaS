@@ -89,15 +89,15 @@ async function syncAnalysis() {
   try {
     await $fetch(`/api/db/analyses/${analysisIdFromRoute.value}/sync`, { method: 'POST' })
     toast.add({
-      title: 'Sync queued',
-      description: 'The analysis sync has been queued.',
+      title: 'Sync requested',
+      description: 'The analysis sync has been requested.',
       color: 'success',
       icon: 'i-lucide-circle-check',
     })
   }
   catch (error) {
     const statusCode = statusCodeOf(error)
-    // The sync was not queued, and the reader is told why (#208). The log
+    // The sync was not requested, and the reader is told why (#208). The log
     // reads the server's words off the body, never the reason phrase, which
     // HTTP/2 does not carry (`serverRefusal.ts`, #63; !215, R4). With no
     // body, as when the network fails, ofetch's own message names the request.

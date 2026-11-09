@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Context } from 'effect'
 import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
-import { Effect, Layer } from 'effect'
+import { Cause, Effect, Exit, Fiber, HashMap, Layer, Logger, LogLevel } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { syncJobEffect } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import {
@@ -147,6 +147,12 @@ const analysisId = 1
 const historyId = 10
 const galaxyInvocationId = 'galaxy-invocation-1'
 
+// The lock's `locked_at`, from the database's clock, as the default mock
+// answers it: an instant before every test's run, so a request stored
+// during the sync (always later) survives the clear, while a request the
+// rows bring from the fixture (before it) is spent.
+const LOCKED_AT = new Date('2026-11-09T09:15:29.000Z')
+
 const defaultSyncConfig = {
   lockTtlSeconds: 900,
   batchSize: 20,
@@ -220,7 +226,10 @@ describe('syncAnalysisEffect', () => {
   }
 
   beforeEach(() => {
-    vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(true))
+    // The lock answers `locked_at`, from the database's clock — an instant
+    // before the sync runs, so any request the tests store during it is
+    // later and survives the clear.
+    vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(LOCKED_AT))
     vi.mocked(releaseSyncLock).mockReturnValue(Effect.void)
     vi.mocked(syncJobEffect).mockReturnValue(Effect.succeed(42))
     vi.mocked(syncOutputDatasetEffect).mockReturnValue(Effect.void)
@@ -291,7 +300,7 @@ describe('syncAnalysisEffect', () => {
   }
 
   it('skips when lock cannot be acquired', async () => {
-    vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(false))
+    vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(null))
     const supabase = createMockSupabase()
     const layer = createMockGalaxyLayer(scheduledInvocation)
 
@@ -1245,7 +1254,7 @@ describe('syncAnalysisEffect', () => {
   })
 
   it('does not update sync_attempts when the lock cannot be acquired', async () => {
-    vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(false))
+    vi.mocked(acquireSyncLock).mockReturnValue(Effect.succeed(null))
     const supabase = createMockSupabase()
     const layer = createMockGalaxyLayer(scheduledInvocation)
 
@@ -1274,12 +1283,71 @@ describe('syncAnalysisEffect', () => {
   })
 
   describe('the stored sync request (#237)', () => {
-    it('is cleared when the attempt finishes successfully, with a bound at the attempt\'s start', async () => {
+    // A completed invocation with one step, so an attempt that wants to hang
+    // or die mid-sync has a place to do it: the job sync.
+    const completedInvocation: bt.GalaxyInvocation = {
+      ...scheduledInvocation,
+      state: 'completed',
+      steps: [
+        {
+          model_class: 'WorkflowInvocationStep',
+          id: 'step-1',
+          update_time: '2024-01-01T00:00:00.000Z',
+          job_id: 'galaxy-job-1',
+          workflow_step_id: 'ws-1',
+          subworkflow_invocation_id: null,
+          state: 'scheduled',
+          order_index: 0,
+          workflow_step_label: 'step-one',
+          workflow_step_uuid: 'wsu-1',
+        },
+      ],
+    }
+
+    /** The clear's `sync_requested_at` bound, of the runs the tests make. */
+    function clearBounds(calls: RecordedCalls): unknown[][] {
+      return callsTo(calls, 'lte').filter(call => call[0] === 'sync_requested_at')
+    }
+
+    /** Every log line the run wrote, captured in place of the default logger. */
+    function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
+      const logger = Logger.make(({ logLevel, message, annotations }) => {
+        const level = logLevel.label
+        const messageString = (Array.isArray(message) ? message : [message])
+          .map(part => typeof part === 'string' ? part : JSON.stringify(part))
+          .join(' ')
+        const annotationString = HashMap.toEntries(annotations)
+          .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+          .join(' ')
+        messages.push(annotationString.length > 0
+          ? `[${level}] ${messageString} ${annotationString}`
+          : `[${level}] ${messageString}`)
+      })
+
+      return Logger.replace(Logger.defaultLogger, logger).pipe(
+        Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
+      )
+    }
+
+    it('is cleared when the attempt finishes successfully, bounded by the lock, so a request made during the sync survives it', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
       })
-      const layer = createMockGalaxyLayer(scheduledInvocation)
-      const before = Date.now()
+      // The user asks for a sync while this one runs: the request is
+      // written during the Galaxy fetch — after the lock, before the
+      // finish (R3). The fetch takes a moment, as a real one does, so
+      // the moment of the request is well before the attempt's finish.
+      let requestedDuringSync: string | null = null
+      const layer = Layer.effect(
+        bt.GalaxyFetch,
+        Effect.sync(() =>
+          (async () => {
+            await new Promise(resolve => setTimeout(resolve, 25))
+            requestedDuringSync = new Date().toISOString()
+            return scheduledInvocation
+          }) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
+        ),
+      )
 
       await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
 
@@ -1288,14 +1356,13 @@ describe('syncAnalysisEffect', () => {
       // not sync state (#237).
       expect(calls.update).toContainEqual([{ sync_requested_at: null }])
       expect(calls.eq).toContainEqual(['id', analysisId])
-      const bounds = callsTo(calls, 'lte').filter(call => call[0] === 'sync_requested_at')
+      const bounds = clearBounds(calls)
       expect(bounds).toHaveLength(1)
-      // The bound is the moment this attempt started, so a request made
-      // during the sync — a timestamp after the bound — survives it and
-      // is read by the next run's page query.
+      // The bound is the lock's `locked_at`, from the database's clock, so
+      // the request made during the sync is later and survives it, for the
+      // next run's page query to take up.
       const bound = new Date(bounds[0]![1] as string).getTime()
-      expect(bound).toBeGreaterThanOrEqual(before)
-      expect(bound).toBeLessThanOrEqual(Date.now())
+      expect(bound).toBeLessThanOrEqual(new Date(requestedDuringSync!).getTime())
     })
 
     it('is cleared when the attempt finishes in failure', async () => {
@@ -1312,7 +1379,7 @@ describe('syncAnalysisEffect', () => {
       expect(supabase.__calls.update).toEqual([[{ sync_requested_at: null }]])
     })
 
-    it('warns and swallows a refused clear, never changing the outcome', async () => {
+    it('warns and swallows a refused clear on the failure path, never changing the outcome', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: { ...baseAnalysisRow, owner_id: 'other-owner' }, error: null },
         // A PostgREST update answers in-band: the refused clear is an
@@ -1320,12 +1387,129 @@ describe('syncAnalysisEffect', () => {
         clearUpdateResult: { data: null, error: { message: 'update refused' } },
       })
       const layer = createMockGalaxyLayer(scheduledInvocation)
+      const messages: string[] = []
 
-      await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
+      await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(
+        Effect.provide(createLogCaptureLayer(messages)),
+      ))).rejects.toThrow('Ownership mismatch')
 
+      // The refused clear is warned about, not swallowed silently (R5).
+      expect(messages.join('\n')).toContain('failed to clear sync request')
+      expect(messages.join('\n')).toContain('update refused')
       // The clear was attempted and refused, and the run still ends with
       // the sync's own failure: the request survives for the next run.
       expect(supabase.__calls.update).toEqual([[{ sync_requested_at: null }]])
+    })
+
+    it('swallows a refused clear on the success path too, and the sync still finishes', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+        clearUpdateResult: { data: null, error: { message: 'update refused' } },
+      })
+      const layer = createMockGalaxyLayer(scheduledInvocation)
+      const messages: string[] = []
+
+      // The refused clear never fails the sync: the request is the
+      // request's own write, not sync state.
+      await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(
+        Effect.provide(createLogCaptureLayer(messages)),
+      ))
+
+      expect(messages.join('\n')).toContain('failed to clear sync request')
+      const { __calls: calls } = supabase
+      // The clear was attempted …
+      expect(calls.update).toContainEqual([{ sync_requested_at: null }])
+      // … and the outcome update still happened: the sync is not undone.
+      expect(calls.update).toContainEqual([
+        {
+          state: 'scheduled',
+          invocation: scheduledInvocation,
+          is_sync: false,
+          stderr: null,
+          sync_attempts: 0,
+          last_sync_error_at: null,
+          next_sync_at: null,
+        },
+      ])
+    })
+
+    it('keeps its bound at a retrying run\'s first attempt, so a request made between attempts survives the whole run', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      // A fresh lock time per acquisition, as the database stamps one per
+      // attempt: a bound reset on the second attempt shows up here (R4).
+      vi.mocked(acquireSyncLock).mockClear()
+      vi.mocked(acquireSyncLock).mockImplementation(() => Effect.succeed(new Date()))
+      let fetches = 0
+      let requestedBetweenAttempts: string | null = null
+      const layer = Layer.effect(
+        bt.GalaxyFetch,
+        Effect.sync(() =>
+          (async () => {
+            fetches++
+            if (fetches === 1) {
+              // The user asks for a sync while the first attempt fails:
+              // between this attempt's lock and the next one's.
+              requestedBetweenAttempts = new Date().toISOString()
+              throw new Error('Service Unavailable')
+            }
+            return scheduledInvocation
+          }) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
+        ),
+      )
+
+      await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+
+      expect(vi.mocked(acquireSyncLock)).toHaveBeenCalledTimes(2)
+      const bounds = clearBounds(supabase.__calls)
+      expect(bounds).toHaveLength(1)
+      // The second attempt re-locked after the request was made, yet the
+      // clear still compares against the first attempt's lock: one run,
+      // one request, one clear.
+      const bound = new Date(bounds[0]![1] as string).getTime()
+      expect(bound).toBeLessThanOrEqual(new Date(requestedBetweenAttempts!).getTime())
+    })
+
+    it('is not cleared when the attempt dies mid-sync', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(completedInvocation)
+      vi.mocked(syncJobEffect).mockReturnValueOnce(Effect.die(new Error('the job sync exploded')))
+
+      const result = await Effect.runPromise(
+        syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+      )
+
+      // A defect reaches neither tap, so the request stays for the next
+      // run to take up again (R6).
+      expect(Exit.isFailure(result)).toBe(true)
+      const failure = Exit.match(result, {
+        onFailure: cause => Cause.squash(cause),
+        onSuccess: () => new Error('the attempt unexpectedly succeeded'),
+      })
+      expect(failure).toBeInstanceOf(Error)
+      expect((failure as Error).message).toBe('the job sync exploded')
+      expect(supabase.__calls.update ?? []).not.toContainEqual([{ sync_requested_at: null }])
+    })
+
+    it('is not cleared when the attempt is interrupted mid-sync', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(completedInvocation)
+      // The attempt hangs inside the job sync, never finishing.
+      vi.mocked(syncJobEffect).mockImplementationOnce(() => Effect.never)
+
+      const fiber = Effect.runFork(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+      await vi.waitFor(() => expect(vi.mocked(syncJobEffect)).toHaveBeenCalled())
+      await Effect.runPromise(Fiber.interrupt(fiber))
+
+      // An interruption reaches neither tap, so the request stays — while
+      // the finalizer below it still released the lock.
+      expect(supabase.__calls.update ?? []).not.toContainEqual([{ sync_requested_at: null }])
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
     })
   })
 })

@@ -230,9 +230,15 @@ export const lifeOfAnAnalysisEdges: Edge[] = [
   ...chain('galaxy-history', 'galaxy-datasets', 'galaxy-invocation', 'galaxy-jobs'),
 
   edge('page', 'sync-request', 'sync-request', 't2'),
+  // The endpoint stores the request on the analysis row before waking the
+  // task, so the row — not the wake-up — carries the request (#237)
+  edge('sync-request', 't1', 'analysis-row', 'b2', 'request stored'),
   edge('sync-request', 'r', 'take-lock', 'l'),
   edge('schedule', 'r', 'take-lock', 'l'),
   ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-jobs', 'copy-outputs', 'write-history', 'release-lock'),
+  // The attempt's finish spends the request it was holding on the row
+  // (#237): drawn from the lane's last step, the arrow runs back along it
+  edge('release-lock', 't1', 'analysis-row', 'b1', 'request spent'),
   edge('copy-outputs', 'b1', 'update-jobs', 'b3', 'next step'),
   edge('read-invocation', 't1', 'galaxy-invocation', 'b2', 'read'),
   edge('read-invocation', 't3', 'galaxy-jobs', 'b2', 'read'),

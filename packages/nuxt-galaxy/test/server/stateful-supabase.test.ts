@@ -173,7 +173,12 @@ describe('the stateful Supabase double', () => {
     it('grants every rpc call when no answers are configured, as acquire_sync_lock is', async () => {
       const { supabase } = createStatefulSupabase({ analyses: [] })
 
-      await expect(supabase.schema('galaxy').rpc('acquire_sync_lock')).resolves.toEqual({ data: true, error: null })
+      // The default answer is the `locked_at` the real RPC returns: a
+      // timestamptz, so the lock is granted.
+      const granted = await supabase.schema('galaxy').rpc('acquire_sync_lock')
+      expect(granted.error).toBeNull()
+      expect(granted.data).toEqual(expect.any(String))
+      expect(Number.isNaN(new Date(granted.data as string).getTime())).toBe(false)
     })
   })
 

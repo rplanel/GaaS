@@ -628,6 +628,20 @@ describe('sync-flow integration', () => {
       next_sync_at: '2999-01-01T00:00:00.000Z',
       sync_requested_at: null,
     }
+    // A requested row another worker's sync holds the lock of: this run
+    // never takes it up, so its older request must survive every other
+    // row's clear — a clear is bounded to the analysis that made it (R2).
+    const requestedButLockHeld = {
+      id: 5,
+      state: 'completed',
+      galaxy_id: galaxyInvocationId,
+      history_id: 10,
+      owner_id: ownerId,
+      sync_attempts: 0,
+      is_sync: true,
+      next_sync_at: '2999-03-01T00:00:00.000Z',
+      sync_requested_at: '2026-11-01T00:00:00.000Z',
+    }
     const dueNow = {
       id: 4,
       state: 'scheduled',
@@ -639,12 +653,28 @@ describe('sync-flow integration', () => {
       next_sync_at: null,
       sync_requested_at: null,
     }
-    const { supabase, rows } = createStatefulSupabase(createSyncWorld([
-      requestedAndBackedOff,
-      requestedDuringThisSync,
-      backedOffControl,
-      dueNow,
-    ]))
+    // The lock answers, one per attempt in take-up order — rows 1, 2, the
+    // lock-held 5, then 4, whose null `next_sync_at` sorts last — with the
+    // timestamp the real `acquire_sync_lock` answers, and a null for the
+    // held one.
+    const lockGrantedAt = new Date().toISOString()
+    const { supabase, rows } = createStatefulSupabase(
+      createSyncWorld([
+        requestedAndBackedOff,
+        requestedDuringThisSync,
+        backedOffControl,
+        dueNow,
+        requestedButLockHeld,
+      ]),
+      {
+        rpc: [
+          { data: lockGrantedAt, error: null },
+          { data: lockGrantedAt, error: null },
+          { data: null, error: null },
+          { data: lockGrantedAt, error: null },
+        ],
+      },
+    )
 
     const completedInvocation: bt.GalaxyInvocation = {
       model_class: 'WorkflowInvocation',
@@ -668,23 +698,30 @@ describe('sync-flow integration', () => {
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
 
-    // The three rows the page query took up: both requested rows and the
-    // due one, never the backed-off control.
-    expect(result.result).toEqual({ synced: 3, failed: 0, skipped: 0, errors: [] })
+    // The page query took up every due row: both requested rows, the
+    // lock-held one — which the refused lock turns into a no-op the task
+    // still counts as a finished attempt — and the due one, never the
+    // backed-off control.
+    expect(result.result).toEqual({ synced: 4, failed: 0, skipped: 0, errors: [] })
 
     const requestedAt = (id: number) =>
       rows('analyses').find(row => row.id === id)?.sync_requested_at
     // The request the attempt held is spent; the one made during the sync
-    // survives it, and the control's row is untouched.
+    // survives it, and the control's row is untouched. The lock-held row's
+    // older request survives too: another row's clear must never spend it
+    // (R2) — losing it would be #237's bug again.
     expect(requestedAt(1)).toBeNull()
     expect(requestedAt(2)).toBe('2999-06-01T00:00:00.000Z')
     expect(requestedAt(3)).toBeNull()
-    // Every taken-up row finished its sync, request or none.
+    expect(requestedAt(5)).toBe('2026-11-01T00:00:00.000Z')
+    // Every taken-up row finished its sync, request or none; the lock-held
+    // row kept its row exactly as it was.
     expect(rows('analyses').map(row => [row.id, row.state, row.is_sync])).toEqual([
       [1, 'completed', true],
       [2, 'completed', true],
       [3, 'scheduled', false],
       [4, 'completed', true],
+      [5, 'completed', true],
     ])
   })
 })

@@ -885,7 +885,7 @@ export type Database = {
     Functions: {
       acquire_sync_lock: {
         Args: { p_analysis_id: number; p_ttl_seconds: number }
-        Returns: boolean
+        Returns: string
       }
     }
     Enums: {
