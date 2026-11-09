@@ -12,9 +12,7 @@ let resolveWorkflows: () => Effect.Effect<unknown, unknown> = () => Effect.succe
 // Mock blendtype. `toGalaxyServiceUnavailable` is the identity so the real
 // `.pipe` chain runs — stubbing `pipe` itself would skip `Effect.either` and
 // test nothing.
-vi.mock('blendtype', async () => ({
-  // The real tag, not a stand-in: `evlog-effect` builds a Layer keyed on it.
-  BlendTypeLogger: (await vi.importActual<typeof import('blendtype')>('blendtype')).BlendTypeLogger,
+vi.mock('blendtype', () => ({
   getWorkflowsEffect: vi.fn(() => resolveWorkflows()),
   toGalaxyServiceUnavailable: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
   makeGalaxyLayer: vi.fn(() => Layer.empty),

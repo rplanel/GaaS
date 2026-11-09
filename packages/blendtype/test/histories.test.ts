@@ -1,10 +1,12 @@
 import type { Context } from 'effect'
 import type * as TusTypes from 'tus-js-client'
 import type { TusUploadError } from '../src/histories'
-import type { CapturedBlendTypeLog } from './fixtures'
+import type { CapturedLogEntry } from './fixtures'
+import { Buffer } from 'node:buffer'
 import { Effect, Layer, pipe } from 'effect'
 import * as tus from 'tus-js-client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { makeConfigLayer } from '../src/config'
 import { HistoryError } from '../src/errors'
 import { GalaxyFetch } from '../src/galaxy'
 import {
@@ -20,14 +22,15 @@ import {
   getHistoriesEffect,
   getHistory,
   getHistoryEffect,
+  uploadFileToHistoryFromBufferEffect,
   uploadFileToHistoryFromUrlEffect,
   uploadWithTus,
 } from '../src/histories'
 import {
-  createBlendTypeLoggerCaptureLayer,
   createFailureLayer,
   createHttpErrorLayer,
   createLogCaptureLayer,
+  createLogEntryCaptureLayer,
   createServiceUnavailableLayer,
   createSuccessLayer,
   createUrlTrackingLayer,
@@ -323,46 +326,88 @@ describe('deleteHistoryEffect', () => {
       Effect.runPromise,
     ))
 
-  it('routes its success line through a provided BlendTypeLogger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
+  it('logs its success line with the history id as an annotation', async () => {
+    const entries: CapturedLogEntry[] = []
 
     const result = await deleteHistoryEffect('hist-to-delete').pipe(
       Effect.provide(createSuccessLayer(mockGalaxyHistory)),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
     expect(result).toEqual(mockGalaxyHistory)
-    expect(logs).toEqual([])
     expect(entries).toEqual([{
-      level: 'info',
-      message: '[deleteHistoryEffect] deleted history hist-to-delete',
-      context: { historyId: 'hist-to-delete', function: 'deleteHistoryEffect' },
+      level: 'INFO',
+      message: '[deleteHistoryEffect] deleted history',
+      annotations: { historyId: 'hist-to-delete', function: 'deleteHistoryEffect' },
     }])
   })
 })
 
 describe('uploadFileToHistoryFromUrlEffect', () => {
-  it('routes its success line through a provided BlendTypeLogger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
+  it('logs its success line with its identifiers as annotations, and not the signed URL', async () => {
+    const entries: CapturedLogEntry[] = []
 
     const result = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'file.txt', srcUrl: 'https://example.org/file.txt?token=eyJhbGciOiJIUzI1NiJ9' }).pipe(
       Effect.provide(createSuccessLayer({ outputs: [] })),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
     expect(result).toEqual({ outputs: [] })
-    expect(logs).toEqual([])
     expect(entries).toEqual([{
-      level: 'info',
-      message: '[uploadFileToHistoryFromUrlEffect] uploaded file file.txt to history history-id',
-      context: { historyId: 'history-id', name: 'file.txt', function: 'uploadFileToHistoryFromUrlEffect' },
+      level: 'INFO',
+      message: '[uploadFileToHistoryFromUrlEffect] uploaded file to history',
+      annotations: { historyId: 'history-id', name: 'file.txt', function: 'uploadFileToHistoryFromUrlEffect' },
     }])
+  })
+})
+
+describe('uploadFileToHistoryFromBufferEffect', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockUploadInstance = undefined
+    mockUrl = undefined
+  })
+
+  it('logs the TUS upload\'s start, session and completion with their identifiers as annotations', async () => {
+    const entries: CapturedLogEntry[] = []
+    const apiKey = 'secret-api-key-0123'
+    mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+    setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
+
+    const result = await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'reads.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey, url: 'https://galaxy.example.com' })),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.runPromise,
+    )
+
+    expect(result).toEqual({ outputs: [] })
+    const upload = { historyId: 'history-id', name: 'reads.fastq', function: 'uploadFileToHistoryFromBufferEffect' }
+    expect(entries.filter(e => e.message !== 'initialized')).toEqual([
+      {
+        level: 'INFO',
+        message: '[uploadFileToHistoryFromBufferEffect] starting TUS upload',
+        annotations: { ...upload, size: 8 },
+      },
+      {
+        level: 'INFO',
+        message: '[uploadFileToHistoryFromBufferEffect] TUS upload complete',
+        annotations: { ...upload, sessionId: 'session-abc123' },
+      },
+      {
+        level: 'INFO',
+        message: '[uploadFileToHistoryFromBufferEffect] uploaded file to history',
+        annotations: upload,
+      },
+    ])
+    // The key travels in the upload's headers; no line may carry it (#117).
+    expect(JSON.stringify(entries)).not.toContain(apiKey)
   })
 })
 
@@ -482,30 +527,27 @@ describe('downloadDatasetStreamEffect', () => {
     expect(logs.every(l => l.includes('historyId="hid"') && l.includes('datasetId="did"') && l.includes('function="downloadDatasetStreamEffect"'))).toBe(true)
   })
 
-  it('routes its lines through a provided BlendTypeLogger instead of the Effect logger', async () => {
-    const logs: string[] = []
-    const entries: CapturedBlendTypeLog[] = []
+  it('logs every line at info with the dataset\'s identifiers as annotations', async () => {
+    const entries: CapturedLogEntry[] = []
     const layer = createMockGalaxyLayer({
       'api/histories/hid/contents/did': { file_size: 0, id: 'did', state: 'ok' },
     })
 
     const result = await downloadDatasetStreamEffect('hid', 'did').pipe(
       Effect.provide(layer),
-      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
-      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.provide(createLogEntryCaptureLayer(entries)),
       Effect.runPromise,
     )
 
     expect(result).toBeNull()
-    expect(logs).toEqual([])
     expect(entries).toHaveLength(3)
-    expect(entries.every(e => e.level === 'info')).toBe(true)
+    expect(entries.every(e => e.level === 'INFO')).toBe(true)
     expect(entries[0]).toEqual({
-      level: 'info',
+      level: 'INFO',
       message: '[downloadDatasetStreamEffect] start',
-      context: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
+      annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
     })
-    expect(entries[1]?.context).toMatchObject({ file_size: 0, state: 'ok' })
+    expect(entries[1]?.annotations).toMatchObject({ historyId: 'hid', datasetId: 'did', file_size: 0, state: 'ok' })
     expect(entries[2]?.message).toContain('returning null because file_size === 0')
   })
 
@@ -540,8 +582,8 @@ describe('downloadDatasetStreamEffect', () => {
   })
 
   it('wraps getDatasetEffect failures in HistoryError', async () => {
-    const logs: string[] = []
-    const logLayer = createLogCaptureLayer(logs)
+    const entries: CapturedLogEntry[] = []
+    const logLayer = createLogEntryCaptureLayer(entries)
     const layer = Layer.succeed(
       GalaxyFetch,
       (async (url: string) => {
@@ -563,16 +605,21 @@ describe('downloadDatasetStreamEffect', () => {
       expect(error.message).toContain('Error getting dataset')
       expect(error.historyId).toBe('hid')
     })
-    expect(logs).toHaveLength(2)
-    expect(logs.some(l => l.includes('[INFO] [downloadDatasetStreamEffect] start'))).toBe(true)
-    expect(logs.some(l => l.includes('[ERROR] [downloadDatasetStreamEffect] error getting dataset'))).toBe(true)
-    expect(logs.some(l => l.includes('error="Error getting dataset did: dataset lookup failed"'))).toBe(true)
-    expect(logs.every(l => l.includes('historyId="hid"') && l.includes('datasetId="did"') && l.includes('function="downloadDatasetStreamEffect"'))).toBe(true)
+    // Effect adds a debug line of its own when the fiber fails.
+    expect(entries.filter(e => e.level !== 'DEBUG')).toEqual([
+      { level: 'INFO', message: '[downloadDatasetStreamEffect] start', annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' } },
+      {
+        level: 'ERROR',
+        message: '[downloadDatasetStreamEffect] error getting dataset',
+        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
+        cause: expect.stringContaining('Error getting dataset did: dataset lookup failed'),
+      },
+    ])
   })
 
   it('wraps display fetch failures in HistoryError', async () => {
-    const logs: string[] = []
-    const logLayer = createLogCaptureLayer(logs)
+    const entries: CapturedLogEntry[] = []
+    const logLayer = createLogEntryCaptureLayer(entries)
     const layer = Layer.succeed(
       GalaxyFetch,
       (async (url: string) => {
@@ -596,15 +643,25 @@ describe('downloadDatasetStreamEffect', () => {
       expect(error.message).toContain('Error downloading stream')
       expect(error.historyId).toBe('hid')
     })
-    expect(logs).toHaveLength(4)
-    expect(logs.some(l => l.includes('[INFO] [downloadDatasetStreamEffect] start'))).toBe(true)
-    expect(logs.some(l => l.includes('file_size=3'))).toBe(true)
-    expect(logs.some(l => l.includes('state="ok"'))).toBe(true)
-    expect(logs.some(l => l.includes('fetching stream'))).toBe(true)
-    expect(logs.some(l => l.includes('url="api/histories/hid/contents/did/display"'))).toBe(true)
-    expect(logs.some(l => l.includes('[ERROR] [downloadDatasetStreamEffect] error fetching stream'))).toBe(true)
-    expect(logs.some(l => l.includes('error="Error: stream fetch failed"'))).toBe(true)
-    expect(logs.every(l => l.includes('historyId="hid"') && l.includes('datasetId="did"') && l.includes('function="downloadDatasetStreamEffect"'))).toBe(true)
+    expect(entries.filter(e => e.level !== 'DEBUG')).toEqual([
+      { level: 'INFO', message: '[downloadDatasetStreamEffect] start', annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' } },
+      {
+        level: 'INFO',
+        message: '[downloadDatasetStreamEffect] dataset file_size and state',
+        annotations: { ...{ historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' }, file_size: 3, state: 'ok' },
+      },
+      {
+        level: 'INFO',
+        message: '[downloadDatasetStreamEffect] fetching stream',
+        annotations: { ...{ historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' }, url: 'api/histories/hid/contents/did/display' },
+      },
+      {
+        level: 'ERROR',
+        message: '[downloadDatasetStreamEffect] error fetching stream',
+        annotations: { historyId: 'hid', datasetId: 'did', function: 'downloadDatasetStreamEffect' },
+        cause: expect.stringContaining('stream fetch failed'),
+      },
+    ])
   })
 })
 

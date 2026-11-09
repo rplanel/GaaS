@@ -13,7 +13,7 @@ These conventions apply to the six GaaS logging surfaces:
 3. **Client composables and components** — `packages/nuxt-galaxy/src/runtime/app/composables/**/*.ts`, `packages/ui/app/composables/**/*.ts`, `packages/ui/app/components/**/*.vue`, and the wiki's `packages/ui/app/{pages,layouts}/wiki/**/*.vue`. `packages/ui/app/utils/content/**/*.ts` is on no surface: the build-time hook in `packages/ui/nuxt.config.ts` imports it as well as `Ref.vue`, so it takes no logger and its callers log
 4. **Module lifecycle and build-time scripts** — `packages/nuxt-galaxy/src/module.ts`, `packages/ui/nuxt.config.ts` build-time hooks, and similar module setup code
 5. **Effect programs** — `packages/nuxt-galaxy/src/runtime/server/utils/**/*.ts`
-6. **`blendtype`** — `packages/blendtype/src/**/*.ts`, which logs through its own context tag rather than evlog
+6. **`blendtype`** — `packages/blendtype/src/**/*.ts`, which logs through Effect's own logger rather than evlog
 
 ## Quick-start API snippets
 
@@ -133,33 +133,28 @@ Identifiers go through `Effect.annotateLogs`, which the bridge writes as `effect
 
 ### 6. `blendtype`
 
-`blendtype` is published on its own and must not depend on evlog, so it does not
-use the bridge above. It asks the Effect context for a `BlendTypeLogger` and
-leaves the destination to whoever runs it:
+`blendtype` is published on its own and must not depend on evlog, so it does
+not use the bridge directly. It logs through Effect's own logger, with its
+identifiers in `Effect.annotateLogs`, and leaves the destination to whoever
+runs it:
 
 ```typescript
-import { blendTypeLog } from './logger'
-
-yield* blendTypeLog('info', '[downloadDatasetStreamEffect] start', { historyId, datasetId })
+yield* Effect.logInfo('[deleteHistoryEffect] deleted history').pipe(
+  Effect.annotateLogs({ historyId, function: 'deleteHistoryEffect' }),
+)
 ```
 
-`blendTypeLog` requires nothing: with no `BlendTypeLogger` in context it falls
-back to Effect's own logger, which is what standalone `blendtype` and its tests
-see. Adding a log line therefore never changes an Effect's `R`, and no caller
-has to provide anything.
+Standalone, the lines go to Effect's default logger. A host routes them by
+replacing that logger, and `runGalaxyEffect` and `runTaskEffect` already do:
+under `nuxt-galaxy` a `blendtype` line reaches the same request or task event
+as the handler's, its annotations under `effectAnnotations` like any other
+Effect program's.
 
-Under `nuxt-galaxy` the answer is `BlendTypeLoggerEvlogLayer`, which
-`runGalaxyEffect` and `runTaskEffect` provide alongside `evlogEffectLogger`. It
-writes to the same request logger the handler uses, with the library's context
-**flat on the event** — `historyId`, not `effectAnnotations.historyId` — because
-it is a structured record the library chose, not Effect machinery the bridge had
-to serialise. Debug follows the same global-`log.debug` fallback as the bridge,
-for the same reason (see below).
-
-Inside `blendtype`, prefer `blendTypeLog` to `Effect.log*`: a raw `Effect.log`
-still reaches evlog through the default-logger replacement, but its context
-lands under `effectAnnotations` instead, so two queries are needed for one
-library.
+Pick each line's level with its `Effect.log*` variant, log a failure as its
+`Cause` (`Effect.tapErrorCause(cause => Effect.logError('…', cause))`) so it
+lands as `effectCause`, and keep secrets out of the annotations as well as the
+message: the API key and a signed URL's query
+string stay out of every line.
 
 ## Expected wide-event shape
 
@@ -188,7 +183,7 @@ Every request-scoped wide event contains at least the following base fields:
 | Client composables | `action`, `tag` / `component`, client-side error codes |
 | Module lifecycle | `@nuxt/kit` logger tag (not a wide event) |
 | Effect programs | `effectSpans`, `effectAnnotations`, `effectCause` |
-| `blendtype` | whatever the call passed as context, flat (e.g. `historyId`, `datasetId`, `function`) |
+| `blendtype` | `effectAnnotations`, as for Effect programs (e.g. `effectAnnotations.historyId`, `.datasetId`, `.function`) |
 
 A surface is what the code does, not which directory its file sits in. `server/utils/**` code that logs to the request logger after the fold — `toHttpError`'s `"<handler> handler failed"` line — decorates the server-route wide event, so the cause it writes is `cause`. A cause raised inside a running effect reaches the bridge as a `Cause` and is written as `effectCause`, and only when the cause is non-empty, so an event carrying `effectCause` is one where something failed. Two names for two surfaces: a query for one never has to know about the other.
 

@@ -1,8 +1,7 @@
 import type { Effect as EffectType, LogSpan } from 'effect'
 import type { H3Event } from 'h3'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { BlendTypeLogger } from 'blendtype'
-import { Cause, Effect, HashMap, Layer, List, Logger, LogLevel } from 'effect'
+import { Cause, Effect, HashMap, List, Logger, LogLevel } from 'effect'
 import { log as evlogGlobal, useLogger } from 'evlog'
 
 const evlogAsyncStorage = new AsyncLocalStorage<ReturnType<typeof useLogger>>()
@@ -172,37 +171,27 @@ export const evlogEffectLogger = Logger.make((options) => {
 })
 
 /**
- * Answers `blendtype`'s request for a logger with this request's evlog logger.
- *
- * `blendtype` never imports evlog: it yields a `BlendTypeLogger` from the
- * Effect context and leaves the destination to whoever runs it. Providing this
- * Layer is what puts a log a Galaxy call emits on the same wide event as the
- * handler that made it, with the library's own context flat on the event
- * rather than buried under `effectAnnotations` the way a plain `Effect.log`
- * routed through {@link evlogEffectLogger} would be.
+ * Runs an effect with {@link evlogEffectLogger} in place of Effect's default
+ * logger, at debug level and above. `blendtype` logs through Effect's logger
+ * too (#245), so its lines reach the same wide event as the caller's, their
+ * annotations under `effectAnnotations`.
  */
-export const BlendTypeLoggerEvlogLayer: Layer.Layer<BlendTypeLogger> = Layer.succeed(
-  BlendTypeLogger,
-  { log: (level, message, context = {}) => Effect.sync(() => writeToEvlog(level, message, context)) },
-)
-
-function runWithEvlogLogger<T, E>(effect: EffectType.Effect<T, E, BlendTypeLogger>): Promise<T> {
+function runWithEvlogLogger<T, E>(effect: EffectType.Effect<T, E>): Promise<T> {
   return Effect.runPromise(
     effect.pipe(
-      Effect.provide(BlendTypeLoggerEvlogLayer),
       Effect.provide(Logger.replace(Logger.defaultLogger, evlogEffectLogger)),
       Effect.provide(Logger.minimumLogLevel(LogLevel.Debug)),
     ),
   )
 }
 
-export function runGalaxyEffect<T, E>(event: H3Event, effect: EffectType.Effect<T, E, BlendTypeLogger>): Promise<T> {
+export function runGalaxyEffect<T, E>(event: H3Event, effect: EffectType.Effect<T, E>): Promise<T> {
   const requestLog = useLogger(event)
   requestLog.set({ handler: event.path, method: event.method })
 
   return evlogAsyncStorage.run(requestLog, () => runWithEvlogLogger(effect))
 }
 
-export function runTaskEffect<T, E>(taskLog: ReturnType<typeof useLogger>, effect: EffectType.Effect<T, E, BlendTypeLogger>): Promise<T> {
+export function runTaskEffect<T, E>(taskLog: ReturnType<typeof useLogger>, effect: EffectType.Effect<T, E>): Promise<T> {
   return evlogAsyncStorage.run(taskLog, () => runWithEvlogLogger(effect))
 }

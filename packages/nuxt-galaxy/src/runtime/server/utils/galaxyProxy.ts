@@ -1,4 +1,4 @@
-import type { BlendTypeConfig, BlendTypeLogger, GalaxyFetch, GalaxyServiceUnavailable, NoConfigError } from 'blendtype'
+import type { BlendTypeConfig, GalaxyFetch, GalaxyServiceUnavailable, NoConfigError } from 'blendtype'
 import type { EventHandlerRequest, H3Event } from 'h3'
 import type { HandlerStatuses, TaggedFailure } from './httpError'
 import { toGalaxyServiceUnavailable } from 'blendtype'
@@ -28,7 +28,7 @@ import { toHttpError } from './httpError'
 export async function answerGalaxyProxy<A, E extends TaggedFailure>(
   event: H3Event<EventHandlerRequest>,
   handler: string,
-  program: Effect.Effect<A, E, BlendTypeLogger | BlendTypeConfig | GalaxyFetch>,
+  program: Effect.Effect<A, E, BlendTypeConfig | GalaxyFetch>,
   options: {
     readonly statuses?: HandlerStatuses<E>
     readonly context?: Record<string, unknown>

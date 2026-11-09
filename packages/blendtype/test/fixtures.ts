@@ -1,9 +1,7 @@
 import type { Context } from 'effect'
-import type { BlendTypeLogLevel } from '../src/logger'
 import type { GalaxyDataset, GalaxyHistoryDetailed, GalaxyInvocation, GalaxyTool, GalaxyVersion, GalaxyWorkflow, GalaxyWorkflowsItem, HistoryStateDetails, HistoryStateIds, InvocationJobsSummary, ShowFullJobResponse } from '../src/types'
-import { Effect, Exit, HashMap, Layer, Logger, LogLevel } from 'effect'
+import { Cause, Effect, Exit, HashMap, Layer, Logger, LogLevel } from 'effect'
 import { GalaxyFetch } from '../src/galaxy'
-import { BlendTypeLogger } from '../src/logger'
 
 // ============================================================================
 // Test Fixtures - Reusable Mock Data
@@ -295,28 +293,34 @@ export function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
   )
 }
 
-/** One line captured by {@link createBlendTypeLoggerCaptureLayer}. */
-export interface CapturedBlendTypeLog {
-  level: BlendTypeLogLevel
+/** One entry captured by {@link createLogEntryCaptureLayer}. */
+export interface CapturedLogEntry {
+  level: LogLevel.LogLevel['label']
   message: string
-  context: Record<string, unknown>
+  annotations: Record<string, unknown>
+  /** The pretty cause, only when the line was logged with a non-empty one. */
+  cause?: string
 }
 
 /**
- * Creates a BlendTypeLogger layer that records every line `blendtype` emits,
- * structured rather than formatted. Use it to assert on the level and the
- * context keys a log carries; use `createLogCaptureLayer` when you want the
- * rendered Effect log line instead.
+ * Creates a test layer that records every entry Effect's logger receives at
+ * Debug level and above, structured rather than formatted. Use it to assert on
+ * the level and the annotations a log carries; use `createLogCaptureLayer`
+ * when you want the rendered line instead.
  */
-export function createBlendTypeLoggerCaptureLayer(
-  entries: CapturedBlendTypeLog[],
-): Layer.Layer<BlendTypeLogger> {
-  return Layer.succeed(BlendTypeLogger, {
-    log: (level, message, context) =>
-      Effect.sync(() => {
-        entries.push({ level, message, context: context ?? {} })
-      }),
+export function createLogEntryCaptureLayer(entries: CapturedLogEntry[]): Layer.Layer<never> {
+  const logger = Logger.make(({ logLevel, message, annotations, cause }) => {
+    entries.push({
+      level: logLevel.label,
+      message: Array.isArray(message) ? message.map(String).join(' ') : String(message),
+      annotations: Object.fromEntries(HashMap.toEntries(annotations)),
+      ...(Cause.isEmpty(cause) ? {} : { cause: Cause.pretty(cause) }),
+    })
   })
+
+  return Logger.replace(Logger.defaultLogger, logger).pipe(
+    Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
+  )
 }
 
 /** The options an effect handed to `$fetch`, as far as tests read them. */

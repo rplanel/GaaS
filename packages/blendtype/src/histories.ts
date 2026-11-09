@@ -1,6 +1,5 @@
 import type { Layer } from 'effect'
 import type { Buffer } from 'node:buffer'
-import type { BlendTypeLogLevel } from './logger'
 import type { GalaxyHistoryDetailed, GalaxyUploadedDataset } from './types'
 import { Data, Effect } from 'effect'
 import * as tus from 'tus-js-client'
@@ -9,7 +8,6 @@ import { getDatasetEffect } from './datasets'
 import { extractStatusCode, formatErrorMessage, HistoryError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
 import { galaxyCall } from './galaxyCall'
-import { blendTypeLog } from './logger'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
   readonly message: string
@@ -173,10 +171,9 @@ export function deleteHistoryEffect(historyId: string) {
         }),
     ).pipe(
       Effect.tap(() =>
-        blendTypeLog('info', `[deleteHistoryEffect] deleted history ${historyId}`, {
-          historyId,
-          function: 'deleteHistoryEffect',
-        }),
+        Effect.logInfo('[deleteHistoryEffect] deleted history').pipe(
+          Effect.annotateLogs({ historyId, function: 'deleteHistoryEffect' }),
+        ),
       ),
     )
   })
@@ -203,10 +200,10 @@ export interface uploadFileFromFile extends UploadFileBaseParams {
 }
 
 export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) {
+  const { historyId, buffer, name } = params
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
     const config = yield* BlendTypeConfig
-    const { historyId, buffer, name } = params
 
     const uploadSource = buffer
 
@@ -221,10 +218,10 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       name,
     }
 
-    yield* blendTypeLog(
-      'info',
-      `[uploadFileToHistoryFromBufferEffect] starting TUS upload for ${name}`,
-      { historyId, name, function: 'uploadFileToHistoryFromBufferEffect' },
+    // The endpoint and the API key stay out of every line: the key is a
+    // secret, and the endpoint says nothing the history id does not.
+    yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] starting TUS upload').pipe(
+      Effect.annotateLogs({ size: buffer.byteLength }),
     )
 
     // Perform TUS chunked upload
@@ -235,10 +232,8 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
       config.apiKey,
     )
 
-    yield* blendTypeLog(
-      'info',
-      `[uploadFileToHistoryFromBufferEffect] TUS upload complete`,
-      { historyId, name, sessionId, function: 'uploadFileToHistoryFromBufferEffect' },
+    yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] TUS upload complete').pipe(
+      Effect.annotateLogs({ sessionId }),
     )
 
     // Submit the uploaded file reference to Galaxy
@@ -285,13 +280,7 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
           cause: caughtError,
         }),
     ).pipe(
-      Effect.tap(() =>
-        blendTypeLog(
-          'info',
-          `[uploadFileToHistoryFromBufferEffect] uploaded file ${name} to history ${historyId}`,
-          { historyId, name, function: 'uploadFileToHistoryFromBufferEffect' },
-        ),
-      ),
+      Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromBufferEffect] uploaded file to history')),
       Effect.catchAll((error) => {
         return deleteHistoryEffect(historyId).pipe(
           Effect.flatMap(() => Effect.fail(error)),
@@ -300,13 +289,16 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
     )
 
     return uploadedDataset
-  })
+  }).pipe(
+    // Every line the upload logs names the history and the file.
+    Effect.annotateLogs({ historyId, name, function: 'uploadFileToHistoryFromBufferEffect' }),
+  )
 }
 
 export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
+  const { historyId, srcUrl, name } = params
   return Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const { historyId, srcUrl, name } = params
     const payload: Record<string, unknown> = {
       history_id: historyId,
       targets: [
@@ -348,23 +340,19 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
           cause: caughtError,
         }),
     ).pipe(
-      Effect.tap(() =>
-        blendTypeLog(
-          'info',
-          `[uploadFileToHistoryFromUrlEffect] uploaded file ${name} to history ${historyId}`,
-          // srcUrl is left out on purpose: a host passes a signed URL here,
-          // whose query string is an access token no log may carry
-          // (docs/LOGGING-SPEC.md, "Do not put secrets into wide events").
-          { historyId, name, function: 'uploadFileToHistoryFromUrlEffect' },
-        ),
-      ),
+      Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromUrlEffect] uploaded file to history')),
       Effect.catchAll((error) => {
         return deleteHistoryEffect(historyId).pipe(
           Effect.flatMap(() => Effect.fail(error)),
         )
       }),
     )
-  })
+  }).pipe(
+    // srcUrl is left out on purpose: a host passes a signed URL here, whose
+    // query string is an access token no log may carry (docs/LOGGING-SPEC.md,
+    // "Do not put secrets into wide events").
+    Effect.annotateLogs({ historyId, name, function: 'uploadFileToHistoryFromUrlEffect' }),
+  )
 }
 
 export function downloadDatasetEffect(historyId: string, datasetId: string) {
@@ -419,18 +407,10 @@ export function downloadDatasetStream(historyId: string, datasetId: string, laye
 
 export function downloadDatasetStreamEffect(historyId: string, datasetId: string): Effect.Effect<ReadableStream<Uint8Array> | NodeJS.ReadableStream | null, HistoryError, GalaxyFetch> {
   return Effect.gen(function* () {
-    const log = (level: BlendTypeLogLevel, message: string, extra: Record<string, unknown> = {}) =>
-      blendTypeLog(level, `[downloadDatasetStreamEffect] ${message}`, {
-        historyId,
-        datasetId,
-        function: 'downloadDatasetStreamEffect',
-        ...extra,
-      })
-
     const fetchApi = yield* GalaxyFetch
-    yield* log('info', 'start')
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] start')
     const datasetDescription = yield* getDatasetEffect(datasetId, historyId).pipe(
-      Effect.tapError(error => log('error', 'error getting dataset', { error: error.message })),
+      Effect.tapErrorCause(cause => Effect.logError('[downloadDatasetStreamEffect] error getting dataset', cause)),
       Effect.mapError(error =>
         new HistoryError({
           message: formatErrorMessage('dataset', datasetId, 'Error getting dataset', error),
@@ -440,18 +420,20 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
         }),
       ),
     )
-    yield* log('info', 'dataset file_size and state', { file_size: datasetDescription.file_size, state: datasetDescription.state })
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] dataset file_size and state').pipe(
+      Effect.annotateLogs({ file_size: datasetDescription.file_size, state: datasetDescription.state }),
+    )
     if (datasetDescription.file_size === 0) {
-      yield* log('info', 'returning null because file_size === 0')
+      yield* Effect.logInfo('[downloadDatasetStreamEffect] returning null because file_size === 0')
       return null
     }
     const url = `api/histories/${historyId}/contents/${datasetId}/display`
-    yield* log('info', 'fetching stream', { url })
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] fetching stream').pipe(Effect.annotateLogs({ url }))
     const stream = yield* galaxyCall<ReadableStream<Uint8Array> | NodeJS.ReadableStream, unknown>(
       signal => fetchApi<ReadableStream<Uint8Array>, 'stream'>(url, { method: 'GET', responseType: 'stream', signal }),
       caughtError => caughtError,
     ).pipe(
-      Effect.tapError(caughtError => log('error', 'error fetching stream', { error: String(caughtError) })),
+      Effect.tapErrorCause(cause => Effect.logError('[downloadDatasetStreamEffect] error fetching stream', cause)),
       Effect.mapError((caughtError: unknown) =>
         new HistoryError({
           message: formatErrorMessage('dataset', datasetId, 'Error downloading stream', caughtError),
@@ -462,7 +444,12 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
       ),
       withRetry,
     )
-    yield* log('info', 'stream fetched successfully', { streamType: stream.constructor.name })
+    yield* Effect.logInfo('[downloadDatasetStreamEffect] stream fetched successfully').pipe(
+      Effect.annotateLogs({ streamType: stream.constructor.name }),
+    )
     return stream
-  })
+  }).pipe(
+    // Every line this effect logs names the dataset it reads.
+    Effect.annotateLogs({ historyId, datasetId, function: 'downloadDatasetStreamEffect' }),
+  )
 }

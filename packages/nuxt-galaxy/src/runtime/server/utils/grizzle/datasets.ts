@@ -5,7 +5,7 @@ import type { NewDataset } from '../../../types/nuxt-galaxy'
 import { Buffer } from 'node:buffer'
 import { useRuntimeConfig } from '#imports'
 import * as bt from 'blendtype'
-import { Console, Data, Effect } from 'effect'
+import { Data, Effect } from 'effect'
 import * as ufo from 'ufo'
 import { datasets } from '../../db/schema/galaxy/datasets.js'
 import { objects } from '../../db/schema/storage/objects.js'
@@ -127,9 +127,9 @@ export function uploadSingleDatasetEffect(params: UploadSingleDatasetParams) {
     // from here as well meant removing the same container twice — the second
     // removal failing, and its failure replacing the cause that started it
     // (#39).
-    const historyDataset = yield* historyDatasetEffect.pipe(
-      Effect.tap(input => Console.log(`Uploaded file ${filename} to history ${historyId}\n input: ${input}`)),
-    )
+    // blendtype logs the upload itself, with the Galaxy history and the file
+    // name as annotations (#117), so there is nothing to add here.
+    const historyDataset = yield* historyDatasetEffect
 
     const uploadedDatasets = historyDataset.outputs
     if (uploadedDatasets.length !== 1 || !uploadedDatasets[0]) {

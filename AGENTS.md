@@ -59,8 +59,8 @@ Quick orientation:
 <!-- evlog:end -->
 
 `blendtype` is the exception: it is published on its own and never imports
-evlog. It logs through its own `BlendTypeLogger` context tag, which
-`runGalaxyEffect` / `runTaskEffect` answer with `BlendTypeLoggerEvlogLayer`.
+evlog. It logs through `Effect.log*` with `Effect.annotateLogs`, which
+`runGalaxyEffect` / `runTaskEffect` route to evlog like any Effect program.
 
 ## Other projects' source
 
