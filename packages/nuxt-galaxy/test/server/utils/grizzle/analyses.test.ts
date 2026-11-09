@@ -1,6 +1,6 @@
 import type { Context } from 'effect'
 import { GalaxyFetch } from 'blendtype'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
@@ -15,6 +15,8 @@ import {
   insertAnalysis,
   InsertAnalysisError,
   isInvocationTerminalState,
+  markAnalysisSyncRequested,
+  MarkSyncRequestedError,
   runAnalysis,
 } from '../../../../src/runtime/server/utils/grizzle/analyses'
 import { finalizeAnalysisMonitoringEffect } from '../../../../src/runtime/server/utils/grizzle/analysisMonitoring'
@@ -28,6 +30,7 @@ import {
   mockDbHistory,
   mockDrizzleInsertRejects,
   mockDrizzleSelectRejects,
+  mockDrizzleUpdateRejects,
   mockGalaxyHistory,
   mockGalaxyInvocation,
 } from '../../fixtures'
@@ -679,5 +682,40 @@ describe('deleteAnalysis', () => {
     expect(tx.update).toHaveBeenCalledWith(analysisMonitoring)
     expect(drizzle.mock.update).not.toHaveBeenCalled()
     expect(tx.delete).toHaveBeenCalledWith(analyses)
+  })
+})
+
+/**
+ * #237. The on-demand sync endpoint stores its request on the analysis row
+ * before it wakes the task, so a request outlives the run that drops it.
+ * This is what the endpoint writes, and all it writes: `sync_requested_at`
+ * is a request, not sync state, so the write is nothing but the column and
+ * the database's own clock.
+ */
+describe('markAnalysisSyncRequested', () => {
+  it('writes sync_requested_at on the analysis row with the database clock', async () => {
+    const drizzle = createMockDrizzle()
+
+    await Effect.runPromise(markAnalysisSyncRequested(7).pipe(Effect.provide(drizzle.layer)))
+
+    expect(drizzle.mock.update).toHaveBeenCalledWith(analyses)
+    const chain = drizzle.mock.update.mock.results[0]!.value
+    // `now()` server-side, not a clock the handler read: the request's
+    // timestamp must be the database's, whatever the server's zone.
+    expect(chain.set).toHaveBeenCalledWith({ syncRequestedAt: sql`now()` })
+    expect(chain.where).toHaveBeenCalledWith(eq(analyses.id, 7))
+  })
+
+  it('fails as MarkSyncRequestedError when the write is refused', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.mock.update.mockImplementation(
+      mockDrizzleUpdateRejects(['set', 'where'], new Error('permission denied')),
+    )
+
+    const error = await Effect.runPromise(
+      markAnalysisSyncRequested(7).pipe(Effect.provide(drizzle.layer), Effect.flip),
+    )
+
+    expect(error).toBeInstanceOf(MarkSyncRequestedError)
   })
 })

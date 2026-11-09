@@ -1,0 +1,1 @@
+ALTER TABLE "galaxy"."analyses" ADD COLUMN "sync_requested_at" timestamp with time zone;

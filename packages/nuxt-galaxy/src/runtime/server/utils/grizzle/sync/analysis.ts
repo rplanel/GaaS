@@ -247,6 +247,53 @@ export function updateAnalysisMonitoringOutcome(
   })
 }
 
+/**
+ * Spends the on-demand sync request this attempt was holding (#237).
+ *
+ * `heldSince` is when the attempt started: a request made during the sync
+ * carries a later `sync_requested_at` and survives it, for the next run's
+ * page query to take up. A run that never acquired the lock holds nothing
+ * (`heldSince` null) and clears nothing, and a defect or an interruption —
+ * which `Effect.tap`/`Effect.tapError` never see — clears nothing either.
+ *
+ * The clear is the request's own write, not sync state: it must never change
+ * the sync's outcome, so a failed clear is only warned about — the request
+ * stays and the next run takes it up again.
+ */
+function clearSyncRequestEffect(
+  supabase: SupabaseClient<Database>,
+  analysisId: number,
+  heldSince: Date | null,
+) {
+  if (!heldSince) {
+    return Effect.void
+  }
+  return Effect.gen(function* () {
+    const { error } = yield* Effect.tryPromise({
+      try: () =>
+        supabase
+          .schema('galaxy')
+          .from('analyses')
+          .update({ sync_requested_at: null })
+          .eq('id', analysisId)
+          .lte('sync_requested_at', heldSince.toISOString()),
+      catch: error =>
+        new SyncAnalysisError({ message: `Failed to clear sync request: ${error}` }),
+    })
+    // A PostgREST update answers in-band, so the error field is the
+    // failure, not a throw.
+    if (error) {
+      return yield* Effect.fail(
+        new SyncAnalysisError({ message: `Failed to clear sync request: ${error.message}` }),
+      )
+    }
+  }).pipe(
+    Effect.catchAll(error =>
+      Effect.logWarning('failed to clear sync request', { analysisId, message: error.message }),
+    ),
+  )
+}
+
 export function syncAnalysisEffect(
   analysisId: number,
   ownerId: string,
@@ -255,12 +302,26 @@ export function syncAnalysisEffect(
   syncConfig: SyncConfig,
 ) {
   let currentAnalysis: { sync_attempts: number } | null = null
+  /**
+   * When this run's first attempt started, set once its lock is acquired:
+   * the bound the request clear compares against, so a request made during
+   * the sync — after this moment — survives it and the next run reads
+   * it. `null` until the lock is held, which is also what keeps a
+   * lock-not-acquired run from clearing anything.
+   */
+  let attemptStartedAt: Date | null = null
   return Effect.gen(function* () {
     yield* Effect.logDebug('starting analysis')
     const acquired = yield* acquireSyncLock(supabase, analysisId, syncConfig.lockTtlSeconds)
     yield* Effect.logDebug('lock acquired', { acquired })
     if (!acquired) {
       return
+    }
+    // The first attempt of this run fixes the bound: a retried attempt is
+    // the same sync run, so a request made during any of its attempts
+    // survives the whole run.
+    if (!attemptStartedAt) {
+      attemptStartedAt = new Date()
     }
     yield* Effect.addFinalizer(() =>
       releaseSyncLock(supabase, analysisId).pipe(
@@ -545,5 +606,11 @@ export function syncAnalysisEffect(
         return yield* Effect.fail(originalError)
       })
     }),
+    // An attempt has finished — in success or in typed failure — so the
+    // request it was asked for is spent (#237). Nothing is cleared before
+    // this point: a retry is the same attempt, and a defect or an
+    // interruption reaches neither tap.
+    Effect.tap(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
+    Effect.tapError(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
   )
 }

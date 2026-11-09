@@ -718,6 +718,21 @@ function parseOrCondition(condition: string): OrCondition {
   const operator = condition.slice(firstDot + 1, secondDot)
   const raw = condition.slice(secondDot + 1)
 
+  // `not.is.null` negates the condition it names (#237: the batch page asks
+  // `sync_requested_at.not.is.null`). The grammar reads `column.operator.value`
+  // off the first two dots, so the `not` arrives as the operator and the
+  // named one in the value's head. Only `not.is.null` is read; anything else
+  // refuses by name, like a new table.
+  if (operator === 'not') {
+    const thirdDot = condition.indexOf('.', secondDot + 1)
+    const negatedOperator = thirdDot === -1 ? '' : condition.slice(secondDot + 1, thirdDot)
+    const negatedRaw = thirdDot === -1 ? '' : condition.slice(thirdDot + 1)
+    if (negatedOperator !== 'is' || postgrestValue(negatedRaw) !== null) {
+      throw new Error(`the stateful Supabase double cannot read the or-condition \`${condition}\``)
+    }
+    return { column, satisfies: value => value !== null && value !== undefined }
+  }
+
   if (operator === 'in') {
     const list = raw.replace(/^\(/, '').replace(/\)$/, '').split(',')
     return { column, satisfies: value => list.includes(String(value)) }
@@ -747,8 +762,9 @@ function parseOrCondition(condition: string): OrCondition {
  * It answers by table and filter rather than by position, so a query added
  * anywhere in the path under test shifts no other answer (#108). Only what
  * the sync path asks of it: `eq` (a dotted column names an embedded row),
- * `neq`, `not`, PostgREST `or(...)` groups (the `eq`, `in`, `is` and `lte`
- * the batch page issues), `order`, `limit`, `range`,
+ * `neq`, `not`, `lte` (the request clear's bound, #237), PostgREST `or(...)`
+ * groups (the `eq`, `in`, `is`, `lte` and `not.is.null` the batch page
+ * issues), `order`, `limit`, `range`,
  * whole-row selects, serial ids on insert, and a merge on update —
  * `select()` projects nothing, since a caller reading a column it did not
  * ask for is not a failure worth modelling here.
@@ -883,6 +899,17 @@ export function createStatefulSupabase(
       eq: (column: string, value: unknown) => {
         filters.push(row => rowValue(row, column) === value)
         recordCall('eq', column, value)
+        return chain
+      },
+      lte: (column: string, value: unknown) => {
+        // The request clear's guard (#237): `sync_requested_at` at most
+        // the bound, compared as Postgres would — numerically for numbers,
+        // as a string for an ISO timestamp.
+        filters.push((row) => {
+          const cell = rowValue(row, column)
+          return cell != null && compareValues(cell, value) <= 0
+        })
+        recordCall('lte', column, value)
         return chain
       },
       neq: (column: string, value: unknown) => {

@@ -401,6 +401,7 @@ describe.skipIf(!live)('an analysis', () => {
     'sync_attempts',
     'last_sync_error_at',
     'next_sync_at',
+    'sync_requested_at',
   ])('refuses its owner an update touching %s', async (column) => {
     await withRollback(async (tx) => {
       const { mine } = await twoOwners(tx)

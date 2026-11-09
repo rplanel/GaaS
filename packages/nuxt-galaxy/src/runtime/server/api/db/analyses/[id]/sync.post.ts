@@ -6,6 +6,7 @@ import { runTask } from 'nitropack/runtime/task'
 import { Drizzle } from '../../../../utils/drizzle'
 import { runGalaxyEffect } from '../../../../utils/evlog-effect'
 import { useGalaxyLayer } from '../../../../utils/galaxy'
+import { markAnalysisSyncRequested } from '../../../../utils/grizzle/analyses'
 import { ForbiddenError, getSupabaseUser, GetSupabaseUserError, ServerSupabaseClient } from '../../../../utils/grizzle/supabase'
 import { toHttpError } from '../../../../utils/httpError'
 
@@ -43,6 +44,15 @@ export default defineEventHandler(async (event) => {
     if (analysis.owner_id !== supabaseUser.id) {
       return yield* Effect.fail(new ForbiddenError({ message: 'Forbidden' }))
     }
+
+    // #237. The request is stored on the row before the task is woken, so it
+    // outlives the run in flight that drops the wake-up and a server
+    // restart. runTask is a wake-up only; the task takes the row up as due
+    // whatever its is_sync, state or next_sync_at say, and clears the request
+    // when the attempt it asked for finishes. This is the endpoint's one
+    // write to the row: a request is not sync state, and every other sync
+    // column stays the task's.
+    yield* markAnalysisSyncRequested(parsedAnalysisId)
 
     return { userId: supabaseUser.id }
   })

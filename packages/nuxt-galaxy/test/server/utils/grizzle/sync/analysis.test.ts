@@ -40,6 +40,8 @@ interface MockSupabaseConfig {
   /** The job rows a previous sync recorded, as `selectRecordedJobsEffect` reads them. */
   recordedJobsResult?: { data: unknown, error: unknown }
   updateResult?: { data: unknown, error: unknown }
+  /** The answer to the request clear alone (#237), whose payload is only `sync_requested_at`. */
+  clearUpdateResult?: { data: unknown, error: unknown }
 }
 
 /** Arguments of every call the Supabase double saw, keyed by chain method. */
@@ -61,6 +63,7 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
   let currentTable: string | null = null
   let currentAction: 'select' | 'update' | 'insert' | null = null
   let currentColumns: string | null = null
+  let currentUpdateIsClear = false
   let chain: Record<string, unknown>
 
   const recordCall = (method: string, ...args: unknown[]) => {
@@ -83,7 +86,7 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
       throw new Error(`the Supabase double has no answer for \`jobs.select('${currentColumns}')\``)
     }
     if (currentAction === 'update')
-      return config.updateResult ?? { data: null, error: null }
+      return (currentUpdateIsClear ? config.clearUpdateResult : config.updateResult) ?? { data: null, error: null }
     return { data: null, error: null }
   }
 
@@ -100,6 +103,12 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
     }),
     update: vi.fn((payload: unknown) => {
       currentAction = 'update'
+      // The request clear (#237) writes only `sync_requested_at`, which is
+      // what tells it from every sync-state update in `resolveResult`.
+      currentUpdateIsClear
+        = typeof payload === 'object' && payload !== null
+          && Object.keys(payload).length === 1
+          && 'sync_requested_at' in payload
       return recordCall('update', payload)
     }),
     insert: vi.fn((payload: unknown) => {
@@ -107,6 +116,7 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
       return recordCall('insert', payload)
     }),
     eq: vi.fn((column: string, value: unknown) => recordCall('eq', column, value)),
+    lte: vi.fn((column: string, value: unknown) => recordCall('lte', column, value)),
     not: vi.fn((_column: string, _operator: string, _value: unknown) => chain),
     neq: vi.fn((_column: string, _value: unknown) => chain),
     order: vi.fn((_column: string, _options?: unknown) => chain),
@@ -1107,7 +1117,9 @@ describe('syncAnalysisEffect', () => {
     await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
 
     const { __calls: calls } = supabase
-    expect(calls.update).toBeUndefined()
+    // The attempt finished, in failure, so its stored request is cleared
+    // (#237) — the only write this failure leaves behind.
+    expect(calls.update).toEqual([[{ sync_requested_at: null }]])
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
   })
 
@@ -1176,8 +1188,10 @@ describe('syncAnalysisEffect', () => {
 
     expect(getCount()).toBe(0)
     const { __calls: calls } = supabase
-    expect(calls.from?.filter(call => call[0] === 'analyses').length).toBe(1)
-    expect(calls.update).toBeUndefined()
+    // The select, then the request clear of the failed attempt (#237);
+    // `sync_attempts` is still untouched.
+    expect(calls.from?.filter(call => call[0] === 'analyses').length).toBe(2)
+    expect(calls.update).toEqual([[{ sync_requested_at: null }]])
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
   })
 
@@ -1257,6 +1271,62 @@ describe('syncAnalysisEffect', () => {
     expect(attemptUpdate).toBeDefined()
     const payload = attemptUpdate![0] as Record<string, unknown>
     expect(payload.sync_attempts).toBe(1)
+  })
+
+  describe('the stored sync request (#237)', () => {
+    it('is cleared when the attempt finishes successfully, with a bound at the attempt\'s start', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(scheduledInvocation)
+      const before = Date.now()
+
+      await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+
+      const { __calls: calls } = supabase
+      // The clear writes only the request, never sync state: a request is
+      // not sync state (#237).
+      expect(calls.update).toContainEqual([{ sync_requested_at: null }])
+      expect(calls.eq).toContainEqual(['id', analysisId])
+      const bounds = callsTo(calls, 'lte').filter(call => call[0] === 'sync_requested_at')
+      expect(bounds).toHaveLength(1)
+      // The bound is the moment this attempt started, so a request made
+      // during the sync — a timestamp after the bound — survives it and
+      // is read by the next run's page query.
+      const bound = new Date(bounds[0]![1] as string).getTime()
+      expect(bound).toBeGreaterThanOrEqual(before)
+      expect(bound).toBeLessThanOrEqual(Date.now())
+    })
+
+    it('is cleared when the attempt finishes in failure', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: { ...baseAnalysisRow, owner_id: 'other-owner' }, error: null },
+      })
+      const layer = createMockGalaxyLayer(scheduledInvocation)
+
+      await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
+
+      // The attempt finished — in failure — so the request it was asked
+      // for is spent. It is the only write a failed-attempt-at-ownership
+      // leaves behind, which is what makes this assertion exact.
+      expect(supabase.__calls.update).toEqual([[{ sync_requested_at: null }]])
+    })
+
+    it('warns and swallows a refused clear, never changing the outcome', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: { ...baseAnalysisRow, owner_id: 'other-owner' }, error: null },
+        // A PostgREST update answers in-band: the refused clear is an
+        // error field, not a throw.
+        clearUpdateResult: { data: null, error: { message: 'update refused' } },
+      })
+      const layer = createMockGalaxyLayer(scheduledInvocation)
+
+      await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
+
+      // The clear was attempted and refused, and the run still ends with
+      // the sync's own failure: the request survives for the next run.
+      expect(supabase.__calls.update).toEqual([[{ sync_requested_at: null }]])
+    })
   })
 })
 

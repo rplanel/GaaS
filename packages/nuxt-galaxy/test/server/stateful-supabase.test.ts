@@ -54,6 +54,69 @@ describe('the stateful Supabase double', () => {
       // stable sort.
       expect(data).toEqual([dueByLte, dueNow, admittedByState, admittedBySync, dueWithoutColumn])
     })
+
+    it('answers a row with a stored sync request whatever its is_sync, state and next_sync_at say (#237)', async () => {
+      const now = new Date().toISOString()
+      // Finished, synced and waiting out a backoff: taken up only through
+      // its stored request.
+      const requestedAndBackedOff = {
+        id: 1,
+        is_sync: true,
+        state: 'completed',
+        next_sync_at: '2999-01-01T00:00:00.000Z',
+        sync_requested_at: '2026-11-09T00:00:00.000Z',
+      }
+      // Admitted to the second group by `next_sync_at.is.null`, but no
+      // request: without one, the first group keeps it out.
+      const syncedWithoutRequest = {
+        id: 2,
+        is_sync: true,
+        state: 'completed',
+        next_sync_at: null,
+        sync_requested_at: null,
+      }
+      const { supabase } = createStatefulSupabase({
+        analyses: [requestedAndBackedOff, syncedWithoutRequest],
+      })
+
+      const { data, error } = await supabase
+        .schema('galaxy')
+        .from('analyses')
+        .select('id, owner_id')
+        .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
+        .or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
+        .order('next_sync_at', { ascending: true })
+        .range(0, 19)
+
+      expect(error).toBeNull()
+      expect(ids(data)).toEqual([requestedAndBackedOff.id])
+    })
+  })
+
+  describe('the sync-request clear (#237)', () => {
+    it('clears only the request the attempt was already holding, by the lte bound on the chain', async () => {
+      // One request from before the attempt (cleared) and one made during
+      // it, after the attempt started (kept): the `lte` bound is what
+      // tells them apart.
+      const heldRequest = { id: 1, sync_requested_at: '2026-11-09T00:00:00.000Z' }
+      const duringAttemptRequest = { id: 2, sync_requested_at: '2999-01-01T00:00:00.000Z' }
+      const { supabase, rows, calls } = createStatefulSupabase({
+        analyses: [heldRequest, duringAttemptRequest],
+      })
+
+      const attemptStartedAt = '2026-11-09T00:00:01.000Z'
+      await supabase
+        .schema('galaxy')
+        .from('analyses')
+        .update({ sync_requested_at: null })
+        .eq('id', 1)
+        .lte('sync_requested_at', attemptStartedAt)
+
+      expect(calls.lte).toContainEqual(['sync_requested_at', attemptStartedAt])
+      // The pre-attempt request is cleared; the one made during the
+      // attempt outlives it.
+      expect(rows('analyses').map(row => row.sync_requested_at)).toEqual([null, '2999-01-01T00:00:00.000Z'])
+    })
   })
 
   describe('range', () => {

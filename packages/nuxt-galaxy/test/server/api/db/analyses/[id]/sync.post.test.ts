@@ -50,6 +50,13 @@ class ForbiddenError extends Error {
   }
 }
 
+class MarkSyncRequestedError extends Error {
+  readonly _tag = 'MarkSyncRequestedError'
+  constructor(opts: { message: string }) {
+    super(opts.message)
+  }
+}
+
 // Define mock service classes at top-level (before vi.mock hoisting)
 class MockDrizzle extends Context.Tag('@nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
   static readonly Live = Layer.succeed(MockDrizzle, {})
@@ -85,6 +92,14 @@ vi.mock('../../../../../../src/runtime/server/utils/grizzle/supabase', () => ({
   ForbiddenError,
 }))
 
+// The endpoint stores its sync request through the Drizzle helper (#237);
+// its own test in `utils/grizzle/analyses.test.ts` covers what it writes.
+const mockMarkAnalysisSyncRequested = vi.hoisted(() => vi.fn())
+
+vi.mock('../../../../../../src/runtime/server/utils/grizzle/analyses', () => ({
+  markAnalysisSyncRequested: mockMarkAnalysisSyncRequested,
+}))
+
 // Mock Nitro runTask
 vi.mock('nitropack/runtime/task', () => ({
   runTask: vi.fn(() => Promise.resolve({ result: { synced: 1, failed: 0, skipped: 0, errors: [] } })),
@@ -109,6 +124,7 @@ beforeEach(() => {
     data: { id: 1, owner_id: 'owner-uuid-1' },
     error: null,
   }
+  mockMarkAnalysisSyncRequested.mockReturnValue(Effect.succeed(undefined))
 })
 
 describe('post /api/db/analyses/:id/sync', () => {
@@ -124,6 +140,34 @@ describe('post /api/db/analyses/:id/sync', () => {
     expect(runTask).toHaveBeenCalledTimes(1)
     expect(runTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisId: 1 } })
     expect(requestLog.info).toHaveBeenCalledWith(expect.stringContaining('sync queued'), expect.objectContaining({ analysisId: 1, userId: 'owner-uuid-1' }))
+  })
+
+  it('stores the request on the analysis row before waking the task', async () => {
+    // Nitro's runTask drops the payload of a run already in flight, so the
+    // stored request is the only part of a Sync that survives it (#237)
+    const { runTask } = await import('nitropack/runtime/task')
+    vi.mocked(useLogger).mockReturnValue(createMockRequestLogger())
+
+    const handler = (await import('../../../../../../src/runtime/server/api/db/analyses/[id]/sync.post')).default
+    const result = await handler(createMockEvent())
+
+    expect(result).toEqual({ analysisId: 1, status: 'queued', task: 'galaxy:sync-analyses' })
+    expect(mockMarkAnalysisSyncRequested).toHaveBeenCalledWith(1)
+    expect(mockMarkAnalysisSyncRequested.mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(runTask).mock.invocationCallOrder[0]!)
+  })
+
+  it('answers 500 and wakes no task when the request cannot be stored', async () => {
+    mockMarkAnalysisSyncRequested.mockReturnValueOnce(Effect.fail(new MarkSyncRequestedError({ message: 'database error' })))
+    const { runTask } = await import('nitropack/runtime/task')
+
+    const handler = (await import('../../../../../../src/runtime/server/api/db/analyses/[id]/sync.post')).default
+
+    await expect(handler(createMockEvent())).rejects.toMatchObject({
+      statusCode: 500,
+      statusMessage: 'Internal Server Error',
+    })
+    expect(runTask).not.toHaveBeenCalled()
   })
 
   it('returns 404 when analysis is missing', async () => {

@@ -27,6 +27,7 @@ export type Database = {
           stderr: string | null
           stdout: string | null
           sync_attempts: number
+          sync_requested_at: string | null
           workflow_id: number
           workflow_revision: number | null
         }
@@ -47,6 +48,7 @@ export type Database = {
           stderr?: string | null
           stdout?: string | null
           sync_attempts?: number
+          sync_requested_at?: string | null
           workflow_id: number
           workflow_revision?: number | null
         }
@@ -67,6 +69,7 @@ export type Database = {
           stderr?: string | null
           stdout?: string | null
           sync_attempts?: number
+          sync_requested_at?: string | null
           workflow_id?: number
           workflow_revision?: number | null
         }

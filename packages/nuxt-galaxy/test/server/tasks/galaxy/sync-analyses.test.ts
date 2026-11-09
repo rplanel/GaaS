@@ -184,8 +184,11 @@ describe('galaxy:sync-analyses task', () => {
     expect(result.result).toEqual({ synced: 2, failed: 0, skipped: 0, errors: [] })
     expect(calls.range).toHaveLength(1)
     expect(calls.range?.[0]).toEqual([0, 19])
-    expect(calls.or).toContainEqual(['is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'])
-    expect(calls.or).toContainEqual([expect.stringMatching(/^next_sync_at\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
+    // #237: a row with a stored sync request is due whatever its is_sync,
+    // state or next_sync_at say, so `sync_requested_at.not.is.null` heads
+    // both groups.
+    expect(calls.or).toContainEqual(['sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'])
+    expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
     expect(calls.order).toContainEqual(['next_sync_at', { ascending: true }])
     expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(1, 'owner-1', mockClient, mockGalaxyLayer, defaultSyncConfig)
     expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(2, 'owner-2', mockClient, mockGalaxyLayer, defaultSyncConfig)

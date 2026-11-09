@@ -4,7 +4,7 @@ import type { NewAnalysis } from '../../../types/nuxt-galaxy'
 import type { AnalysisDatamap } from '../analysisBody'
 import type { WorkflowSnapshot } from './analysisMonitoring'
 import * as bt from 'blendtype'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 import { analyses } from '../../db/schema/galaxy/analyses'
 import { histories } from '../../db/schema/galaxy/histories'
@@ -226,6 +226,30 @@ export function updateAnalysisState(analysisId: number, invocation: GalaxyInvoca
 export class UpdateAnalysisIsSyncError extends Data.TaggedError('UpdateAnalysisIsSyncError')<{
   readonly message: string
 }> { }
+
+/**
+ * #237. Store on the analysis row that its owner asked for a sync, with the
+ * database's own clock: the request must outlive the task run that drops it
+ * and a server restart. This is the one write the on-demand endpoint makes
+ * to the row — a request is not sync state, so it writes nothing else and
+ * the task stays the sole mutator of every other sync column.
+ */
+export class MarkSyncRequestedError extends Data.TaggedError('MarkSyncRequestedError')<{
+  readonly message: string
+}> { }
+
+export function markAnalysisSyncRequested(analysisId: number) {
+  return Effect.gen(function* () {
+    const drizzle = yield* Drizzle
+    return yield* Effect.tryPromise({
+      try: () => drizzle
+        .update(analyses)
+        .set({ syncRequestedAt: sql`now()` })
+        .where(eq(analyses.id, analysisId)),
+      catch: error => new MarkSyncRequestedError({ message: `Error marking a sync as requested: ${error}` }),
+    })
+  })
+}
 
 export function updateAnalysisIsSync(isSync: boolean, analysisId: number, ownerId: string) {
   return Effect.gen(function* () {
