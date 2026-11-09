@@ -11,6 +11,11 @@ export interface BlendTypeConfigImpl {
    * Effect hands a running `tryPromise`, and the call fails with the
    * operation's own domain error, the `TimeoutException` as its cause.
    *
+   * A streamed download resolves when its headers arrive, so its body has a
+   * limit of its own: Galaxy may send nothing for at most this long while a
+   * read waits, or the stream fails with that same error and its request is
+   * aborted. A body that keeps sending is never cut off.
+   *
    * Not ofetch's `timeout` option, which ofetch ignores once a request
    * carries a signal. Request handlers keep it unset — a limit for them is
    * a separate decision; only the sync turns it on.

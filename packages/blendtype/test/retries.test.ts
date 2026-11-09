@@ -47,7 +47,7 @@ const reads: ReadonlyArray<readonly [string, Operation]> = [
   ['getWorkflowsEffect', getWorkflowsEffect()],
   ['getWorkflowRevisionsEffect', getWorkflowRevisionsEffect('workflow-id')],
   ['downloadDatasetEffect', downloadDatasetEffect('history-id', 'dataset-id')],
-  ['downloadDatasetStreamEffect', downloadDatasetStreamEffect('history-id', 'dataset-id')],
+  ['downloadDatasetStreamEffect', Effect.scoped(downloadDatasetStreamEffect('history-id', 'dataset-id'))],
 ]
 
 const writes: ReadonlyArray<readonly [string, Operation]> = [
@@ -59,7 +59,7 @@ const writes: ReadonlyArray<readonly [string, Operation]> = [
 
 const downloads: ReadonlyArray<readonly [string, Operation]> = [
   ['downloadDatasetEffect', downloadDatasetEffect('history-id', 'dataset-id')],
-  ['downloadDatasetStreamEffect', downloadDatasetStreamEffect('history-id', 'dataset-id')],
+  ['downloadDatasetStreamEffect', Effect.scoped(downloadDatasetStreamEffect('history-id', 'dataset-id'))],
 ]
 
 /** A fetch that always answers 503, and every request it was sent, as `METHOD url`. */

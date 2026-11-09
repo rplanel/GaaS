@@ -2,13 +2,13 @@ import type { Layer } from 'effect'
 import type { Buffer } from 'node:buffer'
 import type { BlendTypeLogLevel } from './logger'
 import type { GalaxyHistoryDetailed, GalaxyUploadedDataset } from './types'
-import { Data, Effect } from 'effect'
+import { Data, Effect, Scope } from 'effect'
 import * as tus from 'tus-js-client'
 import { BlendTypeConfig } from './config'
 import { getDatasetEffect } from './datasets'
 import { extractStatusCode, formatErrorMessage, HistoryError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
-import { galaxyCall } from './galaxyCall'
+import { galaxyCall, galaxyStreamCall } from './galaxyCall'
 import { blendTypeLog } from './logger'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
@@ -409,15 +409,41 @@ export function downloadDataset(historyId: string, datasetId: string, layer: Lay
   )
 }
 
+/**
+ * The Promise wrapper of {@link downloadDatasetStreamEffect}. Its caller
+ * reads the stream after this resolves, so no scope may close under it: the
+ * stream owns its request. Reading it to its end finishes the request;
+ * cancelling it, or a body that sends nothing for `callTimeoutMs`, aborts it.
+ */
 export function downloadDatasetStream(historyId: string, datasetId: string, layer: Layer.Layer<GalaxyFetch>) {
-  return downloadDatasetStreamEffect(historyId, datasetId).pipe(
+  return Effect.flatMap(Scope.make(), scope =>
+    downloadDatasetStreamEffect(historyId, datasetId).pipe(Scope.extend(scope))).pipe(
     toGalaxyServiceUnavailable,
     Effect.provide(layer),
     Effect.runPromise,
   )
 }
 
-export function downloadDatasetStreamEffect(historyId: string, datasetId: string): Effect.Effect<ReadableStream<Uint8Array> | NodeJS.ReadableStream | null, HistoryError, GalaxyFetch> {
+/**
+ * Streams a dataset's content, or answers `null` for an empty one.
+ *
+ * The stream lives in the caller's scope (#238): read it before the scope
+ * closes, since closing it aborts the request, as an interrupted reader —
+ * one past its time limit, one shut down — must. With `callTimeoutMs` set,
+ * a body that sends nothing for that long fails the stream with a
+ * `HistoryError`, its cause the `TimeoutException`, as a download whose
+ * headers never come fails the effect; a body that keeps sending is never
+ * cut off.
+ *
+ * @example
+ * ```typescript
+ * const stored = downloadDatasetStreamEffect(historyId, datasetId).pipe(
+ *   Effect.flatMap(stream => store(stream)),
+ *   Effect.scoped,
+ * )
+ * ```
+ */
+export function downloadDatasetStreamEffect(historyId: string, datasetId: string): Effect.Effect<ReadableStream<Uint8Array> | NodeJS.ReadableStream | null, HistoryError, GalaxyFetch | Scope.Scope> {
   return Effect.gen(function* () {
     const log = (level: BlendTypeLogLevel, message: string, extra: Record<string, unknown> = {}) =>
       blendTypeLog(level, `[downloadDatasetStreamEffect] ${message}`, {
@@ -447,19 +473,20 @@ export function downloadDatasetStreamEffect(historyId: string, datasetId: string
     }
     const url = `api/histories/${historyId}/contents/${datasetId}/display`
     yield* log('info', 'fetching stream', { url })
-    const stream = yield* galaxyCall<ReadableStream<Uint8Array> | NodeJS.ReadableStream, unknown>(
+    // One error for the headers and the body alike: a body that fails
+    // mid-read fails the stream with what a failed request fails the
+    // effect with.
+    const stream = yield* galaxyStreamCall(
       signal => fetchApi<ReadableStream<Uint8Array>, 'stream'>(url, { method: 'GET', responseType: 'stream', signal }),
-      caughtError => caughtError,
-    ).pipe(
-      Effect.tapError(caughtError => log('error', 'error fetching stream', { error: String(caughtError) })),
-      Effect.mapError((caughtError: unknown) =>
+      caughtError =>
         new HistoryError({
           message: formatErrorMessage('dataset', datasetId, 'Error downloading stream', caughtError),
           historyId,
           statusCode: extractStatusCode(caughtError),
           cause: caughtError,
         }),
-      ),
+    ).pipe(
+      Effect.tapError(error => log('error', 'error fetching stream', { error: String(error.cause) })),
       withRetry,
     )
     yield* log('info', 'stream fetched successfully', { streamType: stream.constructor.name })
