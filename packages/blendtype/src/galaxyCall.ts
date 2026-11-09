@@ -1,4 +1,5 @@
-import { Effect } from 'effect'
+import { Cause, Effect, Option } from 'effect'
+import { BlendTypeConfig } from './config'
 
 /**
  * The one function every Galaxy HTTP call goes through (#246).
@@ -33,8 +34,28 @@ export function galaxyCall<T, E>(
   request: (signal: AbortSignal) => Promise<T>,
   toError: (caught: unknown) => E,
 ): Effect.Effect<T, E> {
-  return Effect.tryPromise({
-    try: signal => request(signal),
-    catch: caughtError => toError(caughtError),
+  return Effect.flatMap(Effect.serviceOption(BlendTypeConfig), (config) => {
+    const callTimeoutMs = Option.getOrNull(
+      Option.flatMap(config, ({ callTimeoutMs }) => Option.fromNullable(callTimeoutMs)),
+    )
+    const call = Effect.tryPromise({
+      try: signal => request(signal),
+      catch: caughtError => toError(caughtError),
+    })
+    // Unset by default: a host that passes no `callTimeoutMs` — every
+    // request handler — gets a call with no limit.
+    if (callTimeoutMs === null) {
+      return call
+    }
+    return call.pipe(
+      Effect.timeout(callTimeoutMs),
+      Effect.catchIf(Cause.isTimeoutException, () =>
+        Effect.fail(toError(new Cause.TimeoutException(`Galaxy did not answer within ${describeTimeout(callTimeoutMs)}`)))),
+    )
   })
+}
+
+/** `50 ms` under a second, `60 s` above it, as the timeout's message reads. */
+function describeTimeout(callTimeoutMs: number): string {
+  return callTimeoutMs >= 1000 ? `${Math.round(callTimeoutMs / 1000)} s` : `${callTimeoutMs} ms`
 }
