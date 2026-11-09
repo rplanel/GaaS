@@ -49,10 +49,10 @@ describe('what a float widget does with the tool\'s declared range', () => {
   // out of range stays as saved, and Galaxy refuses it at invocation
   // (`InRangeValidator`). So the bounds stay on the box, for its arrows, and
   // what lies out of range is said under it, as the integer's is (#244).
-  function mountFloat(modelValue: string) {
+  function mountFloat(modelValue: string, min = 0) {
     return mountSuspended(FloatToolParameter, {
       props: {
-        min: 0,
+        min,
         max: 1,
         value: '0.5',
         area: false,
@@ -92,5 +92,22 @@ describe('what a float widget does with the tool\'s declared range', () => {
       const wrapper = await mountFloat(saved)
       expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
     }
+  })
+
+  it('says nothing for an empty box under a minimum above 0', async () => {
+    // `Number('')` is `0`, which is out of a range starting at 0.1, so this
+    // is where reading an empty spelling as a number would show (!249, R4).
+    const wrapper = await mountFloat('', 0.1)
+    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+  })
+
+  it('follows the value after mount: says the range once it leaves it', async () => {
+    // Mounted in range, so the message can only come from the value handed
+    // back after an edit, not from the one saved at mount (!249, R3).
+    const wrapper = await mountFloat('0.5')
+    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+
+    await wrapper.setProps({ modelValue: '1.5' })
+    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be between 0 and 1')
   })
 })

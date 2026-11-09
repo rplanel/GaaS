@@ -342,6 +342,21 @@ describe('what an integer widget does with the tool\'s declared range', () => {
     expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be between 2 and 20000')
   })
 
+  it('follows the value after mount: says the range once it leaves it, and stops once it is back', async () => {
+    // Mounted in range, so the message can only come from the value handed
+    // back after an edit, not from the one saved at mount (!249, R2).
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+
+    await wrapper.setProps({ modelValue: 1 })
+    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be between 2 and 20000')
+
+    await wrapper.setProps({ modelValue: 7 })
+    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+  })
+
   it('says nothing under the box for a value in range or an empty box', async () => {
     // The positive control above shows where the message would be. An empty
     // box is #241's case, not a value out of range, and the bounds
