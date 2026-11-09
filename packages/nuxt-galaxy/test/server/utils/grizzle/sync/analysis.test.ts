@@ -163,11 +163,13 @@ const defaultSyncConfig = {
 
 function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
   let callCount = 0
+  const sentAt: number[] = []
   return {
     layer: Layer.effect(
       bt.GalaxyFetch,
       Effect.sync(() =>
         (async () => {
+          sentAt.push(Date.now())
           const response = responses[callCount++] ?? responses[responses.length - 1]
           if (response instanceof Error)
             throw response
@@ -176,6 +178,8 @@ function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
       ),
     ),
     getCount: () => callCount,
+    /** When each request was sent, for the retry waits the schedule makes (#247). */
+    sentAt: () => sentAt,
   }
 }
 
@@ -1185,6 +1189,42 @@ describe('syncAnalysisEffect', () => {
 
     expect(getCount()).toBe(defaultSyncConfig.maxRetries + 1)
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId)
+  })
+
+  // #247. The waits the in-run retry schedule makes, pinned. The attempt
+  // count test above passes while every wait is 0 ms, which is what a
+  // mechanical rename of the v3 `Schedule.delayed` to v4's `modifyDelay`
+  // silently produces: the v4 callback receives a metadata object, not a
+  // duration, so the clamp reads `Math.min(undefined, …)` and waits nothing.
+  // The cap is `retryMaxDelayMs`'s clamp, pinned with a config where it
+  // binds: 200/400 from the exponential, then 500 rather than 800. The
+  // bounds leave room for a loaded machine's overshoot; a 0 ms wait fails
+  // every lower bound, and the uncapped third wait (800 ms) fails the last
+  // upper one.
+  it('waits about 200, 400 and the capped 500 ms between its four attempts', async () => {
+    const layer = createRetryingGalaxyLayer([new Error('Service Unavailable')])
+    const supabase = createMockSupabase({
+      analysisSelectResult: { data: baseAnalysisRow, error: null },
+    })
+
+    await expect(Effect.runPromise(syncAnalysisEffect(
+      analysisId,
+      ownerId,
+      supabase,
+      layer.layer,
+      { ...defaultSyncConfig, retryMaxDelayMs: 500 },
+    ))).rejects.toThrow('Galaxy service is unavailable')
+
+    const sentAt = layer.sentAt()
+    expect(sentAt).toHaveLength(4)
+    const waits = sentAt.slice(1).map((sent, index) => sent - sentAt[index]!)
+    const [first, second, third] = waits
+    expect(first).toBeGreaterThanOrEqual(100)
+    expect(first).toBeLessThanOrEqual(450)
+    expect(second).toBeGreaterThanOrEqual(300)
+    expect(second).toBeLessThanOrEqual(650)
+    expect(third).toBeGreaterThanOrEqual(400)
+    expect(third).toBeLessThanOrEqual(700)
   })
 
   it('does not retry when the analysis row is missing and does not update sync_attempts', async () => {
