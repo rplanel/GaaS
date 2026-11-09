@@ -20,6 +20,23 @@ const max = toRef(() => props.max)
 const proxyValue = useVModel(props, 'modelValue', emit)
 const { hint } = useGalaxyHint(props.help, props.argument)
 
+/**
+ * What the box says under itself when its value lies outside the range the
+ * tool declares (#244). The box is handed none of the tool's bounds, like
+ * the integer's: given `min` or `max`, the browser's own range check
+ * makes the start form invalid while the step's panel is open, so Run shows
+ * the browser's bubble and submits nothing, while the same value is
+ * submitted once the panel is closed and the box unmounted. Without them, a
+ * value out of range stays as saved or typed and is submitted, Galaxy
+ * refuses it at invocation (`InRangeValidator`), and this says so ahead of
+ * the submission. A spelling that names no number says nothing here.
+ */
+const rangeMessage = computed(() => {
+  const spelling = String(proxyValue.value ?? '').trim()
+  const value = spelling === '' ? null : Number(spelling)
+  return numberParameterRangeMessage(value, min.value, max.value)
+})
+
 const step = computed(() => {
   const defaultValue = toValue(proxyValue)
   const numberDecimal = countDecimals(Number.parseFloat(defaultValue))
@@ -45,13 +62,12 @@ const step = computed(() => {
       <UFormField
         :label
         :help="hint"
+        :error="rangeMessage"
       >
         <UInput
           v-model="proxyValue"
           :step
           type="number"
-          :min
-          :max
           :name
         />
       </UFormField>

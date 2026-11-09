@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { GalaxyFloatToolParameter, GalaxyIntegerToolParameter, WorkflowParameterValue } from 'blendtype'
 
-defineProps<{
+const props = defineProps<{
   parameter: GalaxyIntegerToolParameter | GalaxyFloatToolParameter
   modelValue: WorkflowParameterValue
 }>()
@@ -19,21 +19,36 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 function typed(event: Event) {
   emit('update:modelValue', (event.target as HTMLInputElement).value)
 }
+
+/**
+ * What the box says under itself when its value lies outside the range the
+ * tool declares, by the rule `@gaas/ui`'s number widgets use too (#244). The
+ * box is handed none of the tool's bounds, like `@gaas/ui`'s boxes: given
+ * `min` or `max`, the browser's own range check would make the start form
+ * invalid and Run would submit nothing. Without them, a value out of range
+ * stays as saved or typed and is submitted, Galaxy refuses it at invocation
+ * (`InRangeValidator`), and this says so beforehand.
+ */
+const rangeMessage = computed(() => {
+  const spelling = typeof props.modelValue === 'number' || typeof props.modelValue === 'string'
+    ? String(props.modelValue).trim()
+    : ''
+  return numberParameterRangeMessage(spelling === '' ? null : Number(spelling), props.parameter.min, props.parameter.max)
+})
 </script>
 
 <template>
   <p>
     <label>
       <span>{{ parameter.label || parameter.name }}</span>
-      <!-- `any` for a float, so that no decimal the tool's range allows is refused by the browser. -->
+      <!-- `any` for a float, so that the browser refuses no decimal. -->
       <input
         type="number"
         :value="modelValue"
-        :min="parameter.min"
-        :max="parameter.max"
         :step="parameter.type === 'integer' ? 1 : 'any'"
         @input="typed"
       >
     </label>
+    <small v-if="rangeMessage">{{ rangeMessage }}</small>
   </p>
 </template>

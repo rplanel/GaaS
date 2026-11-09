@@ -2,7 +2,8 @@
  * What a parameter's widget decides, as against how it looks (#166): which
  * instances a repeat has and how one is written back, the parameters a
  * conditional's case holds, what a select offers, how a boolean reads and is
- * written, and which declared parameters are offered a widget at all (#167).
+ * written, what a number out of its range is told (#244), and which declared
+ * parameters are offered a widget at all (#167).
  *
  * A UI renders with these and decides nothing of its own about what is
  * offered or stored, so `@gaas/ui`'s widgets and the second UI in the
@@ -282,4 +283,35 @@ export function isBooleanParameterTrue(
  */
 export function booleanParameterSpelling(value: boolean): 'true' | 'false' {
   return value ? 'true' : 'false'
+}
+
+/**
+ * What a number's widget says under itself when its value lies outside the
+ * range the tool declares, or `undefined` when there is nothing to say: no
+ * value, no bound, or a value within the bounds (which are themselves in
+ * range). Integers and floats alike, so `@gaas/ui`'s widgets and the second
+ * UI's cannot disagree about which values Galaxy will refuse.
+ *
+ * The widget never clamps (#244): Galaxy refuses a submitted value out of
+ * range (`InRangeValidator`, run at invocation on both releases), so the
+ * value stays what the revision saved or the reader typed, and this sentence
+ * says ahead of the submission what Galaxy will answer. A bound Galaxy sends
+ * as `null` is one the tool does not declare.
+ */
+export function numberParameterRangeMessage(
+  value: number | null,
+  min: number | null | undefined,
+  max: number | null | undefined,
+): string | undefined {
+  if (value === null || Number.isNaN(value))
+    return undefined
+  const hasMin = typeof min === 'number'
+  const hasMax = typeof max === 'number'
+  const below = hasMin && value < min
+  const above = hasMax && value > max
+  if (!below && !above)
+    return undefined
+  if (hasMin && hasMax)
+    return `Must be between ${min} and ${max}`
+  return hasMin ? `Must be at least ${min}` : `Must be at most ${max}`
 }

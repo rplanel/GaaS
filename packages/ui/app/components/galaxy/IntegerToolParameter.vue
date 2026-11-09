@@ -33,7 +33,7 @@ const props = withDefaults(defineProps<GalaxyIntegerToolParameterProps>(), {
   optional: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: number | undefined] }>()
-const { min, max, label, variant } = props
+const { label, variant } = props
 const { hint } = useGalaxyHint(props.help, props.argument)
 
 /**
@@ -79,47 +79,40 @@ function numberInBox(saved: WorkflowParameterValue): number | null {
  * `applyInputValue` on whatever the box holds, and for empty text that
  * hands `undefined` — passing that on would leave the parameter out of
  * the submission, an absence nobody chose, where untouched it carried the
- * saved spelling and Galaxy refused it loudly. So the guard covers the
- * empty box: a blur on it is a write only when the reader put a number
- * in it, and a saved spelling that reads as empty — `''` at 22.05,
- * `null` at 26.1, a hand-written one, a `RuntimeValue` marker — stays
- * what it was (`CONTEXT.md`, *Absent value*; the marker's untouched blur
- * therefore does not cut a connection's feed, #234). A blur on a box
- * that holds a number still writes reka-ui's parse back, and the parse
- * is clamped to the tool's declared bounds (`clampInputValue`,
- * `NumberFieldRoot.js:166-175`): an untouched box of a saved spelling
- * outside them writes the bound — `n_perm` declares min 2 and max 20000,
- * and a saved `'1'` goes back as `2` — a silent change this guard
- * cannot see, because an untouched clamp is indistinguishable from a
- * typed number without tracking what the reader did (#252).
+ * saved spelling and Galaxy refused it loudly. So a blur on the empty box
+ * is a write only when the reader put a number in it, and a saved
+ * spelling that reads as empty — `''` at 22.05, `null` at 26.1, a
+ * hand-written one, a `RuntimeValue` marker — stays what it was
+ * (`CONTEXT.md`, *Absent value*; the marker's untouched blur therefore
+ * does not cut a connection's feed, #234).
+ *
+ * The same holds for any blur that changes nothing (#244, #252): a blur whose
+ * value equals what the saved spelling already reads as writes nothing, so
+ * an untouched `'5'` stays the string Galaxy wrote and an untouched `'-1'`
+ * under a minimum of 2 stays `'-1'`. That is why the box is handed none of
+ * the tool's bounds: reka-ui clamps whatever it holds into the bounds it is
+ * given on every blur (`applyInputValue` → `clampInputValue`,
+ * `NumberFieldRoot.js:173-175` at reka-ui 2.10.1), so the setter would
+ * receive `2` whether the reader typed `2`, typed `1` or typed nothing, and
+ * no comparison could tell them apart. Galaxy itself never clamps a
+ * submitted value: it refuses one out of range, naming the parameter
+ * (`InRangeValidator`, run through `check_param` at invocation on both
+ * releases). So a typed `1` is submitted as `1`, and what lies out of range
+ * is said under the box instead (`rangeMessage`).
  */
 const proxyValue = computed<number | null>({
   get: () => numberInBox(props.modelValue),
   set: (value) => {
-    if (value == null && numberInBox(props.modelValue) === null)
+    if ((value ?? null) === numberInBox(props.modelValue))
       return
     emit('update:modelValue', value ?? undefined)
   },
 })
 
-const sanitizedMin = computed(() => {
-  if (min === null)
-    return undefined
-  return min
-})
-const sanitizedMax = computed(() => {
-  if (max === null)
-    return undefined
-  return max
-})
-const numberInputProps = computed(() => {
-  return {
-    label: toValue(label),
-    min: toValue(sanitizedMin),
-    max: toValue(sanitizedMax),
-    disabled: false,
-  }
-})
+/** What the box says under itself when its value lies outside the range. */
+const rangeMessage = computed(() =>
+  numberParameterRangeMessage(numberInBox(props.modelValue), props.min, props.max),
+)
 </script>
 
 <template>
@@ -140,22 +133,12 @@ const numberInputProps = computed(() => {
       <UFormField
         :label
         :help="hint"
+        :error="rangeMessage"
       >
-        <div v-if="min && max">
-          <UInputNumber
-            v-model="proxyValue"
-            v-bind="numberInputProps"
-            :min
-            :max
-            :step="1"
-          />
-        </div>
-        <div v-else>
-          <UInputNumber
-            v-model="proxyValue"
-            v-bind="numberInputProps"
-          />
-        </div>
+        <UInputNumber
+          v-model="proxyValue"
+          :step="1"
+        />
       </UFormField>
     </div>
     <div

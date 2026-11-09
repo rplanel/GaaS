@@ -21,8 +21,10 @@
  * closes #232, where the 22.05 spelling showed and submitted a `0` nobody
  * saved, and #241, where the blur invented an absence instead (#241's
  * design note: a blur on the empty box is a write only when the reader
- * put a number in it). A blur on a box that holds a number still writes
- * reka-ui's parse back, clamped to the tool's bounds (#252).
+ * put a number in it). That rule is widened to any blur that changes
+ * nothing, and the box is handed none of the tool's bounds, so a saved
+ * value out of range is neither clamped nor rewritten and the range is
+ * said under the box instead (#244, #252).
  */
 
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -261,5 +263,132 @@ describe('what an integer widget writes back', () => {
     await box.trigger('blur')
 
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([undefined])
+  })
+})
+
+describe('what an integer widget does with the tool\'s declared range', () => {
+  // `n_perm` declares `min: 2, max: 20000`. reka-ui clamps whatever its box
+  // holds into the bounds it is handed, on every blur (`applyInputValue` →
+  // `clampInputValue`, `NumberFieldRoot.js:173-175` at reka-ui 2.10.1), so
+  // a saved `'-1'` tabbed through submitted `2`, a value nobody chose
+  // (#244). Galaxy never clamps a submitted value: it refuses one out of
+  // range, naming the parameter (`InRangeValidator`, run through
+  // `check_param` at invocation on both releases). So the box is handed no
+  // bounds, a blur writes only what the reader changed, and what lies out
+  // of range is said under the box instead (#244's design note, Option 3).
+
+  it('keeps a saved value below the minimum through an untouched blur', async () => {
+    // Hand-written: the recordings save `n_perm` as `'5'`. A saved value
+    // outside the declared range comes from hand-written state, or from a
+    // tool revision that narrowed its range after the workflow was saved.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: '-1', variant: 'form' },
+    })
+    const box = wrapper.get('input')
+    expect(box.element.value).toBe('-1')
+
+    await box.trigger('blur')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(box.element.value).toBe('-1')
+  })
+
+  it('keeps each saved value #252 measured being clamped through an untouched blur', async () => {
+    // The table of #252, measured by !247's review: each of these went back
+    // as `2`, and the last as `20000`, after a tab through the box.
+    for (const saved of ['1', '0', 1, '-3', '12345678901234567890']) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'form' },
+      })
+      await wrapper.get('input').trigger('blur')
+      expect(wrapper.emitted('update:modelValue'), `saved ${JSON.stringify(saved)}`).toBeUndefined()
+    }
+  })
+
+  it('writes nothing for an untouched blur on a value in range either', async () => {
+    // The same rule as #241's, widened from an empty box to any blur that
+    // changes nothing: the box reads `'5'` as `5`, the blur hands `5` back,
+    // and nothing is written, so the saved spelling stays the string it was.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    await wrapper.get('input').trigger('blur')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('emits a typed value outside the range as typed, for Galaxy to refuse', async () => {
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    const box = wrapper.get('input')
+
+    await box.setValue('1')
+    await box.trigger('blur')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([1])
+
+    await box.setValue('20001')
+    await box.trigger('blur')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([20001])
+  })
+
+  it('says under the box when the value lies outside the range', async () => {
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: '-1', variant: 'form' },
+    })
+    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be between 2 and 20000')
+
+    // A typed value out of range comes back through `Step.vue`'s `v-model`
+    // as a number, and is said the same way.
+    await wrapper.setProps({ modelValue: 20001 })
+    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be between 2 and 20000')
+  })
+
+  it('follows the value after mount: says the range once it leaves it, and stops once it is back', async () => {
+    // Mounted in range, so the message can only come from the value handed
+    // back after an edit, not from the one saved at mount (!249, R2).
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+
+    await wrapper.setProps({ modelValue: 1 })
+    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be between 2 and 20000')
+
+    await wrapper.setProps({ modelValue: 7 })
+    expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+  })
+
+  it('says nothing under the box for a value in range or an empty box', async () => {
+    // The positive control above shows where the message would be. An empty
+    // box is #241's case, not a value out of range, and the bounds
+    // themselves are in range.
+    for (const saved of ['5', '2', '20000', '', null]) {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, modelValue: saved, variant: 'form' },
+      })
+      expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+    }
+  })
+
+  it('names only the bound a tool declares', async () => {
+    // `conditional-repeat-runtime`'s `dist_thresh` declares `min: 0` and no
+    // maximum (`max: null`).
+    const distThresh = declaredParameter(loadFixture(FIXTURES.conditionalRepeatRuntime), '1', 'dist_thresh', 'integer')
+    expect([distThresh.min, distThresh.max]).toEqual([0, null])
+
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...distThresh, modelValue: '-1', variant: 'form' },
+    })
+    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be at least 0')
+  })
+
+  it('hands the box no bounds, so reka-ui has nothing to clamp to', async () => {
+    // reka-ui reflects its bounds as `aria-valuemin`/`aria-valuemax` on the
+    // box (`NumberFieldInput.js:103-104`); with none handed, neither is set.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    const box = wrapper.get('input')
+    expect(box.attributes('aria-valuemin')).toBeUndefined()
+    expect(box.attributes('aria-valuemax')).toBeUndefined()
   })
 })

@@ -4,6 +4,7 @@ import {
   booleanParameterSpelling,
   conditionalCaseInputs,
   isBooleanParameterTrue,
+  numberParameterRangeMessage,
   parameterGroupValue,
   parameterGroupWithChild,
   parametersSavedIn,
@@ -20,7 +21,8 @@ import { declaredParameter, FIXTURES, loadFixture, savedValue } from '../../char
  * instances a repeat has and how one is written back, which parameters a
  * conditional's case holds, what a select offers, and how a boolean reads and
  * is written. #167 added which declared parameters are offered a widget at
- * all. `@gaas/ui`'s widgets and the second UI's both render with these.
+ * all, and #244 what a number out of its range is told. `@gaas/ui`'s widgets
+ * and the second UI's both render with these.
  *
  * Driven from the recordings where one holds the case, for the reason the
  * characterisation suite gives: a hand-written value can only carry the
@@ -331,5 +333,30 @@ describe('booleanParameterSpelling', () => {
   it('is written in the 22.05 state spelling', () => {
     expect(booleanParameterSpelling(true)).toBe('true')
     expect(booleanParameterSpelling(false)).toBe('false')
+  })
+})
+
+describe('numberParameterRangeMessage', () => {
+  // Hand-written: no recording saves a value out of its tool's range.
+  it('names both bounds when the tool declares both', () => {
+    expect(numberParameterRangeMessage(-1, 2, 20000)).toBe('Must be between 2 and 20000')
+    expect(numberParameterRangeMessage(20001, 2, 20000)).toBe('Must be between 2 and 20000')
+  })
+
+  it('names only the bound the tool declares', () => {
+    expect(numberParameterRangeMessage(-1, 0, null)).toBe('Must be at least 0')
+    expect(numberParameterRangeMessage(11, undefined, 10)).toBe('Must be at most 10')
+  })
+
+  it('says nothing for a value in range, on a bound, or with no bounds', () => {
+    expect(numberParameterRangeMessage(5, 2, 20000)).toBeUndefined()
+    expect(numberParameterRangeMessage(2, 2, 20000)).toBeUndefined()
+    expect(numberParameterRangeMessage(20000, 2, 20000)).toBeUndefined()
+    expect(numberParameterRangeMessage(-1, null, null)).toBeUndefined()
+  })
+
+  it('says nothing for an empty box', () => {
+    expect(numberParameterRangeMessage(null, 2, 20000)).toBeUndefined()
+    expect(numberParameterRangeMessage(Number.NaN, 2, 20000)).toBeUndefined()
   })
 })
