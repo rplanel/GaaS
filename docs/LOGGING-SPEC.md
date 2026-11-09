@@ -237,6 +237,7 @@ The canonical Galaxy analysis sync path logs only the following field categories
 - **Config scalars** (a task's refusal to run, in seconds): `lockTtlSeconds`, `callTimeoutSeconds`, `analysisTimeoutSeconds`.
 - **Durations**: `durationMs` (integer milliseconds).
 - **Sanitized short messages**: `message` truncated to 500 characters.
+- **Lock token**: `lockedAt` — the raw `locked_at` string the lock's acquisition returns, PostgREST's timestamptz format with microseconds (#238).
 - **Stream presence flag**: `hasStream` (boolean) in place of the actual stream value.
 
 ### Forbidden fields
