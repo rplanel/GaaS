@@ -14,7 +14,7 @@ Export a new module from `src/index.ts`, which is the package's whole public sur
 ## Runtime and logging
 
 - Import a Node built-in for its types only (`import type { Buffer } from 'node:buffer'` in `histories.ts`), since the import is then erased. Lint refuses a value import of a `node:` module under `src/`.
-- Log through `blendTypeLog` (`src/logger.ts`), which reaches the host's `BlendTypeLogger`. `Effect.log*` and `Console` go around the host's logger. The `Console.log` calls left in `histories.ts` predate the tag; migrate one when you touch it.
+- Log through `blendTypeLog` (`src/logger.ts`), which reaches the host's `BlendTypeLogger`. `Effect.log*` and `Console` go around the host's logger. No `Console.log` call is left under `src/` — the ones `histories.ts` predating the tag went with #246 — so a `Console.log` or `Effect.log*` call that appears there is a stray: migrate it to `blendTypeLog` when you touch its function.
 
 `README.md`'s `<!-- automd -->` blocks are generated: `pnpm lint:fix` rewrites them.
 

@@ -20,6 +20,7 @@ import {
   getHistoriesEffect,
   getHistory,
   getHistoryEffect,
+  uploadFileToHistoryFromUrlEffect,
   uploadWithTus,
 } from '../src/histories'
 import {
@@ -321,6 +322,48 @@ describe('deleteHistoryEffect', () => {
       ),
       Effect.runPromise,
     ))
+
+  it('routes its success line through a provided BlendTypeLogger instead of the Effect logger', async () => {
+    const logs: string[] = []
+    const entries: CapturedBlendTypeLog[] = []
+
+    const result = await deleteHistoryEffect('hist-to-delete').pipe(
+      Effect.provide(createSuccessLayer(mockGalaxyHistory)),
+      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
+      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.runPromise,
+    )
+
+    expect(result).toEqual(mockGalaxyHistory)
+    expect(logs).toEqual([])
+    expect(entries).toEqual([{
+      level: 'info',
+      message: '[deleteHistoryEffect] deleted history hist-to-delete',
+      context: { historyId: 'hist-to-delete', function: 'deleteHistoryEffect' },
+    }])
+  })
+})
+
+describe('uploadFileToHistoryFromUrlEffect', () => {
+  it('routes its success line through a provided BlendTypeLogger instead of the Effect logger', async () => {
+    const logs: string[] = []
+    const entries: CapturedBlendTypeLog[] = []
+
+    const result = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'file.txt', srcUrl: 'https://example.org/file.txt?token=eyJhbGciOiJIUzI1NiJ9' }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(createBlendTypeLoggerCaptureLayer(entries)),
+      Effect.provide(createLogCaptureLayer(logs)),
+      Effect.runPromise,
+    )
+
+    expect(result).toEqual({ outputs: [] })
+    expect(logs).toEqual([])
+    expect(entries).toEqual([{
+      level: 'info',
+      message: '[uploadFileToHistoryFromUrlEffect] uploaded file file.txt to history history-id',
+      context: { historyId: 'history-id', name: 'file.txt', function: 'uploadFileToHistoryFromUrlEffect' },
+    }])
+  })
 })
 
 describe('deleteHistory (Promise wrapper)', () => {

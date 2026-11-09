@@ -352,7 +352,10 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
         blendTypeLog(
           'info',
           `[uploadFileToHistoryFromUrlEffect] uploaded file ${name} to history ${historyId}`,
-          { historyId, name, srcUrl, function: 'uploadFileToHistoryFromUrlEffect' },
+          // srcUrl is left out on purpose: a host passes a signed URL here,
+          // whose query string is an access token no log may carry
+          // (docs/LOGGING-SPEC.md, "Do not put secrets into wide events").
+          { historyId, name, function: 'uploadFileToHistoryFromUrlEffect' },
         ),
       ),
       Effect.catchAll((error) => {
