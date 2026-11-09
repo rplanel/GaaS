@@ -39,6 +39,10 @@ const bin = join(root, 'bin')
 // index: a checkout with --separate-git-dir, and a bare repository (!256 R5).
 const separate = join(root, 'separate')
 const bare = join(root, 'bare')
+// A bare repository kept in `.git` with its linked worktrees beside it, whose
+// shared git directory ends in `/.git` like a normal checkout's (!256 R8).
+const gitDir = join(root, 'project/.git')
+const bareWorktree = join(root, 'project/main')
 
 /**
  * Every run's environment: the fake codegraph first on PATH, and git reading
@@ -76,6 +80,8 @@ before(() => {
   }
   git(separate, 'init', '--quiet', `--separate-git-dir=${join(root, 'separate-git')}`)
   git(root, 'init', '--quiet', '--bare', bare)
+  git(root, 'clone', '--quiet', '--bare', main, gitDir)
+  git(root, '--git-dir', gitDir, 'worktree', 'add', '--quiet', bareWorktree)
 })
 
 /** Runs `file args` in `cwd`, and reads back what the fake codegraph was given, `[]` when it never ran. */
@@ -119,6 +125,13 @@ describe(SCRIPT, () => {
       assert.deepEqual(codegraph, [])
     })
   }
+
+  it('in a linked worktree of a bare repository kept in .git, fails loudly and serves nothing', () => {
+    const { status, stderr, codegraph } = run(bareWorktree, ['bash', join(bareWorktree, SCRIPT)])
+    assert.notEqual(status, 0)
+    assert.match(stderr, /no main checkout to serve/)
+    assert.deepEqual(codegraph, [])
+  })
 })
 
 describe('opencode.jsonc\'s codegraph command', () => {
