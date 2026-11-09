@@ -20,6 +20,19 @@ const max = toRef(() => props.max)
 const proxyValue = useVModel(props, 'modelValue', emit)
 const { hint } = useGalaxyHint(props.help, props.argument)
 
+/**
+ * What the box says under itself when its value lies outside the range the
+ * tool declares (#244). The browser's number box keeps a value out of range
+ * as it is (only `type="range"` clamps), and Galaxy refuses one at
+ * invocation, so the reader is told ahead of the submission. A spelling that
+ * names no number says nothing here.
+ */
+const rangeMessage = computed(() => {
+  const spelling = String(proxyValue.value ?? '').trim()
+  const value = spelling === '' ? null : Number(spelling)
+  return describeOutOfRange(value, min.value, max.value)
+})
+
 const step = computed(() => {
   const defaultValue = toValue(proxyValue)
   const numberDecimal = countDecimals(Number.parseFloat(defaultValue))
@@ -45,6 +58,7 @@ const step = computed(() => {
       <UFormField
         :label
         :help="hint"
+        :error="rangeMessage"
       >
         <UInput
           v-model="proxyValue"
