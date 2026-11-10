@@ -1,7 +1,7 @@
 import type { RoleType } from '../../../../src/runtime/types/nuxt-galaxy'
 import { useRuntimeConfig } from '#imports'
 import { and, eq } from 'drizzle-orm'
-import { Effect, Either } from 'effect'
+import { Effect, Result } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { roles } from '../../../../src/runtime/server/db/schema/galaxyRbac/roles'
 import { userRoles } from '../../../../src/runtime/server/db/schema/galaxyRbac/userRoles'
@@ -216,12 +216,12 @@ describe('uploadStreamToStorage', () => {
 
 describe('requireRole', () => {
   async function resolveRequireRoleFor(drizzle: ReturnType<typeof createMockDrizzle>, role: string) {
-    const either = await Effect.runPromise(
-      Effect.either(requireRole({ id: 'user-id' }, role as RoleType).pipe(Effect.provide(drizzle.layer))),
+    const result = await Effect.runPromise(
+      Effect.result(requireRole({ id: 'user-id' }, role as RoleType).pipe(Effect.provide(drizzle.layer))),
     )
-    return Either.match(either, {
-      onRight: () => ({ _tag: '__success__' }),
-      onLeft: error => error,
+    return Result.match(result, {
+      onSuccess: () => ({ _tag: '__success__' }),
+      onFailure: error => error,
     })
   }
 

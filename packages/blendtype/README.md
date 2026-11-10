@@ -23,14 +23,14 @@ All operations return `Effect.Effect<A, E, R>` types that compose seamlessly. Us
 
 ### Service Pattern
 
-External dependencies (HTTP client, configuration) are modeled as services using `Context.Tag`. Example:
+External dependencies (HTTP client, configuration) are modeled as services using `Context.Service`. Example:
 
 ```typescript
 // GalaxyFetch service wraps ofetch
-export class GalaxyFetch extends Context.Tag('blendtype/GalaxyFetch')<
+export class GalaxyFetch extends Context.Service<
   GalaxyFetch,
   ReturnType<typeof $fetch.create>
->() {
+>()('blendtype/GalaxyFetch') {
   static readonly layer = Layer.effect(GalaxyFetch, /* implementation */)
 }
 ```
@@ -52,7 +52,7 @@ export class WorkflowError extends Data.TaggedError('WorkflowError')<{
 Every operation has two implementations:
 
 1. **Effect version**: Returns `Effect.Effect<A, E, R>` for composition
-2. **Promise version**: Returns `Promise<A>` for convenience
+2. **Promise version**: Returns `Promise<A>` for convenience. On failure it rejects with the tagged error itself (the operation's own, or `GalaxyServiceUnavailable` on a 503), so `instanceof` matches it
 
 Example: `getWorkflowEffect()` and `getWorkflow()`
 
@@ -96,6 +96,8 @@ deno install npm:blendtype
 ```
 
 <!-- /automd -->
+
+`effect` (4.x) is a peer dependency: install it beside blendtype (`pnpm add effect`), so your code and blendtype share one copy of Effect.
 
 ## Usage
 
@@ -464,7 +466,7 @@ export function myOperation(param: string, layer: Layer.Layer<GalaxyFetch>) {
    }>() {}
    ```
 
-4. **Service Pattern**: Create services using `Context.Tag`
+4. **Service Pattern**: Create services using `Context.Service`
 5. **JSDoc Comments**: Document all public functions with parameters, return types, and error conditions
 
 ### Testing Requirements

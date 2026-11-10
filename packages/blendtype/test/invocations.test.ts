@@ -1,6 +1,7 @@
 import { Effect, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { InvocationError } from '../src/errors'
+import { GalaxyServiceUnavailable } from '../src/galaxy'
 import { getInvocation, getInvocationEffect, getInvocationJobsSummary, getInvocationJobsSummaryEffect } from '../src/invocations'
 import { InvocationStates, InvocationTerminalStates } from '../src/types/invocation'
 import {
@@ -11,7 +12,6 @@ import {
   createUrlTrackingLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   HTTP_STATUS_CODES,
   mockGalaxyInvocation,
   mockGalaxyInvocationJobsSummary,
@@ -167,8 +167,7 @@ describe('getInvocation (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 
@@ -178,9 +177,8 @@ describe('getInvocation (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect(inner).toBeInstanceOf(InvocationError)
-      expect((inner as InvocationError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
+      expect(error).toBeInstanceOf(InvocationError)
+      expect((error as InvocationError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
     }
   })
 })
@@ -292,8 +290,7 @@ describe('getInvocationJobsSummary (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 
@@ -303,9 +300,8 @@ describe('getInvocationJobsSummary (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect(inner).toBeInstanceOf(InvocationError)
-      expect((inner as InvocationError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
+      expect(error).toBeInstanceOf(InvocationError)
+      expect((error as InvocationError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
     }
   })
 })

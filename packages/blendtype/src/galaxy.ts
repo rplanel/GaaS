@@ -10,7 +10,7 @@ import { galaxyCall } from './galaxyCall'
  * GalaxyFetch is a service that provides a fetch function that is configured with the Galaxy API key.
  * @description
  * Represents a service tag for creating a customized $fetch instance configured
- * with the Galaxy API key. This class extends the Effect Context.Tag, allowing
+ * with the Galaxy API key. This class extends the Effect Context.Service, allowing
  * it to be provided as a layer within an Effect-based application.
  *
  * @remarks
@@ -31,10 +31,10 @@ import { galaxyCall } from './galaxyCall'
  * Effect.runPromise(myEffect)
  * ```
  */
-export class GalaxyFetch extends Context.Tag('blendtype/GalaxyFetch')<
+export class GalaxyFetch extends Context.Service<
   GalaxyFetch,
   ReturnType<typeof $fetch.create>
->() {
+>()('blendtype/GalaxyFetch') {
   static readonly layer = Layer.effect(
     GalaxyFetch,
     Effect.gen(function* () {
@@ -80,7 +80,11 @@ export class GalaxyFetch extends Context.Tag('blendtype/GalaxyFetch')<
  */
 export function makeGalaxyLayer(config: BlendTypeConfigImpl) {
   const configLayer = makeConfigLayer(config)
-  const galaxyFetchLayer = GalaxyFetch.layer.pipe(Layer.provide(configLayer))
+  // Fresh, because `GalaxyFetch.layer` is one object shared by every call:
+  // Effect reuses a layer an enclosing provide already built, so without it
+  // a layer for Galaxy B provided inside one for Galaxy A would hand out
+  // A's client, URL and API key (#249).
+  const galaxyFetchLayer = Layer.fresh(GalaxyFetch.layer).pipe(Layer.provide(configLayer))
   // Expose both GalaxyFetch and BlendTypeConfig so downstream effects
   // that directly read config (e.g., uploadFileToHistoryFromBufferEffect for TUS endpoint)
   // are also satisfied.
@@ -113,10 +117,13 @@ export function toGalaxyServiceUnavailable<A, E, C>(effect: Effect.Effect<A, E, 
   )
 }
 
-// Retry policy: exponential backoff starting at 100ms, max 3 retries
-export const defaultRetryPolicy = Schedule.exponential('100 millis').pipe(
-  Schedule.intersect(Schedule.recurs(3)),
-)
+// Retry policy: exponential backoff starting at 100ms, max 3 retries.
+// `Schedule.max` recurs while both schedules do, at the longer of their two
+// delays, so `recurs(3)` stops it after the third retry.
+export const defaultRetryPolicy = Schedule.max([
+  Schedule.exponential('100 millis'),
+  Schedule.recurs(3),
+])
 
 // Check if error is retryable (statusCode 429 or 503)
 export function isRetryableError(error: unknown): boolean {

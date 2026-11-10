@@ -11,6 +11,10 @@ Each Galaxy call comes as a pair, as in `src/workflows.ts`:
 
 Export a new module from `src/index.ts`, which is the package's whole public surface. A module a caller never names stays out of `index.ts` instead: `src/galaxyCall.ts`, the one wrapper every Galaxy call goes through (#246), is not exported from the package.
 
+## Writing Effect code
+
+blendtype is on Effect 4, a peer dependency the host installs. Before writing Effect code, read `node_modules/effect/AGENTS.md` completely: it is the version's own guide, and v4 renamed or removed much of what v3 code and older examples show. Keep `Data.TaggedError` for an error class; `Schema.TaggedError` is for an error that crosses a wire as data, and none here does (#249).
+
 ## Runtime and logging
 
 - Import a Node built-in for its types only (`import type { Buffer } from 'node:buffer'` in `histories.ts`), since the import is then erased. Lint refuses a value import of a `node:` module under `src/`.

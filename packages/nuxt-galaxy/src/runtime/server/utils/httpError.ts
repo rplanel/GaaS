@@ -81,7 +81,7 @@ export type HandlerStatuses<E extends TaggedFailure> = Partial<Record<Exclude<E[
  * That 409 now travels through the typed map like every other status.
  */
 function answerableFailure<E extends TaggedFailure>(cause: Cause.Cause<E>): Option.Option<E> {
-  return Option.isSome(Cause.dieOption(cause)) ? Option.none() : Cause.failureOption(cause)
+  return Cause.hasDies(cause) ? Option.none() : Cause.findErrorOption(cause)
 }
 
 /**
@@ -89,11 +89,11 @@ function answerableFailure<E extends TaggedFailure>(cause: Cause.Cause<E>): Opti
  *
  * This takes the whole cause rather than a single error because a fiber ends
  * in more ways than one, and the other ways are the ones worth seeing (#40).
- * `Effect.either` recovers the error channel alone, so a defect — a plain
+ * `Effect.result` recovers the error channel alone, so a defect — a plain
  * `throw` inside `Effect.gen`, or `Effect.die` — and an interruption used to
  * pass straight through the fold: the promise rejected, Nitro rendered a
  * generic 500, and the unanticipated failure was the only kind that reached
- * no log. `Exit<A, E>` is `Either<A, Cause<E>>`, and a `Cause` names all
+ * no log. An `Exit<A, E>` holds an `A` or a `Cause<E>`, and a `Cause` names all
  * three. Handlers fold with `Effect.exit` and hand what they get to this.
  *
  * `statuses` carries the tags only this endpoint can raise. It is typed
@@ -141,7 +141,7 @@ export function toHttpError<E extends TaggedFailure>(
       throw createError({ statusCode, statusMessage: messageOf(error) })
     }
   }
-  else if (Cause.isInterruptedOnly(cause)) {
+  else if (Cause.hasInterruptsOnly(cause)) {
     // Nothing failed and nothing is broken: the fiber was told to stop, which
     // on a request means the caller went away. There is nobody to answer and
     // no fault to record, so the interruption is rethrown as it is rather

@@ -273,7 +273,7 @@ export function resolvePinnedToolsEffect(
       }
       return { key, definition: served }
     }).pipe(
-      Effect.catchAll(error => Effect.succeed({
+      Effect.catch(error => Effect.succeed({
         key: toolKey(tool.toolId, tool.toolVersion),
         unavailable: {
           ...tool,

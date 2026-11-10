@@ -10,7 +10,7 @@ const mockWorkflows = [
 let resolveWorkflows: () => Effect.Effect<unknown, unknown> = () => Effect.succeed(mockWorkflows)
 
 // Mock blendtype. `toGalaxyServiceUnavailable` is the identity so the real
-// `.pipe` chain runs — stubbing `pipe` itself would skip `Effect.either` and
+// `.pipe` chain runs — stubbing `pipe` itself would skip `Effect.exit` and
 // test nothing.
 vi.mock('blendtype', () => ({
   getWorkflowsEffect: vi.fn(() => resolveWorkflows()),

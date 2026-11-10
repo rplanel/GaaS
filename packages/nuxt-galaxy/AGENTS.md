@@ -16,12 +16,16 @@ A check inside the workspace cannot see what only the packed module shows. The l
 
 `h3` is a peer dependency because the event a handler is handed is the app's Nitro's, and a devDependency so that the workspace resolves this package's declared copy rather than whatever the root hoists (#81).
 
+## Writing Effect code
+
+nuxt-galaxy is on Effect 4, a peer dependency the app installs, as blendtype is. Before writing Effect code, read `node_modules/effect/AGENTS.md` completely: it is the version's own guide, and v4 renamed or removed much of what v3 code and older examples show. Keep `Data.TaggedError` for an error class; `Schema.TaggedError` is for an error that crosses a wire as data, and none here does (#249).
+
 ## Server
 
 - A handler file under `runtime/server/api` or `runtime/server/middleware` is not a route until `src/module.ts` registers it with `addServerHandler`: a module's server directory is not scanned. An endpoint test imports the handler and cannot see the omission; `test/module/routes.test.ts` checks every handler file against the registrations, both ways.
 - `galaxyGuard` (`runtime/server/middleware`) settles who may call each `/api/galaxy/*` endpoint, from `GALAXY_ROUTE_ACCESS`. An `/api/db` handler holds its own level.
 - `runtime/shared/` holds only the pure helpers both halves must agree on byte for byte, such as the `<toolId>@<version>` key the endpoint serves under and the composable looks up with. No runtime imports and no side effects: anything with a direction belongs in `app/` or `server/`. A type-only import from `blendtype` is erased, so it is fine.
-- Reach the database through `useDrizzle()` (`runtime/server/utils/drizzle.ts`), which `Drizzle.layer` also provides, never through a client of your own. It reads `databaseUrl` from the runtime config, so `NUXT_GALAXY_DRIZZLE_DATABASE_URL` overrides it on a built server (#202). It throws on an empty URL rather than hand `''` to postgres.js, which would connect to localhost:5432; `Drizzle.layer` then dies, so a handler that catches only failures does not see it (the health route adds `catchAllDefect`).
+- Reach the database through `useDrizzle()` (`runtime/server/utils/drizzle.ts`), which `Drizzle.layer` also provides, never through a client of your own. It reads `databaseUrl` from the runtime config, so `NUXT_GALAXY_DRIZZLE_DATABASE_URL` overrides it on a built server (#202). It throws on an empty URL rather than hand `''` to postgres.js, which would connect to localhost:5432; `Drizzle.layer` then dies, so a handler that catches only failures does not see it (the health route adds `catchDefect`).
 
 ### Route parameters
 
@@ -38,7 +42,7 @@ if (Number.isNaN(parsed)) {
 
 `runGalaxyEffect` ends in `Effect.runPromise`, so a failed effect rejects and Nitro renders a generic 500. h3 produces a status only when the handler throws `createError` outside Effect, so the failure leaves the effect as a value and the handler throws at the boundary (ADR 0002).
 
-Fold with `Effect.exit`, not `Effect.either` (#40). `Either` recovers the error channel only: a defect (a `throw` inside `Effect.gen`, `Effect.die`) or an interruption passes through, never reaches `toHttpError`, and writes nothing to evlog. `toHttpError` takes the whole `Cause`: a named failure gets its mapped status, a defect the logged 500, and an interruption is rethrown unanswered.
+Fold with `Effect.exit`, not `Effect.result` (#40). `Result` recovers the error channel only: a defect (a `throw` inside `Effect.gen`, `Effect.die`) or an interruption passes through, never reaches `toHttpError`, and writes nothing to evlog. `toHttpError` takes the whole `Cause`: a named failure gets its mapped status, a defect the logged 500, and an interruption is rethrown unanswered.
 
 ```typescript
 const result = await runGalaxyEffect(event, program.pipe(
@@ -53,7 +57,7 @@ return Exit.match(result, {
 })
 ```
 
-Hand the whole cause over. A handler that needs to read the failure reads it with `Cause.failureOption` and still passes the cause on.
+Hand the whole cause over. A handler that needs to read the failure reads it with `Cause.findErrorOption` and still passes the cause on.
 
 ## Database and migrations
 

@@ -9,7 +9,7 @@ import { log } from 'evlog/client'
  * which can be used to interact with the Supabase database and storage.
  *
  * @class BrowserSupabaseClient
- * @extends Context.Tag
+ * @extends Context.Service
  *
  * @example
  * ```typescript
@@ -22,10 +22,10 @@ import { log } from 'evlog/client'
  *
  */
 
-export class BrowserSupabaseClient extends Context.Tag('nuxt-galaxy/BrowserSupabaseClient')<
+export class BrowserSupabaseClient extends Context.Service<
   BrowserSupabaseClient,
   ReturnType<typeof useSupabaseClient<Database>>
->() {
+>()('nuxt-galaxy/BrowserSupabaseClient') {
   static readonly layer = Layer.effect(
     BrowserSupabaseClient,
     Effect.gen(function* () {
@@ -43,12 +43,12 @@ export class NoSupabaseUserError extends Data.TaggedError('NoSupabaseUserError')
  * This service provides access to the current authenticated user,
  * which can be used to perform user-specific operations.
  * @class BrowserSupabaseClaims
- * @extends Context.Tag
+ * @extends Context.Service
  */
-export class BrowserSupabaseClaims extends Context.Tag('nuxt-galaxy/BrowserSupabaseClaims')<
+export class BrowserSupabaseClaims extends Context.Service<
   BrowserSupabaseClaims,
   ReturnType<typeof useSupabaseUser>
->() {
+>()('nuxt-galaxy/BrowserSupabaseClaims') {
   static readonly layer = Layer.effect(
     BrowserSupabaseClaims,
     Effect.gen(function* () {

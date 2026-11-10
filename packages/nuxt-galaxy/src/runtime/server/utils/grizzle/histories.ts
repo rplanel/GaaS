@@ -132,7 +132,7 @@ export function addHistoryEffect(name: string, ownerId: string) {
 function sayAndContinue(message: string, fields: Record<string, unknown>) {
   return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.catchAllCause(cause => Effect.logError(message, cause).pipe(Effect.annotateLogs(fields))),
+      Effect.catchCause(cause => Effect.logError(message, cause).pipe(Effect.annotateLogs(fields))),
     )
 }
 

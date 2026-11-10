@@ -1,8 +1,7 @@
-import type { Context } from 'effect'
 import { Effect, Layer, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { WorkflowError } from '../src/errors'
-import { GalaxyFetch } from '../src/galaxy'
+import { GalaxyFetch, GalaxyServiceUnavailable } from '../src/galaxy'
 import {
   exportWorkflow,
   exportWorkflowEffect,
@@ -26,7 +25,6 @@ import {
   createUrlTrackingLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   HTTP_STATUS_CODES,
   mockGalaxyWorkflow,
   mockGalaxyWorkflowsItem,
@@ -154,8 +152,7 @@ describe('getWorkflow (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -189,7 +186,7 @@ describe('getWorkflowsEffect', () => {
     const visible = { ...mockGalaxyWorkflowsItem, id: 'wf-visible', hidden: false }
     const hidden = { ...mockGalaxyWorkflowsItem, id: 'wf-hidden', hidden: true }
 
-    type GalaxyFetchService = Context.Tag.Service<GalaxyFetch>
+    type GalaxyFetchService = GalaxyFetch['Service']
 
     /** A Galaxy that records every call and answers the list each asks for. */
     function recordingGalaxy() {
@@ -267,8 +264,7 @@ describe('getWorkflows (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -346,8 +342,7 @@ describe('getWorkflowRevisions (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -768,8 +763,7 @@ describe('exportWorkflow (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })
@@ -883,8 +877,7 @@ describe('invokeWorkflow (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 })

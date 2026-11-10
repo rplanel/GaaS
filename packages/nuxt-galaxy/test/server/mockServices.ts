@@ -20,7 +20,7 @@ import { Context, Layer } from 'effect'
  * 'MockDrizzle' before initialization`).
  */
 export function mockDrizzleTag<T>(service: T) {
-  class MockDrizzle extends Context.Tag('nuxt-galaxy/Drizzle')<MockDrizzle, any>() {
+  class MockDrizzle extends Context.Service<MockDrizzle, any>()('nuxt-galaxy/Drizzle') {
     static readonly layer = Layer.succeed(MockDrizzle, service)
   }
   return MockDrizzle
@@ -28,7 +28,7 @@ export function mockDrizzleTag<T>(service: T) {
 
 /** See {@link mockDrizzleTag}. */
 export function mockServerSupabaseClientTag<T>(service: T) {
-  class MockServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<MockServerSupabaseClient, any>() {
+  class MockServerSupabaseClient extends Context.Service<MockServerSupabaseClient, any>()('nuxt-galaxy/ServerSupabaseClient') {
     static readonly layer = Layer.succeed(MockServerSupabaseClient, service)
   }
   return MockServerSupabaseClient
@@ -36,7 +36,7 @@ export function mockServerSupabaseClientTag<T>(service: T) {
 
 /** See {@link mockDrizzleTag}. */
 export function mockServerSupabaseClaimsTag<T>(service: T) {
-  class MockServerSupabaseClaims extends Context.Tag('nuxt-galaxy/ServerSupabaseClaims')<MockServerSupabaseClaims, any>() {
+  class MockServerSupabaseClaims extends Context.Service<MockServerSupabaseClaims, any>()('nuxt-galaxy/ServerSupabaseClaims') {
     static readonly layer = Layer.succeed(MockServerSupabaseClaims, service)
   }
   return MockServerSupabaseClaims

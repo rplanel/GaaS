@@ -38,7 +38,7 @@ export function checkGalaxyHealthEffect() {
 
     const version = yield* getVersionEffect.pipe(
       Effect.provide(useGalaxyLayer()),
-      Effect.catchAll(() => Effect.succeed(null)),
+      Effect.catch(() => Effect.succeed(null)),
     )
 
     if (!version) {

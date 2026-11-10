@@ -14,7 +14,7 @@ const callTimeoutMsOf: Effect.Effect<number | null> = Effect.map(
   Effect.serviceOption(BlendTypeConfig),
   (config) => {
     const configured = Option.getOrNull(
-      Option.flatMap(config, ({ callTimeoutMs }) => Option.fromNullable(callTimeoutMs)),
+      Option.flatMap(config, ({ callTimeoutMs }) => Option.fromNullishOr(callTimeoutMs)),
     )
     return typeof configured === 'number' && Number.isFinite(configured) && configured > 0
       ? configured
@@ -65,8 +65,8 @@ export function galaxyCall<T, E>(
     }
     return call.pipe(
       Effect.timeout(callTimeoutMs),
-      Effect.catchIf(Cause.isTimeoutException, () =>
-        Effect.fail(toError(new Cause.TimeoutException(`Galaxy did not answer within ${describeTimeout(callTimeoutMs)}`)))),
+      Effect.catchIf(Cause.isTimeoutError, () =>
+        Effect.fail(toError(new Cause.TimeoutError(`Galaxy did not answer within ${describeTimeout(callTimeoutMs)}`)))),
     )
   })
 }
@@ -86,7 +86,7 @@ export function galaxyCall<T, E>(
  *   inside the scope: once it closes, the body is gone.
  * - **`callTimeoutMs` limits silence.** While a read waits on Galaxy, Galaxy
  *   has `callTimeoutMs` to send the next chunk. Past it the request is
- *   aborted and the stream fails with `toError` of a `TimeoutException`, as
+ *   aborted and the stream fails with `toError` of a `TimeoutError`, as
  *   a call past its limit fails. A body that keeps sending is never cut
  *   off, however long it takes; that is the reader's own limit to set. The
  *   wait starts when the reader asks, so a slow reader does not count
@@ -146,7 +146,7 @@ function guardBody<E>(
               reader.read(),
               new Promise<never>((_resolve, reject) => {
                 timer = setTimeout(
-                  () => reject(new Cause.TimeoutException(`Galaxy sent no data within ${describeTimeout(idleMs)}`)),
+                  () => reject(new Cause.TimeoutError(`Galaxy sent no data within ${describeTimeout(idleMs)}`)),
                   idleMs,
                 )
               }),

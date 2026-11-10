@@ -123,7 +123,7 @@ const program = Effect.gen(function* () {
   yield* Effect.logDebug('pagination').pipe(Effect.annotateLogs({ page, limit }))
   yield* Effect.logWarning('slow response').pipe(Effect.annotateLogs({ durationMs }))
 }).pipe(
-  Effect.tapErrorCause(cause => Effect.logError('galaxy request failed', cause)),
+  Effect.tapCause(cause => Effect.logError('galaxy request failed', cause)),
 )
 ```
 

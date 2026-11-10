@@ -1,7 +1,7 @@
-import type { Effect as EffectType, LogSpan } from 'effect'
+import type { Effect as EffectType, LogLevel } from 'effect'
 import type { H3Event } from 'h3'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { Cause, Effect, HashMap, List, Logger, LogLevel } from 'effect'
+import { Cause, Effect, Layer, Logger, References } from 'effect'
 import { log as evlogGlobal, useLogger } from 'evlog'
 
 const evlogAsyncStorage = new AsyncLocalStorage<ReturnType<typeof useLogger>>()
@@ -32,63 +32,50 @@ function unwrapOption(value: unknown): unknown {
   return value
 }
 
-function serializeAnnotations(annotations: unknown): Record<string, unknown> {
-  if (HashMap.isHashMap(annotations)) {
-    return HashMap.reduce(annotations, {} as Record<string, unknown>, (acc, value, key) => {
-      acc[key as string] = unwrapOption(value)
-      return acc
-    })
+function serializeAnnotations(annotations: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(annotations)) {
+    result[key] = unwrapOption(value)
   }
-  if (isPlainObject(annotations)) {
-    const result: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(annotations)) {
-      result[key] = unwrapOption(value)
-    }
-    return result
-  }
-  return {}
+  return result
 }
 
-function serializeSpans(spans: unknown): Array<{ label: string, startTime: number }> {
-  if (List.isList(spans)) {
-    return Array.from(spans).map(span => ({ label: (span as LogSpan.LogSpan).label, startTime: (span as LogSpan.LogSpan).startTime }))
-  }
-  if (Array.isArray(spans)) {
-    return spans.map(span => ({ label: (span as LogSpan.LogSpan).label, startTime: (span as LogSpan.LogSpan).startTime }))
-  }
-  return []
+/**
+ * v4 keeps a span as a `[label, startTime]` pair; the event keeps the
+ * `{ label, startTime }` shape v3's spans had, so the field reads as before.
+ */
+function serializeSpans(spans: ReadonlyArray<readonly [label: string, timestamp: number]>): Array<{ label: string, startTime: number }> {
+  return spans.map(([label, startTime]) => ({ label, startTime }))
 }
 
+/**
+ * The fields one log line carries. Annotations and spans are read off the
+ * fiber, during the call: v4 hands the logger the fiber rather than either,
+ * and reads after the run has ended come back empty.
+ */
 function buildLogContext(options: {
-  cause?: unknown
-  spans?: unknown
-  annotations?: unknown
+  cause: Cause.Cause<unknown>
+  fiber: Logger.Options<unknown>['fiber']
 }): Record<string, unknown> {
-  const context: Record<string, unknown> = {}
-  if (options.spans)
-    context.effectSpans = serializeSpans(options.spans)
-  if (options.annotations)
-    context.effectAnnotations = serializeAnnotations(options.annotations)
-  // Effect passes `Cause.empty` on an ordinary log, and an empty cause is a
-  // truthy object, so a cause counts only once it holds something.
-  if (Cause.isCause(options.cause)) {
-    if (!Cause.isEmpty(options.cause))
-      context.effectCause = Cause.pretty(options.cause)
+  const context: Record<string, unknown> = {
+    effectSpans: serializeSpans(options.fiber.getRef(References.CurrentLogSpans)),
+    effectAnnotations: serializeAnnotations(options.fiber.getRef(References.CurrentLogAnnotations)),
   }
-  else if (options.cause) {
-    context.effectCause = String(options.cause)
-  }
+  // Effect passes an empty cause on an ordinary log, so a cause counts only
+  // once it holds something.
+  if (options.cause.reasons.length > 0)
+    context.effectCause = Cause.pretty(options.cause)
   return context
 }
 
-function mapEffectLogLevel(label: string): 'error' | 'warn' | 'info' | 'debug' {
-  switch (label) {
-    case 'ERROR':
-    case 'FATAL':
+function mapEffectLogLevel(level: LogLevel.LogLevel): 'error' | 'warn' | 'info' | 'debug' {
+  switch (level) {
+    case 'Error':
+    case 'Fatal':
       return 'error'
-    case 'WARN':
+    case 'Warn':
       return 'warn'
-    case 'DEBUG':
+    case 'Debug':
       return 'debug'
     default:
       return 'info'
@@ -159,15 +146,20 @@ function writeToEvlog(
 
 export const evlogEffectLogger = Logger.make((options) => {
   writeToEvlog(
-    mapEffectLogLevel(options.logLevel.label),
+    mapEffectLogLevel(options.logLevel),
     formatEffectMessage(options.message),
-    buildLogContext({
-      cause: options.cause,
-      spans: options.spans,
-      annotations: options.annotations,
-    }),
+    buildLogContext({ cause: options.cause, fiber: options.fiber }),
   )
 })
+
+/**
+ * {@link evlogEffectLogger} as the only logger, with debug lines let
+ * through: v4's minimum level is `Info` unless provided.
+ */
+const evlogEffectLoggerLayer: Layer.Layer<never> = Layer.merge(
+  Logger.layer([evlogEffectLogger]),
+  Layer.succeed(References.MinimumLogLevel, 'Debug'),
+)
 
 /**
  * Runs an effect with {@link evlogEffectLogger} in place of Effect's default
@@ -177,10 +169,7 @@ export const evlogEffectLogger = Logger.make((options) => {
  */
 function runWithEvlogLogger<T, E>(effect: EffectType.Effect<T, E>, options?: { signal?: AbortSignal }): Promise<T> {
   return Effect.runPromise(
-    effect.pipe(
-      Effect.provide(Logger.replace(Logger.defaultLogger, evlogEffectLogger)),
-      Effect.provide(Logger.minimumLogLevel(LogLevel.Debug)),
-    ),
+    effect.pipe(Effect.provide(evlogEffectLoggerLayer)),
     options,
   )
 }

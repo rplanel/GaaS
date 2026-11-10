@@ -79,14 +79,14 @@ export const noGalaxyCache: GalaxyCache = {
 function read<T>(store: GalaxyCacheStore, key: string): Effect.Effect<T | undefined> {
   return Effect.tryPromise(() => store.getItem(key)).pipe(
     Effect.map(value => (value ?? undefined) as T | undefined),
-    Effect.catchAll(() => Effect.succeed(undefined)),
+    Effect.catch(() => Effect.succeed(undefined)),
   )
 }
 
 function write(store: GalaxyCacheStore, key: string, value: unknown): Effect.Effect<void> {
   return Effect.tryPromise(() => store.setItem(key, value)).pipe(
     Effect.asVoid,
-    Effect.catchAll(() => Effect.void),
+    Effect.catch(() => Effect.void),
   )
 }
 

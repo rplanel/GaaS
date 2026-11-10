@@ -237,7 +237,7 @@ describe('post /api/db/workflows', () => {
     // the bug is what gets answered and recorded (#40)
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
-    mocks.publishVersion.mockReturnValue(Effect.failCause(Cause.sequential(
+    mocks.publishVersion.mockReturnValue(Effect.failCause(Cause.combine(
       Cause.fail(new VersionLabelTakenError({ message: 'Version "0.11" of "satelliteFinder" already exists.' })),
       Cause.die(new TypeError('boom: a real bug')),
     )))

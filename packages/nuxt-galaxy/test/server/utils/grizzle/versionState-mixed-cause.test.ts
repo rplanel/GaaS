@@ -1,6 +1,5 @@
-import type { Context } from 'effect'
 import { GalaxyFetch, WorkflowError } from 'blendtype'
-import { Effect, Layer } from 'effect'
+import { Cause, Effect, Exit, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { versionStateEffect } from '../../../../src/runtime/server/utils/grizzle/versionState'
 
@@ -10,11 +9,11 @@ import { versionStateEffect } from '../../../../src/runtime/server/utils/grizzle
  * version's state, whose first step hands `bt.getWorkflowEffect`'s failure
  * to its own `catchIf` (`versionState.ts`, `galaxyHasNoSuchThing`).
  *
- * On Effect v3 the handler runs and the defect is dropped: the reading
- * continues and answers 'missing in Galaxy'. On v4 the handler is skipped
- * and both the typed error and the defect become defects, so the same cause
- * kills the reading instead (`migration/error-handling.md`; the research
- * note, §3.2). The v4 bump has to change this test on purpose.
+ * Since the v4 bump (#249) the handler is skipped and both the typed error
+ * and the defect become defects, so the cause kills the reading
+ * (`migration/error-handling.md`; the research note, §3.2). On v3 the
+ * handler ran and the defect was dropped: the reading went on and answered
+ * 'missing in Galaxy'.
  *
  * This file mocks `blendtype` file-wide, so it cannot share
  * `versionState.test.ts`, whose every case reads the real client. The mock
@@ -54,11 +53,11 @@ const galaxyNeverAsked = Layer.succeed(
   GalaxyFetch,
   (async () => {
     throw new Error('Galaxy must not be asked: the mocked read already holds the cause')
-  }) as unknown as Context.Tag.Service<typeof GalaxyFetch>,
+  }) as unknown as GalaxyFetch['Service'],
 )
 
 describe('versionStateEffect catches a defect sitting beside the typed error', () => {
-  it('runs the catchIf handler and drops the defect', async () => {
+  it('skips the catchIf handler and dies with both, the typed error made a defect', async () => {
     mocks.getWorkflowEffect.mockReturnValue(
       // a cause holding both: the typed failure the handler is for, and a
       // defect beside it, as a dying compensation leaves behind
@@ -67,13 +66,19 @@ describe('versionStateEffect catches a defect sitting beside the typed error', (
       ),
     )
 
-    const state = await Effect.runPromise(versionStateEffect(version).pipe(
+    const exit = await Effect.runPromiseExit(versionStateEffect(version).pipe(
       Effect.provide(galaxyNeverAsked),
     ))
 
-    // v3's outcome: the handler ran (the reading answers 'missing in
-    // Galaxy', so nothing else is asked) and the defect was dropped — a
-    // kept defect would have killed the run instead of resolving here.
-    expect(state).toEqual({ state: 'missing-in-galaxy' })
+    // v4's outcome: the handler did not run (it would have answered
+    // 'missing in Galaxy'), and the cause holds no typed failure left to
+    // fold, only the two defects: the WorkflowError and the TypeError.
+    expect(Exit.isFailure(exit)).toBe(true)
+    const cause = Exit.isFailure(exit) ? exit.cause : Cause.empty
+    expect(Cause.hasFails(cause)).toBe(false)
+    expect(cause.reasons.filter(Cause.isDieReason).map(reason => reason.defect)).toEqual([
+      expect.any(WorkflowError),
+      expect.any(TypeError),
+    ])
   })
 })

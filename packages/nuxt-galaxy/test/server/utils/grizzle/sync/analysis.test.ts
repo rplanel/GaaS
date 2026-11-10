@@ -1,8 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { Context } from 'effect'
 import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
-import { Cause, Effect, Exit, Fiber, HashMap, Layer, Logger, LogLevel } from 'effect'
+import { Cause, Effect, Exit, Fiber, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { syncJobEffect, SyncJobError } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import {
@@ -11,7 +10,7 @@ import {
   SyncLockHeld,
 } from '../../../../../src/runtime/server/utils/grizzle/sync/lock'
 import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
-import { createFailingGalaxyLayer, createMockGalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer } from '../../../fixtures'
+import { createFailingGalaxyLayer, createLogCaptureLayer, createMockGalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer } from '../../../fixtures'
 
 // Sibling helpers are imported from the implementation under test.
 const { syncAnalysisEffect, isTransientError } = await import(
@@ -180,31 +179,11 @@ function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
           if (response instanceof Error)
             throw response
           return response
-        }) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
+        }) as unknown as bt.GalaxyFetch['Service'],
       ),
     ),
     getCount: () => callCount,
   }
-}
-
-/** Every log line a run wrote, captured in place of the default logger. */
-function createLogCaptureLayer(messages: string[]): Layer.Layer<never> {
-  const logger = Logger.make(({ logLevel, message, annotations }) => {
-    const level = logLevel.label
-    const messageString = (Array.isArray(message) ? message : [message])
-      .map(part => typeof part === 'string' ? part : JSON.stringify(part))
-      .join(' ')
-    const annotationString = HashMap.toEntries(annotations)
-      .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-      .join(' ')
-    messages.push(annotationString.length > 0
-      ? `[${level}] ${messageString} ${annotationString}`
-      : `[${level}] ${messageString}`)
-  })
-
-  return Logger.replace(Logger.defaultLogger, logger).pipe(
-    Layer.merge(Logger.minimumLogLevel(LogLevel.Debug)),
-  )
 }
 
 const baseAnalysisRow = {
@@ -1322,7 +1301,7 @@ describe('syncAnalysisEffect', () => {
             await new Promise(resolve => setTimeout(resolve, 25))
             requestedDuringSync = new Date().toISOString()
             return scheduledInvocation
-          }) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
+          }) as unknown as bt.GalaxyFetch['Service'],
         ),
       )
 
@@ -1466,7 +1445,7 @@ describe('syncAnalysisEffect', () => {
       const layer = Layer.effect(
         bt.GalaxyFetch,
         Effect.sync(() =>
-          (async () => await new Promise<never>(() => {})) as unknown as Context.Tag.Service<typeof bt.GalaxyFetch>,
+          (async () => await new Promise<never>(() => {})) as unknown as bt.GalaxyFetch['Service'],
         ),
       )
 
@@ -1483,7 +1462,7 @@ describe('syncAnalysisEffect', () => {
         onFailure: cause => Cause.squash(cause),
         onSuccess: () => new Error('the attempt unexpectedly succeeded'),
       })
-      expect(failure).toBeInstanceOf(Cause.TimeoutException)
+      expect(failure).toBeInstanceOf(Cause.TimeoutError)
 
       // The time limit wraps the scoped body, so the scope closed — the
       // lock's finalizer ran, with the token it took — before the failure
@@ -1510,7 +1489,7 @@ describe('syncAnalysisEffect', () => {
       let resolveAcquire!: (lockedAt: Effect.Effect<string | null, never, never>) => void
       let acquireStarted = false
       vi.mocked(acquireSyncLock).mockImplementationOnce(() =>
-        Effect.async<string | null>((resume) => {
+        Effect.callback<string | null>((resume) => {
           acquireStarted = true
           resolveAcquire = resume
         }),
@@ -1551,15 +1530,15 @@ describe('isTransientError', () => {
   })
 
   it('treats a timed-out analysis as transient, by the failure itself', () => {
-    expect(isTransientError(new Cause.TimeoutException())).toBe(true)
+    expect(isTransientError(new Cause.TimeoutError())).toBe(true)
   })
 
-  it('treats a timed-out call as transient, by the TimeoutException under its domain error', () => {
+  it('treats a timed-out call as transient, by the TimeoutError under its domain error', () => {
     // A per-call timeout surfaces as the operation's own domain error with
-    // the TimeoutException as its cause, so the walk down the cause chain is
+    // the TimeoutError as its cause, so the walk down the cause chain is
     // what must find it (#238).
     const timedOutCall = new Error('Galaxy did not answer within 60 s', {
-      cause: new Cause.TimeoutException(),
+      cause: new Cause.TimeoutError(),
     })
     expect(isTransientError(timedOutCall)).toBe(true)
   })
@@ -1569,7 +1548,7 @@ describe('isTransientError', () => {
     // cause it keeps says the call timed out, so a backoff is saved (#238).
     const timedOutFetch = new SyncJobError({
       message: 'Failed to fetch job from Galaxy: Galaxy did not answer within 60 s',
-      cause: new Cause.TimeoutException(),
+      cause: new Cause.TimeoutError(),
     })
     expect(isTransientError(timedOutFetch)).toBe(true)
     expect(isTransientError(new SyncJobError({ message: 'Failed to update job: boom' }))).toBe(false)
@@ -1578,7 +1557,7 @@ describe('isTransientError', () => {
   it('treats a timed-out dataset fetch or download as transient, by the cause a SyncOutputError keeps', () => {
     const timedOutDownload = new SyncOutputError({
       message: 'Failed to download dataset stream from Galaxy: Galaxy did not answer within 60 s',
-      cause: new Cause.TimeoutException(),
+      cause: new Cause.TimeoutError(),
     })
     expect(isTransientError(timedOutDownload)).toBe(true)
     expect(isTransientError(new SyncOutputError({ message: 'History 42 not found' }))).toBe(false)

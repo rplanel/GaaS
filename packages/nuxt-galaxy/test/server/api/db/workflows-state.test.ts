@@ -179,7 +179,7 @@ describe('get /api/db/workflows/:workflowId/state', () => {
   it('logs and answers 500 when a bug travels with a refusal, rather than answering the refusal', async () => {
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
-    mocks.versionStateEffect.mockReturnValue(Effect.failCause(Cause.sequential(
+    mocks.versionStateEffect.mockReturnValue(Effect.failCause(Cause.combine(
       Cause.fail(new WorkflowNotFoundError({ message: 'No workflow 7 is available' })),
       Cause.die(new TypeError('boom: a real bug')),
     )))

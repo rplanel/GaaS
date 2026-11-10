@@ -2,6 +2,7 @@ import { Effect, pipe } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { getDataset, getDatasetEffect } from '../src/datasets'
 import { DatasetError } from '../src/errors'
+import { GalaxyServiceUnavailable } from '../src/galaxy'
 import {
   createFailureLayer,
   createHttpErrorLayer,
@@ -10,7 +11,6 @@ import {
   createUrlTrackingLayer,
   ERROR_MESSAGES,
   expectFailure,
-  extractFiberFailure,
   HTTP_STATUS_CODES,
   mockGalaxyDataset,
 } from './fixtures'
@@ -177,8 +177,7 @@ describe('getDataset (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect((inner as any)._tag).toBe('GalaxyServiceUnavailable')
+      expect(error).toBeInstanceOf(GalaxyServiceUnavailable)
     }
   })
 
@@ -188,9 +187,8 @@ describe('getDataset (Promise wrapper)', () => {
       expect.unreachable('Should have thrown')
     }
     catch (error) {
-      const inner = extractFiberFailure(error)
-      expect(inner).toBeInstanceOf(DatasetError)
-      expect((inner as DatasetError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
+      expect(error).toBeInstanceOf(DatasetError)
+      expect((error as DatasetError).statusCode).toBe(HTTP_STATUS_CODES.NOT_FOUND)
     }
   })
 })

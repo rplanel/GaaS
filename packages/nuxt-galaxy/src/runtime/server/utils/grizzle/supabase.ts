@@ -36,10 +36,10 @@ export function createServerSupabaseClient(event: H3Event<EventHandlerRequest>) 
  * This layer provides access to the Supabase client instance
  * which can be used to interact with the Supabase database and storage.
  */
-export class ServerSupabaseClient extends Context.Tag('nuxt-galaxy/ServerSupabaseClient')<
+export class ServerSupabaseClient extends Context.Service<
   ServerSupabaseClient,
   typeof createServerSupabaseClient
->() {
+>()('nuxt-galaxy/ServerSupabaseClient') {
   static readonly layer = Layer.effect(
     ServerSupabaseClient,
     Effect.gen(function* () {
@@ -72,10 +72,10 @@ export function createServerSupabaseClaims(event: H3Event<EventHandlerRequest>) 
  * This layer provides access to the current authenticated user,
  * which can be used to perform user-specific operations.
  */
-export class ServerSupabaseClaims extends Context.Tag('nuxt-galaxy/ServerSupabaseClaims')<
+export class ServerSupabaseClaims extends Context.Service<
   ServerSupabaseClaims,
  typeof createServerSupabaseClaims
->() {
+>()('nuxt-galaxy/ServerSupabaseClaims') {
   static readonly layer = Layer.effect(
     ServerSupabaseClaims,
     Effect.gen(function* () {

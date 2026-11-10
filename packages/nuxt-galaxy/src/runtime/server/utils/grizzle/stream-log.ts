@@ -1,5 +1,6 @@
+import type { Context } from 'effect'
 import { PassThrough } from 'node:stream'
-import { Effect, Runtime } from 'effect'
+import { Effect } from 'effect'
 
 /**
  * Wraps a dataset's stream to log each chunk, its end and its error.
@@ -10,13 +11,13 @@ import { Effect, Runtime } from 'effect'
  */
 export function logStreamBytes(
   stream: ReadableStream<Uint8Array> | NodeJS.ReadableStream,
-  runtime: Runtime.Runtime<never>,
+  context: Context.Context<never>,
   historyId: string,
   datasetId: string,
   onError: (error: unknown) => void = () => {},
 ): ReadableStream<Uint8Array> | NodeJS.ReadableStream {
   const log = (message: string, extra: Record<string, unknown> = {}) =>
-    Runtime.runSync(runtime)(
+    Effect.runSyncWith(context)(
       Effect.log(`[sync-output] ${message}`).pipe(
         Effect.annotateLogs({ context: 'sync-output', historyId, datasetId, ...extra }),
       ),

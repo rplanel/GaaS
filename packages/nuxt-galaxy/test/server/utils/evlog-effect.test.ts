@@ -1,6 +1,5 @@
-import type { Context } from 'effect'
 import { deleteHistoryEffect, downloadDatasetStreamEffect, GalaxyFetch, makeConfigLayer } from 'blendtype'
-import { Cause, Effect, HashMap, Layer, List, Logger, LogSpan } from 'effect'
+import { Cause, Effect, Layer, Logger, References } from 'effect'
 import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { evlogEffectLogger, runGalaxyEffect, runTaskEffect } from '../../../src/runtime/server/utils/evlog-effect'
@@ -19,17 +18,17 @@ vi.mock('evlog', () => ({
   useLogger: vi.fn(() => createMockRequestLogger()),
 }))
 
-function logOptions(level: string, message: unknown[]): any {
-  return {
-    date: new Date(),
-    fiberId: {} as any,
-    logLevel: { label: level } as any,
-    message,
-    cause: null as any,
-    context: {} as any,
-    spans: [] as any,
-    annotations: {} as any,
-  }
+/**
+ * Logs `effect`'s lines through the bridge alone, debug included, with no
+ * request or task logger in scope: what the bridge writes to evlog's global
+ * logger. v4 hands a logger the fiber, so a line is driven through Effect
+ * rather than handed to the logger as a hand-built options object.
+ */
+function logGlobally(effect: Effect.Effect<void>): void {
+  Effect.runSync(effect.pipe(Effect.provide(Layer.merge(
+    Logger.layer([evlogEffectLogger]),
+    Layer.succeed(References.MinimumLogLevel, 'Debug'),
+  ))))
 }
 
 describe('evlogEffectLogger', () => {
@@ -40,49 +39,45 @@ describe('evlogEffectLogger', () => {
   it('falls back to global evlog.info when no request logger is set', () => {
     const requestLog = createMockRequestLogger()
 
-    evlogEffectLogger.log(logOptions('INFO', ['hello', { x: 1 }]))
+    logGlobally(Effect.logInfo('hello', { x: 1 }))
 
     expect(mockLog.info).toHaveBeenCalledWith(expect.objectContaining({ message: 'hello {"x":1}' }))
     expect(requestLog.info).not.toHaveBeenCalled()
   })
 
   it('maps error level to global evlog.error', () => {
-    evlogEffectLogger.log(logOptions('ERROR', ['error message']))
+    logGlobally(Effect.logError('error message'))
 
     expect(mockLog.error).toHaveBeenCalledWith(expect.objectContaining({ message: 'error message' }))
     expect(mockLog.info).not.toHaveBeenCalled()
   })
 
   it('maps warn level to global evlog.warn', () => {
-    evlogEffectLogger.log(logOptions('WARN', ['warn message']))
+    logGlobally(Effect.logWarning('warn message'))
 
     expect(mockLog.warn).toHaveBeenCalledWith(expect.objectContaining({ message: 'warn message' }))
     expect(mockLog.info).not.toHaveBeenCalled()
   })
 
   it('maps debug level to global evlog.debug', () => {
-    evlogEffectLogger.log(logOptions('DEBUG', ['debug message']))
+    logGlobally(Effect.logDebug('debug message'))
 
     expect(mockLog.debug).toHaveBeenCalledWith(expect.objectContaining({ message: 'debug message' }))
     expect(mockLog.info).not.toHaveBeenCalled()
   })
 
-  it('serializes Effect HashMap annotations and List spans to plain JSON objects', () => {
-    const annotations = HashMap.make(
-      ['analysisId', '1'],
-      ['ownerId', '2'],
-      ['galaxyInvocationId', null],
-      ['historyId', null],
-      ['jobId', null],
-      ['datasetId', null],
-    )
-    const spans = List.make(LogSpan.make('sync-analysis', 0))
-
-    evlogEffectLogger.log({
-      ...logOptions('INFO', ['annotated message']),
-      annotations,
-      spans,
-    } as any)
+  it('serializes the fiber\'s annotations and spans to plain JSON objects', () => {
+    logGlobally(Effect.logInfo('annotated message').pipe(
+      Effect.annotateLogs({
+        analysisId: '1',
+        ownerId: '2',
+        galaxyInvocationId: null,
+        historyId: null,
+        jobId: null,
+        datasetId: null,
+      }),
+      Effect.withLogSpan('sync-analysis'),
+    ))
 
     const context = mockLog.info.mock.calls[0]![0] as Record<string, unknown>
     expect(() => JSON.stringify(context)).not.toThrow()
@@ -94,9 +89,29 @@ describe('evlogEffectLogger', () => {
       jobId: null,
       datasetId: null,
     })
-    expect(context.effectSpans).toEqual([{ label: 'sync-analysis', startTime: 0 }])
-    expect((context.effectAnnotations as any)._id).not.toBe('HashMap')
-    expect((context.effectSpans as any)._id).not.toBe('List')
+    // The `{ label, startTime }` shape v3's spans had, from v4's
+    // `[label, startTime]` pairs.
+    expect(context.effectSpans).toEqual([{ label: 'sync-analysis', startTime: expect.any(Number) }])
+  })
+
+  it('writes a span\'s start, not the time of the line logged inside it', async () => {
+    // Review R3: a bridge that wrote the line's own time would make every
+    // span look zero-length. The span opens, 100 ms pass, then the line.
+    const opened = Date.now()
+    await Effect.runPromise(Effect.gen(function* () {
+      yield* Effect.sleep('100 millis')
+      yield* Effect.logInfo('line inside the span')
+    }).pipe(
+      Effect.withLogSpan('sync-analysis'),
+      Effect.provide(Logger.layer([evlogEffectLogger])),
+    ))
+
+    const context = mockLog.info.mock.calls[0]![0] as Record<string, unknown>
+    const [span] = context.effectSpans as Array<{ label: string, startTime: number }>
+    expect(span!.label).toBe('sync-analysis')
+    // Epoch milliseconds, taken when the span opened, well before the line.
+    expect(span!.startTime).toBeGreaterThanOrEqual(opened)
+    expect(span!.startTime).toBeLessThan(opened + 50)
   })
 })
 
@@ -148,6 +163,35 @@ describe('runGalaxyEffect', () => {
     expect(result).toBe(42)
     expect(mockLog.debug).toHaveBeenCalledWith(expect.objectContaining({ message: 'debug message' }))
     expect(requestLog.debug).not.toHaveBeenCalled()
+  })
+})
+
+// The bridge replaces Effect's loggers rather than joining them (#249,
+// review R1): a line written to evlog must not also print to the console
+// through Effect's default logger.
+describe('the logger the runners install', () => {
+  it('is the bridge alone: no line reaches the console', async () => {
+    const consoleMethods = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const
+    const spies = consoleMethods.map(method => vi.spyOn(console, method).mockImplementation(() => {}))
+    try {
+      vi.mocked(useLogger).mockReturnValue(createMockRequestLogger())
+      const lines = Effect.gen(function* () {
+        yield* Effect.logDebug('debug line')
+        yield* Effect.logInfo('info line')
+        yield* Effect.logWarning('warn line')
+        yield* Effect.logError('error line')
+      })
+
+      await runGalaxyEffect({ path: '/api/test', method: 'GET' } as any, lines)
+      await runTaskEffect(createMockRequestLogger(), lines)
+
+      for (const spy of spies)
+        expect(spy).not.toHaveBeenCalled()
+    }
+    finally {
+      for (const spy of spies)
+        spy.mockRestore()
+    }
   })
 })
 
@@ -210,6 +254,16 @@ describe('the cause of an Effect log', () => {
     expect(context.effectCause).toContain('kaboom')
   })
 
+  it('renders the error a failure carries as its cause, in a [cause] block', async () => {
+    // Effect v4's `Cause.pretty` adds the block (#249); v3 rendered the
+    // failure's own stack alone.
+    const failure = Object.assign(new Error('Error getting version'), { cause: new Error('fetch failed') })
+    const { context } = await written('error', Effect.logError('galaxy request failed', Cause.fail(failure)))
+
+    expect(context.effectCause).toContain('Error: Error getting version')
+    expect(context.effectCause).toMatch(/\[cause\]: Error: fetch failed/)
+  })
+
   it('is the pretty cause of a defect, stack included', async () => {
     const { context } = await written('error', Effect.logError('galaxy request failed', Cause.die(new TypeError('a real bug'))))
 
@@ -224,10 +278,10 @@ describe('the cause of an Effect log', () => {
 // request or the task wrote. Until #41's step 2 their annotations land under
 // `effectAnnotations` rather than flat on the event.
 describe('a blendtype log line', () => {
-  const galaxy = Layer.succeed(GalaxyFetch, (async () => ({})) as unknown as Context.Tag.Service<GalaxyFetch>)
+  const galaxy = Layer.succeed(GalaxyFetch, (async () => ({})) as unknown as GalaxyFetch['Service'])
   const failingGalaxy = Layer.succeed(GalaxyFetch, (async () => {
     throw Object.assign(new Error('404 Not Found'), { statusCode: 404 })
-  }) as unknown as Context.Tag.Service<GalaxyFetch>)
+  }) as unknown as GalaxyFetch['Service'])
   const deleted = {
     effectAnnotations: { historyId: 'hid', function: 'deleteHistoryEffect' },
   }
@@ -291,7 +345,7 @@ describe('a blendtype log line', () => {
   it('falls back to the global evlog logger with neither in scope, its message intact', async () => {
     await deleteHistoryEffect('hid').pipe(
       Effect.provide(galaxy),
-      Effect.provide(Logger.replace(Logger.defaultLogger, evlogEffectLogger)),
+      Effect.provide(Logger.layer([evlogEffectLogger])),
       Effect.runPromise,
     )
 

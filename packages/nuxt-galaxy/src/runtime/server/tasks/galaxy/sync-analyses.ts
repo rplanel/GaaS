@@ -127,7 +127,7 @@ export default defineTask({
           // that analysis's failure, not the run's (R2 of the !255 first
           // review): it folds like any other failed attempt, and the batch
           // goes on to the analyses still due.
-          Effect.catchAllDefect((defect) => {
+          Effect.catchDefect((defect) => {
             const message = defect instanceof Error ? defect.message : String(defect)
             return Effect.succeed({ status: 'failed' as const, message: `Analysis crashed: ${message}` })
           }),
@@ -137,12 +137,12 @@ export default defineTask({
             }
             return Effect.logError('analysis failed', { analysisId, message: outcome.message })
           }),
-          Effect.tap((outcome) => {
+          Effect.tap(outcome => Effect.sync(() => {
             counts[outcome.status]++
             if (outcome.status === 'failed' && outcome.message !== null) {
               counts.errors.push({ analysisId, message: outcome.message.slice(0, 500) })
             }
-          }),
+          })),
         )
 
       if (analysisId) {
@@ -200,7 +200,7 @@ export default defineTask({
       return { ...counts, errors: [...counts.errors] }
     }).pipe(
       Effect.tap(taskResult => Effect.logInfo('task result', taskResult)),
-      Effect.catchAll(error =>
+      Effect.catch(error =>
         Effect.logError('task error', { message: String(error).slice(0, 500) }).pipe(
           Effect.as({ synced: 0, failed: 1, skipped: 0, errors: [{ analysisId: null, message: String(error).slice(0, 500) }] }),
         ),
@@ -231,10 +231,11 @@ export default defineTask({
       // runner renders the failure, and every analysis the run did not
       // reach stays for the next run.
       //
-      // The crash's message is the error's own, never its `String()`: the
-      // FiberFailure Effect rejects with renders `Cause.pretty`, a stack
-      // trace with server file paths (R11 of the !255 second review),
-      // which the logging spec forbids in an event.
+      // The crash's message is the error's own, never its `String()`,
+      // which names the error's class and, for the `FiberFailure` Effect v3
+      // rejected with, rendered `Cause.pretty`: a stack trace with server
+      // file paths (R11 of the !255 second review), which the logging spec
+      // forbids in an event.
       const interrupted = controller.signal.aborted
       const crashMessage = error instanceof Error ? error.message : String(error)
       taskLog.emit({

@@ -5,10 +5,10 @@ export class UrlFetchError extends Data.TaggedError('UrlFetchError')<{
   readonly message: string
 }> {}
 
-export class UrlFetch extends Context.Tag('nuxt-galaxy/UrlFetch')<
+export class UrlFetch extends Context.Service<
   UrlFetch,
   (url: string) => Effect.Effect<Response, UrlFetchError>
->() {
+>()('nuxt-galaxy/UrlFetch') {
   static readonly layer = Layer.effect(
     UrlFetch,
     Effect.gen(function* () {
