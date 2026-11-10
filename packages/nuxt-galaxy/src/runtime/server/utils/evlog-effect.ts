@@ -1,10 +1,9 @@
 import type { Effect as EffectType, LogLevel } from 'effect'
+import type { InternalFields } from 'evlog'
 import type { H3Event } from 'h3'
-import { AsyncLocalStorage } from 'node:async_hooks'
-import { Cause, Effect, Layer, Logger, References } from 'effect'
+import { Cause, Context, Effect, Layer, Logger, Option, References } from 'effect'
 import { log as evlogGlobal, useLogger } from 'evlog'
-
-const evlogAsyncStorage = new AsyncLocalStorage<ReturnType<typeof useLogger>>()
+import { EvlogLogger } from 'evlog/effect'
 
 function formatEffectMessage(message: unknown): string {
   if (!Array.isArray(message))
@@ -49,17 +48,19 @@ function serializeSpans(spans: ReadonlyArray<readonly [label: string, timestamp:
 }
 
 /**
- * The fields one log line carries. Annotations and spans are read off the
- * fiber, during the call: v4 hands the logger the fiber rather than either,
- * and reads after the run has ended come back empty.
+ * The fields one log line carries. Annotations are written flat, the way every
+ * other surface's fields reach the wide event (#250), and spans under their
+ * own key, there being nothing flat about a list. Both are read off the fiber,
+ * during the call: v4 hands the logger the fiber rather than either, and reads
+ * after the run has ended come back empty.
  */
 function buildLogContext(options: {
   cause: Cause.Cause<unknown>
   fiber: Logger.Options<unknown>['fiber']
 }): Record<string, unknown> {
   const context: Record<string, unknown> = {
+    ...serializeAnnotations(options.fiber.getRef(References.CurrentLogAnnotations)),
     effectSpans: serializeSpans(options.fiber.getRef(References.CurrentLogSpans)),
-    effectAnnotations: serializeAnnotations(options.fiber.getRef(References.CurrentLogAnnotations)),
   }
   // Effect passes an empty cause on an ordinary log, so a cause counts only
   // once it holds something.
@@ -82,70 +83,69 @@ function mapEffectLogLevel(level: LogLevel.LogLevel): 'error' | 'warn' | 'info' 
   }
 }
 
+// A level's name is the method's name on both evlog loggers, so the level
+// chooses the method directly.
 function logToEvlogGlobal(level: 'error' | 'warn' | 'info' | 'debug', message: string, context: Record<string, unknown>): void {
   // `message` last: a key called `message` in the context would otherwise
   // overwrite the message and lose the one field every query starts from.
-  const event = { ...context, message }
-  switch (level) {
-    case 'error':
-      evlogGlobal.error(event)
-      break
-    case 'warn':
-      evlogGlobal.warn(event)
-      break
-    case 'debug':
-      evlogGlobal.debug(event)
-      break
-    case 'info':
-      evlogGlobal.info(event)
-      break
-  }
+  evlogGlobal[level]({ ...context, message })
 }
 
-function logToRequestLog(
+function writeToRequestLog(
   requestLog: ReturnType<typeof useLogger>,
   level: 'error' | 'warn' | 'info' | 'debug',
   message: string,
   context: Record<string, unknown>,
 ): void {
-  switch (level) {
-    case 'error':
-      requestLog.error(message, context)
-      break
-    case 'warn':
-      requestLog.warn(message, context)
-      break
-    case 'debug':
-      // The request logger returned by useLogger(event) does not expose a debug
-      // method, so debug-level Effect logs are routed through evlog's global
-      // logger to preserve the correct severity.
-      logToEvlogGlobal('debug', message, context)
-      break
-    case 'info':
-    default:
-      requestLog.info(message, context)
+  if (level === 'error') {
+    // The entry's level is `error`, which evlog's own `RequestLogEntry` does
+    // not list — evlog never writes an error entry itself; the bridge is
+    // their only writer.
+    const entry: { level: string, message: string, timestamp: string } = {
+      ...context,
+      level: 'error',
+      message,
+      timestamp: new Date().toISOString(),
+    }
+    requestLog.error(message, {
+      ...context,
+      // evlog's `error()` merges its context without stripping `requestLogs`,
+      // and its merge concatenates arrays — the one way an entry rides into
+      // the wide event's `requestLogs` carrying its own fields, where the
+      // info, warn and debug entries the logger appends itself stay plain.
+      // Last in the object, so a later annotation cannot overwrite it.
+      requestLogs: [entry] as InternalFields['requestLogs'],
+    })
+    return
   }
+  // evlog appends the plain `{ level, message, timestamp }` entry itself.
+  requestLog[level](message, context)
 }
 
 /**
- * Writes one line to whichever evlog logger is in scope: the request-scoped one
- * when an `evlogAsyncStorage` run wraps the call, the global one otherwise.
+ * Writes one line to whichever evlog logger is in scope: the request's or the
+ * task's, provided as `EvlogLogger` by the runners, or evlog's global logger
+ * when the bridge is installed without the service — as in a test. A bare
+ * `Effect.runPromise` installs no bridge at all: its lines print through
+ * Effect's own console logger.
  */
 function writeToEvlog(
+  requestLog: ReturnType<typeof useLogger> | undefined,
   level: 'error' | 'warn' | 'info' | 'debug',
   message: string,
   context: Record<string, unknown>,
 ): void {
-  const requestLog = evlogAsyncStorage.getStore()
   if (!requestLog) {
     logToEvlogGlobal(level, message, context)
     return
   }
-  logToRequestLog(requestLog, level, message, context)
+  writeToRequestLog(requestLog, level, message, context)
 }
 
 export const evlogEffectLogger = Logger.make((options) => {
+  const requestLog = Context.getOption(options.fiber.context, EvlogLogger)
   writeToEvlog(
+    Option.isSome(requestLog) ? requestLog.value : undefined,
     mapEffectLogLevel(options.logLevel),
     formatEffectMessage(options.message),
     buildLogContext({ cause: options.cause, fiber: options.fiber }),
@@ -163,13 +163,21 @@ const evlogEffectLoggerLayer: Layer.Layer<never> = Layer.merge(
 
 /**
  * Runs an effect with {@link evlogEffectLogger} in place of Effect's default
- * logger, at debug level and above. `blendtype` logs through Effect's logger
- * too (#245), so its lines reach the same wide event as the caller's, their
- * annotations under `effectAnnotations`.
+ * logger, at debug level and above, and `logger` — the request's or the
+ * task's — as the service `evlog/effect` reads with `yield* EvlogLogger`, so
+ * blendtype's lines (#251) reach the same wide event as the caller's, their
+ * annotations flat like everyone else's.
  */
-function runWithEvlogLogger<T, E>(effect: EffectType.Effect<T, E>, options?: { signal?: AbortSignal }): Promise<T> {
+function runWithEvlogLogger<T, E>(
+  effect: EffectType.Effect<T, E>,
+  logger: ReturnType<typeof useLogger>,
+  options?: { signal?: AbortSignal },
+): Promise<T> {
   return Effect.runPromise(
-    effect.pipe(Effect.provide(evlogEffectLoggerLayer)),
+    effect.pipe(
+      Effect.provideService(EvlogLogger, logger),
+      Effect.provide(evlogEffectLoggerLayer),
+    ),
     options,
   )
 }
@@ -178,7 +186,7 @@ export function runGalaxyEffect<T, E>(event: H3Event, effect: EffectType.Effect<
   const requestLog = useLogger(event)
   requestLog.set({ handler: event.path, method: event.method })
 
-  return evlogAsyncStorage.run(requestLog, () => runWithEvlogLogger(effect))
+  return runWithEvlogLogger(effect, requestLog)
 }
 
 /**
@@ -193,5 +201,5 @@ export function runTaskEffect<T, E>(
   effect: EffectType.Effect<T, E>,
   options?: { signal?: AbortSignal },
 ): Promise<T> {
-  return evlogAsyncStorage.run(taskLog, () => runWithEvlogLogger(effect, options))
+  return runWithEvlogLogger(effect, taskLog, options)
 }

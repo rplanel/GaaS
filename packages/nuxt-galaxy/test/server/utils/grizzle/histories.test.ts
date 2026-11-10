@@ -400,7 +400,10 @@ describe('discardPreparedHistoryEffect', () => {
     const [message, context] = vi.mocked(taskLog.error).mock.calls[0] as [string, Record<string, unknown>]
     expect(message).toBe('galaxy would not remove the container prepared for a failed request')
     expect(context.effectCause).toContain('Galaxy would not remove it')
-    expect(context.effectAnnotations).toEqual({ galaxyHistoryId: mockGalaxyHistory.id })
+    // The annotations are flat on the event since #250: the identifier is a
+    // field of its own, reachable by a query without unwrapping anything.
+    expect(context).toMatchObject({ galaxyHistoryId: mockGalaxyHistory.id })
+    expect(context).not.toHaveProperty('effectAnnotations')
   })
 
   // Galaxy accepted the invocation, so the run exists. Removing the history

@@ -127,9 +127,11 @@ const program = Effect.gen(function* () {
 )
 ```
 
-Execute these programs through `runGalaxyEffect` or `runTaskEffect` so the custom `evlogEffectLogger` bridge routes them into the request/task logger.
+Execute these programs through `runGalaxyEffect` or `runTaskEffect`, which provide the request's or the task's logger as evlog's `EvlogLogger` service (`evlog/effect`) and install the `evlogEffectLogger` bridge as the only Effect logger: every line routes onto that wide event, debug included — evlog 2.35.1's request logger has a `debug` method of its own, so no level detours through the global logger. The global fallback is for a run with the bridge installed but no `EvlogLogger` in scope, as in a test. A bare `Effect.runPromise` installs no bridge: its lines print through Effect's default console logger and never reach evlog — its redaction or its drains either.
 
-Identifiers go through `Effect.annotateLogs`, which the bridge writes as `effectAnnotations`, and a failure is logged as its `Cause`, which the bridge writes as `effectCause`. A plain object or error passed beside the message is stringified into the message text, where no query can reach it.
+Identifiers go through `Effect.annotateLogs`, which the bridge writes flat on the event like any other field (#250), and a failure is logged as its `Cause`, which the bridge writes as `effectCause`. evlog's merge decides the rest: a later scalar under the same key replaces the earlier one, arrays concatenate, objects merge key by key, and an annotation whose value is `null` is skipped. A plain object or error passed beside the message is stringified into the message text, where no query can reach it.
+
+Spans go under `effectSpans` as `{ label, startTime }`. Each line logged inside a span writes the span again, and evlog's merge concatenates arrays, so an event lists one copy of the span per line that ran inside it; nothing in `src` opens a span today. Where spans should live is #256's decision.
 
 ### 6. `blendtype`
 
@@ -147,8 +149,8 @@ yield* Effect.logInfo('[deleteHistoryEffect] deleted history').pipe(
 Standalone, the lines go to Effect's default logger. A host routes them by
 replacing that logger, and `runGalaxyEffect` and `runTaskEffect` already do:
 under `nuxt-galaxy` a `blendtype` line reaches the same request or task event
-as the handler's, its annotations under `effectAnnotations` like any other
-Effect program's.
+as the handler's, its annotations flat on the event like any other Effect
+program's.
 
 Pick each line's level with its `Effect.log*` variant, and keep secrets out of
 the annotations as well as the message: the API key and a signed URL's query
@@ -159,6 +161,17 @@ Log a failure by its message, as an `error` annotation, not as its `Cause`.
 `effectCause` with its stack trace, which the sync path may not carry (see
 *Sync trace field allowlist* below). This is the one place `blendtype` departs
 from §5.
+
+An annotation named `error` collides with the wide event's own `error` field,
+and the outcome depends on the line's level. On an error-level line evlog
+writes that field from the line's message itself, after merging the context,
+so the annotation cannot masquerade as the field; it still travels in the
+line's `requestLogs` entry. On an info, warn or debug line the merge writes
+the annotation straight into the field — a plain string where there was no
+`error` at all, replacing the structured error an earlier error line left. So
+name a non-error line's annotation for what it is — `stream-log.ts` logs its
+stream errors as `streamError` — and never `error`. #251 reworks how blendtype
+logs its failures.
 
 ## Expected wide-event shape
 
@@ -186,8 +199,8 @@ Every request-scoped wide event contains at least the following base fields:
 | Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped`, `interrupted?` (boolean, `true` only on an event whose run was cut short by the server shutdown) |
 | Client composables | `action`, `tag` / `component`, client-side error codes |
 | Module lifecycle | `@nuxt/kit` logger tag (not a wide event) |
-| Effect programs | `effectSpans`, `effectAnnotations`, `effectCause` |
-| `blendtype` | `effectAnnotations`, as for Effect programs (e.g. `effectAnnotations.historyId`, `.datasetId`, `.function`) |
+| Effect programs | flat annotations from `Effect.annotateLogs`, `effectSpans`, `effectCause` |
+| `blendtype` | as for Effect programs (e.g. `historyId`, `datasetId`, `function`) |
 
 A surface is what the code does, not which directory its file sits in. `server/utils/**` code that logs to the request logger after the fold — `toHttpError`'s `"<handler> handler failed"` line — decorates the server-route wide event, so the cause it writes is `cause`. A cause raised inside a running effect reaches the bridge as a `Cause` and is written as `effectCause`, and only when the cause is non-empty, so an event carrying `effectCause` is one where something failed. Two names for two surfaces: a query for one never has to know about the other.
 
@@ -248,45 +261,15 @@ The canonical Galaxy analysis sync path logs only the following field categories
 - Full `Error` objects or stack traces.
 - Any secret or credential value (`GALAXY_API_KEY`, Supabase service-role keys, JWTs, tokens).
 
-## Effect `logDebug` path
-
-`useLogger(event)` returns an evlog request logger that does **not** expose a `debug` method. To avoid downgrading debug-level Effect logs to `info`, the `evlog-effect.ts` bridge routes `Effect.logDebug` to evlog's global `log.debug(...)` when a request-scoped debug method is unavailable:
-
-```typescript
-// packages/nuxt-galaxy/src/runtime/server/utils/evlog-effect.ts
-function logToRequestLog(
-  requestLog: ReturnType<typeof useLogger>,
-  level: 'error' | 'warn' | 'info' | 'debug',
-  message: string,
-  context: Record<string, unknown>,
-): void {
-  switch (level) {
-    case 'error': requestLog.error(message, context); break
-    case 'warn':  requestLog.warn(message, context); break
-    case 'debug':
-      // Request logger has no debug method; preserve severity via global logger.
-      logToEvlogGlobal('debug', message, context)
-      break
-    case 'info':
-    default:
-      requestLog.info(message, context)
-  }
-}
-```
-
-The bridge still runs inside `evlogAsyncStorage.run(requestLog, ...)`, so the global debug entry is emitted in addition to the request-wide event. This satisfies D-04 from Phase 2 planning.
-
 ## Changes from `AGENTS.md`
 
 The root `AGENTS.md` originally stated high-level logging guidance. Research and the Phase 2 review refined the following points:
 
-1. **Debug-method fallback.** `AGENTS.md` did not mention that `useLogger(event)` lacks a `debug` method. The bridge now routes `Effect.logDebug` to evlog's global `log.debug` instead of downgrading to `info`.
+1. **Client composable adoption.** `AGENTS.md` said to use evlog for all client composables, but many `@gaas/ui` files still used raw `console.warn` / `console.error`. Phase 2 migrated these to `evlog/client` structured calls.
 
-2. **Client composable adoption.** `AGENTS.md` said to use evlog for all client composables, but many `@gaas/ui` files still used raw `console.warn` / `console.error`. Phase 2 migrated these to `evlog/client` structured calls.
+2. **Module lifecycle distinction.** `AGENTS.md` grouped module lifecycle with evlog. Build-time module setup (`module.ts`, the content hooks now in `packages/ui/nuxt.config.ts`) now uses `@nuxt/kit`'s `logger.withTag(...)`. Runtime module wiring still uses `evlog/nuxt` configuration. Seed/migrate scripts use `initLogger` + `createRequestLogger`.
 
-3. **Module lifecycle distinction.** `AGENTS.md` grouped module lifecycle with evlog. Build-time module setup (`module.ts`, the content hooks now in `packages/ui/nuxt.config.ts`) now uses `@nuxt/kit`'s `logger.withTag(...)`. Runtime module wiring still uses `evlog/nuxt` configuration. Seed/migrate scripts use `initLogger` + `createRequestLogger`.
-
-4. **`createError` alias.** `AGENTS.md` says to use `createError` from `evlog`. In Nuxt/Nitro code, `createError` is also exported by `h3` / `#imports`. Prefer importing `createError` from `evlog` directly (or relying on the auto-imported `createEvlogError` alias) to avoid collision. Server routes currently using `h3`'s `createError` are acceptable but should be migrated when the error catalog is wired in a future phase.
+3. **`createError` alias.** `AGENTS.md` says to use `createError` from `evlog`. In Nuxt/Nitro code, `createError` is also exported by `h3` / `#imports`. Prefer importing `createError` from `evlog` directly (or relying on the auto-imported `createEvlogError` alias) to avoid collision. Server routes currently using `h3`'s `createError` are acceptable but should be migrated when the error catalog is wired in a future phase.
 
 ## Link to project conventions
 

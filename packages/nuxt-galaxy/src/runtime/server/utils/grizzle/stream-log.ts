@@ -8,6 +8,10 @@ import { Effect } from 'effect'
  * wrapper fails with it: whoever reads the wrapper may report only its own
  * failure (a storage upload answers "fetch failed"), and the source's error
  * is the one that says why.
+ *
+ * The error's text travels as the `streamError` annotation, not `error`: an
+ * `error` annotation on a non-error line is written flat onto the wide
+ * event's own `error` field (docs/LOGGING-SPEC.md, §6).
  */
 export function logStreamBytes(
   stream: ReadableStream<Uint8Array> | NodeJS.ReadableStream,
@@ -41,7 +45,7 @@ export function logStreamBytes(
             controller.enqueue(value)
             pump()
           }, (error) => {
-            log('stream error', { error: error instanceof Error ? error.message : String(error) })
+            log('stream error', { streamError: error instanceof Error ? error.message : String(error) })
             onError(error)
             controller.error(error)
           })
@@ -62,7 +66,7 @@ export function logStreamBytes(
   })
   stream.on('end', () => log('stream finished', { totalBytes }))
   stream.on('error', (error) => {
-    log('stream error', { error: error.message })
+    log('stream error', { streamError: error.message })
     onError(error)
     pass.destroy(error)
   })

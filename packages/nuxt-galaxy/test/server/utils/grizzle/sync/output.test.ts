@@ -666,7 +666,7 @@ describe('logStreamBytes', () => {
     const syncOutputLogs = logs.filter(log => log.includes('context="sync-output"'))
     expect(syncOutputLogs).toHaveLength(1)
     expect(syncOutputLogs[0]).toContain('[sync-output] stream error')
-    expect(syncOutputLogs[0]).toContain('error="web read failed"')
+    expect(syncOutputLogs[0]).toContain('streamError="web read failed"')
   })
 
   it('logs a Node stream error and destroys the passthrough', async () => {
@@ -702,6 +702,6 @@ describe('logStreamBytes', () => {
     expect(syncOutputLogs[0]).toContain('chunkBytes=5')
     expect(syncOutputLogs[0]).toContain('totalBytes=5')
     expect(syncOutputLogs[1]).toContain('[sync-output] stream error')
-    expect(syncOutputLogs[1]).toContain('error="node read failed"')
+    expect(syncOutputLogs[1]).toContain('streamError="node read failed"')
   })
 })
