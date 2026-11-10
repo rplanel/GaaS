@@ -357,6 +357,28 @@ describe('the wide event through a real evlog logger', () => {
     const entries = wide.requestLogs as Array<Record<string, unknown>>
     expect(entries[entries.length - 1]).toMatchObject({ level: 'error', message: 'failed with a reserved-key annotation' })
   })
+
+  it('keeps the entry\'s own level and message over same-named annotations', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect(
+      { path: '/api/test', method: 'GET' } as any,
+      Effect.logError('real message', Cause.fail(new Error('boom'))).pipe(
+        Effect.annotateLogs({ message: 'hijacked', level: 'info' }),
+      ),
+    )
+
+    const wide = eventOf(requestLog)
+    // The bridge's own fields come last in the entry it builds, so an
+    // annotation under the same name cannot rewrite what the entry says it
+    // is: #250 keeps each error entry's message, and an error entry reads
+    // as an error.
+    const entries = wide.requestLogs as Array<Record<string, unknown>>
+    expect(entries[0]).toMatchObject({
+      level: 'error',
+      message: 'real message',
+    })
+  })
 })
 
 // The bridge replaces Effect's loggers rather than joining them (#249,
