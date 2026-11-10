@@ -95,6 +95,14 @@ describe('evlogEffectLogger', () => {
     expect(mockLog.info).not.toHaveBeenCalled()
   })
 
+  it('does not let a `message` annotation overwrite the line\'s message', () => {
+    logGlobally(Effect.logInfo('the real message').pipe(Effect.annotateLogs({ message: 'hijacked' })))
+
+    // `message` is written last into the object handed to evlog, so an
+    // annotation under the same key cannot win.
+    expect(mockLog.info).toHaveBeenCalledWith(expect.objectContaining({ message: 'the real message' }))
+  })
+
   it('writes the fiber\'s annotations flat and spans to plain JSON objects', () => {
     logGlobally(Effect.logInfo('annotated message').pipe(
       Effect.annotateLogs({
@@ -264,9 +272,21 @@ describe('the wide event through a real evlog logger', () => {
     const wide = eventOf(requestLog)
     const entries = wide.requestLogs as Array<Record<string, unknown>>
     expect(entries).toHaveLength(2)
-    expect(entries[0]).toMatchObject({ level: 'error', message: 'first failed', step: 'lock' })
+    expect(entries[0]).toMatchObject({
+      level: 'error',
+      message: 'first failed',
+      step: 'lock',
+      // The bridge stamps the entry itself; an empty or malformed timestamp
+      // would leave it unordered among the event's other entries.
+      timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    })
     expect(entries[0]!.effectCause).toContain('boom-one')
-    expect(entries[1]).toMatchObject({ level: 'error', message: 'second failed', step: 'upload' })
+    expect(entries[1]).toMatchObject({
+      level: 'error',
+      message: 'second failed',
+      step: 'upload',
+      timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    })
     expect(entries[1]!.effectCause).toContain('boom-two')
   })
 
@@ -318,6 +338,24 @@ describe('the wide event through a real evlog logger', () => {
     // The annotation still travels inside the entry, where it can be found.
     const entries = wide.requestLogs as Array<Record<string, unknown>>
     expect(entries[0]!.error).toBe('404 Not Found')
+    expect(entries[0]!.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+  })
+
+  it('keeps its error entry when an annotation is named `requestLogs`', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect(
+      { path: '/api/test', method: 'GET' } as any,
+      Effect.logError('failed with a reserved-key annotation').pipe(Effect.annotateLogs({ requestLogs: 'hijack' })),
+    )
+
+    const wide = eventOf(requestLog)
+    // The entry rides last in the object handed to `error()`, so an
+    // annotation under the same key cannot replace it and the message
+    // survives on the event.
+    expect(Array.isArray(wide.requestLogs)).toBe(true)
+    const entries = wide.requestLogs as Array<Record<string, unknown>>
+    expect(entries[entries.length - 1]).toMatchObject({ level: 'error', message: 'failed with a reserved-key annotation' })
   })
 })
 

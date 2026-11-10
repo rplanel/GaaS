@@ -125,7 +125,9 @@ function writeToRequestLog(
 /**
  * Writes one line to whichever evlog logger is in scope: the request's or the
  * task's, provided as `EvlogLogger` by the runners, or evlog's global logger
- * when neither is — an effect run outside both, as in a bare `Effect.runPromise`.
+ * when the bridge is installed without the service — as in a test. A bare
+ * `Effect.runPromise` installs no bridge at all: its lines print through
+ * Effect's own console logger.
  */
 function writeToEvlog(
   requestLog: ReturnType<typeof useLogger> | undefined,

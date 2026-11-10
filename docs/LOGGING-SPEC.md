@@ -127,9 +127,11 @@ const program = Effect.gen(function* () {
 )
 ```
 
-Execute these programs through `runGalaxyEffect` or `runTaskEffect`, which provide the request's or the task's logger as evlog's `EvlogLogger` service (`evlog/effect`) and install the `evlogEffectLogger` bridge as the only Effect logger: every line routes onto that wide event, debug included — evlog 2.35.1's request logger has a `debug` method of its own, so no level detours through the global logger. An effect run outside both runners, as in a bare `Effect.runPromise`, falls back to evlog's global logger.
+Execute these programs through `runGalaxyEffect` or `runTaskEffect`, which provide the request's or the task's logger as evlog's `EvlogLogger` service (`evlog/effect`) and install the `evlogEffectLogger` bridge as the only Effect logger: every line routes onto that wide event, debug included — evlog 2.35.1's request logger has a `debug` method of its own, so no level detours through the global logger. The global fallback is for a run with the bridge installed but no `EvlogLogger` in scope, as in a test. A bare `Effect.runPromise` installs no bridge: its lines print through Effect's default console logger and never reach evlog — its redaction or its drains either.
 
-Identifiers go through `Effect.annotateLogs`, which the bridge writes flat on the event like any other field (#250), and a failure is logged as its `Cause`, which the bridge writes as `effectCause`. evlog's merge decides the rest: a later annotation under the same key replaces the earlier one, and an annotation whose value is `null` is skipped. A plain object or error passed beside the message is stringified into the message text, where no query can reach it.
+Identifiers go through `Effect.annotateLogs`, which the bridge writes flat on the event like any other field (#250), and a failure is logged as its `Cause`, which the bridge writes as `effectCause`. evlog's merge decides the rest: a later scalar under the same key replaces the earlier one, arrays concatenate, objects merge key by key, and an annotation whose value is `null` is skipped. A plain object or error passed beside the message is stringified into the message text, where no query can reach it.
+
+Spans go under `effectSpans` as `{ label, startTime }`. Each line logged inside a span writes the span again, and evlog's merge concatenates arrays, so an event lists one copy of the span per line that ran inside it; nothing in `src` opens a span today. Where spans should live is #256's decision.
 
 ### 6. `blendtype`
 
@@ -160,10 +162,16 @@ Log a failure by its message, as an `error` annotation, not as its `Cause`.
 *Sync trace field allowlist* below). This is the one place `blendtype` departs
 from §5.
 
-An `error` annotation does not reach the wide event's own `error` field: on an
-error-level line evlog writes that field from the line's message itself, and
-its value wins over a same-named annotation. The annotation still travels in
-the line's `requestLogs` entry. #251 reworks how blendtype logs its failures.
+An annotation named `error` collides with the wide event's own `error` field,
+and the outcome depends on the line's level. On an error-level line evlog
+writes that field from the line's message itself, after merging the context,
+so the annotation cannot masquerade as the field; it still travels in the
+line's `requestLogs` entry. On an info, warn or debug line the merge writes
+the annotation straight into the field — a plain string where there was no
+`error` at all, replacing the structured error an earlier error line left. So
+name a non-error line's annotation for what it is — `stream-log.ts` logs its
+stream errors as `streamError` — and never `error`. #251 reworks how blendtype
+logs its failures.
 
 ## Expected wide-event shape
 
