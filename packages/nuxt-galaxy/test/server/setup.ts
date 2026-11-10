@@ -3,9 +3,6 @@ import { vi } from 'vitest'
 
 /**
  * Stand-in for the request logger handed to server handlers.
- *
- * `debug` is deliberately not part of `RequestLogger`; it is here only so tests
- * can assert the request logger is *not* used for debug output.
  */
 export function createMockRequestLogger() {
   const audit = Object.assign(vi.fn(), { deny: vi.fn() })
@@ -15,7 +12,9 @@ export function createMockRequestLogger() {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
+    fatal: vi.fn(),
     debug: vi.fn(),
+    trace: vi.fn(),
     emit: vi.fn(() => null),
     getContext: vi.fn(() => ({})),
     audit,

@@ -152,8 +152,8 @@ catalogs:
       specifier: ^1.0.2
       version: 1.5.0
     evlog:
-      specifier: ^2.22.3
-      version: 2.22.3
+      specifier: ^2.35.1
+      version: 2.35.1
     h3:
       specifier: ^1.15.11
       version: 1.15.11
@@ -544,7 +544,7 @@ importers:
         version: 1.0.0-rc.4-de6c356(@opentelemetry/api@1.9.1)(better-sqlite3@12.11.1)(effect@4.1.2)(postgres@3.4.9)(valibot@1.4.2(typescript@5.9.3))(zod@4.4.3)
       evlog:
         specifier: 'catalog:'
-        version: 2.22.3(@nuxt/kit@4.6.2(@nuxt/schema@4.6.2)(confbox@0.3.1)(dotenv@17.4.2)(giget@3.3.0)(jiti@2.7.0)(magic-string@1.4.3)(mlly@1.8.2)(oxc-parser@0.142.0)(rolldown@1.2.15)(unplugin@3.4.0(esbuild@0.28.1)(rolldown@1.2.15)(rollup@4.62.2)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))))(ai@6.0.234(zod@4.4.3))(express@5.2.1)(h3@1.15.11)(hono@4.13.1)(nitropack@2.13.4(@parcel/watcher@2.6.0)(better-sqlite3@12.11.1)(drizzle-orm@1.0.0-rc.4-de6c356(@opentelemetry/api@1.9.1)(better-sqlite3@12.11.1)(effect@4.1.2)(postgres@3.4.9)(valibot@1.4.2(typescript@5.9.3))(zod@4.4.3))(oxc-parser@0.142.0)(rolldown@1.2.15)(srvx@1.0.6)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)))(ofetch@1.5.1)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
+        version: 2.35.1(ai@6.0.234(zod@4.4.3))(effect@4.1.2)(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
       jwt-decode:
         specifier: 'catalog:'
         version: 4.0.0
@@ -725,7 +725,7 @@ importers:
         version: 4.4.0
       evlog:
         specifier: 'catalog:'
-        version: 2.22.3(@nuxt/kit@4.5.2(magic-string@0.30.21)(magicast@0.5.4)(oxc-parser@0.139.0)(rolldown@1.2.15)(unplugin@3.3.0(esbuild@0.28.1)(rolldown@1.2.15)(rollup@4.62.2)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))))(ai@6.0.234(zod@4.4.3))(express@5.2.1)(h3@1.15.11)(hono@4.13.1)(nitropack@2.13.4(@parcel/watcher@2.6.0)(better-sqlite3@12.11.1)(oxc-parser@0.139.0)(rolldown@1.2.15)(srvx@1.0.6)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)))(ofetch@1.5.1)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
+        version: 2.35.1(ai@6.0.234(zod@4.4.3))(effect@4.1.2)(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
       htl:
         specifier: 'catalog:'
         version: 0.3.1
@@ -7513,30 +7513,35 @@ packages:
     resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
     engines: {node: '>=18.0.0'}
 
-  evlog@2.22.3:
-    resolution: {integrity: sha512-xybbUKtV26ezgyagT0aZ6tigIjwQuc4mI0Fm52goospAdGAA4ApC+keC36Bsxt1Gm7vT8W429T3WIsqMc8nwMQ==}
+  evlog@2.35.1:
+    resolution: {integrity: sha512-/iA9tkG1O0O9YOHKHi6K5b7bNC53yrhBDTZ2wqMymHsj3+QhxFOsn5kP12ngPxNwUESSll5lkvU+bYVPaV0tgQ==}
     engines: {node: '>=18.0.0'}
+    hasBin: true
     peerDependencies:
-      '@nestjs/common': '>=11.1.28'
-      '@nuxt/kit': ^4.4.2
-      '@orpc/server': '>=1.14.8'
-      '@tanstack/start-client-core': ^1.170.14
+      '@nestjs/common': '>=11.2.8'
+      '@nestjs/core': '>=11.2.8'
+      '@nuxt/kit': ^4.6.3
+      '@orpc/server': '>=1.16.1'
+      '@tanstack/start-client-core': ^1.170.39
       ai: '>=6.0.168 <8.0.0'
-      elysia: '>=1.4.29'
-      eve: '>=0.24.3'
-      express: '>=5.2.1'
-      fastify: '>=5.10.0'
+      effect: ^4.1.1
+      elysia: '>=1.4.30'
+      eve: '>=0.30.0'
+      express: '>=5.3.0'
+      fastify: '>=5.12.7'
       h3: ^1.15.11
-      hono: '>=4.12.30'
-      next: '>=16.2.10'
-      nitro: ^3.0.260311-beta
-      nitropack: ^2.13.4
+      hono: '>=4.13.14'
+      next: '>=16.4.3'
+      nitro: '>=3.0.260311-beta <4.0.0-0 || >=3.0.261029-rc <4.0.0-0'
+      nitropack: ^2.13.5
       ofetch: ^1.5.1
-      react: '>=19.2.7'
-      react-router: '>=7.18.1'
+      react: '>=19.3.1'
+      react-router: '>=7.18.5'
       vite: ^7.0.0 || ^8.0.0
     peerDependenciesMeta:
       '@nestjs/common':
+        optional: true
+      '@nestjs/core':
         optional: true
       '@nuxt/kit':
         optional: true
@@ -7545,6 +7550,8 @@ packages:
       '@tanstack/start-client-core':
         optional: true
       ai:
+        optional: true
+      effect:
         optional: true
       elysia:
         optional: true
@@ -7572,7 +7579,6 @@ packages:
         optional: true
       vite:
         optional: true
-
   execa@5.1.1:
     resolution: {integrity: sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==}
     engines: {node: '>=10'}
@@ -22421,27 +22427,21 @@ snapshots:
     dependencies:
       eventsource-parser: 3.1.0
 
-  evlog@2.22.3(@nuxt/kit@4.5.2(magic-string@0.30.21)(magicast@0.5.4)(oxc-parser@0.139.0)(rolldown@1.2.15)(unplugin@3.3.0(esbuild@0.28.1)(rolldown@1.2.15)(rollup@4.62.2)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))))(ai@6.0.234(zod@4.4.3))(express@5.2.1)(h3@1.15.11)(hono@4.13.1)(nitropack@2.13.4(@parcel/watcher@2.6.0)(better-sqlite3@12.11.1)(oxc-parser@0.139.0)(rolldown@1.2.15)(srvx@1.0.6)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)))(ofetch@1.5.1)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)):
+  evlog@2.35.1(ai@6.0.234(zod@4.4.3))(effect@4.1.2)(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)):
     optionalDependencies:
-      '@nuxt/kit': 4.5.2(magic-string@0.30.21)(magicast@0.5.4)(oxc-parser@0.139.0)(rolldown@1.2.15)(unplugin@3.3.0(esbuild@0.28.1)(rolldown@1.2.15)(rollup@4.62.2)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)))
       ai: 6.0.234(zod@4.4.3)
-      express: 5.2.1
+      effect: 4.1.2
       h3: 1.15.11
-      hono: 4.13.1
-      nitropack: 2.13.4(@parcel/watcher@2.6.0)(better-sqlite3@12.11.1)(oxc-parser@0.139.0)(rolldown@1.2.15)(srvx@1.0.6)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
-      ofetch: 1.5.1
-      vite: 8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)
-
-  evlog@2.22.3(@nuxt/kit@4.6.2(@nuxt/schema@4.6.2)(confbox@0.3.1)(dotenv@17.4.2)(giget@3.3.0)(jiti@2.7.0)(magic-string@1.4.3)(mlly@1.8.2)(oxc-parser@0.142.0)(rolldown@1.2.15)(unplugin@3.4.0(esbuild@0.28.1)(rolldown@1.2.15)(rollup@4.62.2)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))))(ai@6.0.234(zod@4.4.3))(express@5.2.1)(h3@1.15.11)(hono@4.13.1)(nitropack@2.13.4(@parcel/watcher@2.6.0)(better-sqlite3@12.11.1)(drizzle-orm@1.0.0-rc.4-de6c356(@opentelemetry/api@1.9.1)(better-sqlite3@12.11.1)(effect@4.1.2)(postgres@3.4.9)(valibot@1.4.2(typescript@5.9.3))(zod@4.4.3))(oxc-parser@0.142.0)(rolldown@1.2.15)(srvx@1.0.6)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)))(ofetch@1.5.1)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)):
-    optionalDependencies:
-      '@nuxt/kit': 4.6.2(@nuxt/schema@4.6.2)(confbox@0.3.1)(dotenv@17.4.2)(giget@3.3.0)(jiti@2.7.0)(magic-string@1.4.3)(mlly@1.8.2)(oxc-parser@0.142.0)(rolldown@1.2.15)(unplugin@3.4.0(esbuild@0.28.1)(rolldown@1.2.15)(rollup@4.62.2)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)))
-      ai: 6.0.234(zod@4.4.3)
-      express: 5.2.1
-      h3: 1.15.11
-      hono: 4.13.1
-      nitropack: 2.13.4(@parcel/watcher@2.6.0)(better-sqlite3@12.11.1)(drizzle-orm@1.0.0-rc.4-de6c356(@opentelemetry/api@1.9.1)(better-sqlite3@12.11.1)(effect@4.1.2)(postgres@3.4.9)(valibot@1.4.2(typescript@5.9.3))(zod@4.4.3))(oxc-parser@0.142.0)(rolldown@1.2.15)(srvx@1.0.6)(vite@8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
       ofetch: 1.5.1
       vite: 8.3.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)
+
+  evlog@2.35.1(ai@6.0.234(zod@4.4.3))(effect@4.1.2)(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)):
+    optionalDependencies:
+      ai: 6.0.234(zod@4.4.3)
+      effect: 4.1.2
+      h3: 1.15.11
+      ofetch: 1.5.1
+      vite: 8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0)
 
   execa@5.1.1:
     dependencies:

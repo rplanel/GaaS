@@ -6,6 +6,7 @@ import { Effect, Layer } from 'effect'
 import { createRequestLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SyncLockHeld } from '../../../../src/runtime/server/utils/grizzle/sync/lock'
+import { createMockRequestLogger } from '../../setup'
 
 const mockCreateServiceRoleSupabaseClient = vi.hoisted(() => vi.fn())
 const mockUseSyncGalaxyLayer = vi.hoisted(() => vi.fn())
@@ -120,7 +121,7 @@ async function loadTaskWithFreshRunHolder() {
 describe('galaxy:sync-analyses task', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCreateRequestLogger.mockReturnValue({ emit: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() })
+    mockCreateRequestLogger.mockReturnValue(createMockRequestLogger())
     mockLog.info.mockClear()
     mockLog.warn.mockClear()
     mockLog.error.mockClear()

@@ -12,11 +12,40 @@ const mockLog = vi.hoisted(() => ({
   debug: vi.fn(),
 }))
 
-vi.mock('evlog', () => ({
-  log: mockLog,
-  createRequestLogger: vi.fn(() => createMockRequestLogger()),
-  useLogger: vi.fn(() => createMockRequestLogger()),
-}))
+// The mock keeps evlog itself real: the event shapes these tests pin — flat
+// annotations, entries that keep their own message — are evlog's doing, so a
+// full mock would pin nothing. Only the seams the bridge reads are replaced:
+// the global logger, and the request logger a handler would hand over.
+const mockUseLogger = vi.hoisted(() => vi.fn())
+
+vi.mock('evlog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('evlog')>()
+  return {
+    ...actual,
+    log: mockLog,
+    useLogger: mockUseLogger,
+  }
+})
+
+const realEvlog = await vi.importActual<typeof import('evlog')>('evlog')
+
+// evlog's own pipeline prints every emitted event; a no-op drain keeps the
+// test output clean while `emit()` still returns the event to inspect.
+realEvlog.initLogger({ env: { service: 'evlog-effect-test' }, pretty: false, drain: () => {} })
+
+/** A real evlog request logger, observable through what its `emit()` returns. */
+function makeRequestLogger() {
+  const logger = realEvlog.createRequestLogger()
+  vi.mocked(useLogger).mockReturnValue(logger)
+  return logger
+}
+
+/** The wide event `logger` holds after the run, for assertions. */
+function eventOf(logger: ReturnType<typeof realEvlog.createRequestLogger>): Record<string, unknown> {
+  const event = logger.emit()
+  expect(event).not.toBeNull()
+  return event as Record<string, unknown>
+}
 
 /**
  * Logs `effect`'s lines through the bridge alone, debug included, with no
@@ -66,7 +95,7 @@ describe('evlogEffectLogger', () => {
     expect(mockLog.info).not.toHaveBeenCalled()
   })
 
-  it('serializes the fiber\'s annotations and spans to plain JSON objects', () => {
+  it('writes the fiber\'s annotations flat and spans to plain JSON objects', () => {
     logGlobally(Effect.logInfo('annotated message').pipe(
       Effect.annotateLogs({
         analysisId: '1',
@@ -81,14 +110,11 @@ describe('evlogEffectLogger', () => {
 
     const context = mockLog.info.mock.calls[0]![0] as Record<string, unknown>
     expect(() => JSON.stringify(context)).not.toThrow()
-    expect(context.effectAnnotations).toEqual({
-      analysisId: '1',
-      ownerId: '2',
-      galaxyInvocationId: null,
-      historyId: null,
-      jobId: null,
-      datasetId: null,
-    })
+    // Annotations are flat on the event (#250): a query reaches any of them
+    // without unwrapping a wrapper object.
+    expect(context.analysisId).toBe('1')
+    expect(context.ownerId).toBe('2')
+    expect(context).not.toHaveProperty('effectAnnotations')
     // The `{ label, startTime }` shape v3's spans had, from v4's
     // `[label, startTime]` pairs.
     expect(context.effectSpans).toEqual([{ label: 'sync-analysis', startTime: expect.any(Number) }])
@@ -149,20 +175,149 @@ describe('runGalaxyEffect', () => {
     expect(requestLog.error).toHaveBeenCalledWith('error message', expect.any(Object))
   })
 
-  it('routes Effect.logDebug to the global evlog logger because the request logger has no debug method', async () => {
+  it('routes Effect.logDebug to the request logger\'s own debug method', async () => {
     const requestLog = createMockRequestLogger()
     vi.mocked(useLogger).mockReturnValue(requestLog)
 
     const event = { path: '/api/test', method: 'GET' } as any
-    const effect = Effect.gen(function* () {
-      yield* Effect.logDebug('debug message')
-      return 42
-    })
+    const effect = Effect.logDebug('debug message')
 
-    const result = await runGalaxyEffect(event, effect)
-    expect(result).toBe(42)
-    expect(mockLog.debug).toHaveBeenCalledWith(expect.objectContaining({ message: 'debug message' }))
-    expect(requestLog.debug).not.toHaveBeenCalled()
+    await runGalaxyEffect(event, effect)
+    expect(requestLog.debug).toHaveBeenCalledWith('debug message', expect.any(Object))
+    // evlog 2.35.1's request logger has debug, so nothing detours through the
+    // global logger any more.
+    expect(mockLog.debug).not.toHaveBeenCalled()
+  })
+})
+
+// #250's acceptance criteria, on the event evlog itself builds: annotations
+// flat, replace and skip semantics from evlog's own merge, and error entries
+// that keep what they were written with. A mock could not pin any of this.
+describe('the wide event through a real evlog logger', () => {
+  it('carries an info entry, its annotations flat on the event', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect(
+      { path: '/api/test', method: 'GET' } as any,
+      Effect.logInfo('syncing').pipe(Effect.annotateLogs({ galaxyHistoryId: 'h-1' })),
+    )
+
+    const wide = eventOf(requestLog)
+    expect(wide.galaxyHistoryId).toBe('h-1')
+    expect(wide).not.toHaveProperty('effectAnnotations')
+    expect(wide.requestLogs).toEqual([
+      { level: 'info', message: 'syncing', timestamp: expect.any(String) },
+    ])
+  })
+
+  it('carries a debug entry the same way, through the request logger', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect(
+      { path: '/api/test', method: 'GET' } as any,
+      Effect.logDebug('looking up').pipe(Effect.annotateLogs({ jobId: 'j-1' })),
+    )
+
+    const wide = eventOf(requestLog)
+    expect(wide.jobId).toBe('j-1')
+    expect(wide.requestLogs).toEqual([
+      { level: 'debug', message: 'looking up', timestamp: expect.any(String) },
+    ])
+  })
+
+  it('lets a later annotation under the same key replace the earlier one', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect({ path: '/api/test', method: 'GET' } as any, Effect.gen(function* () {
+      yield* Effect.logInfo('one').pipe(Effect.annotateLogs({ step: 'lock' }))
+      yield* Effect.logInfo('two').pipe(Effect.annotateLogs({ step: 'upload' }))
+    }))
+
+    const wide = eventOf(requestLog)
+    // evlog's merge replaces a scalar: the event reads the latest value, and
+    // both lines stay in `requestLogs`.
+    expect(wide.step).toBe('upload')
+    expect(wide.requestLogs).toHaveLength(2)
+  })
+
+  it('skips an annotation whose value is null', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect(
+      { path: '/api/test', method: 'GET' } as any,
+      Effect.logInfo('with a null annotation').pipe(Effect.annotateLogs({ jobId: null, kept: 'yes' })),
+    )
+
+    const wide = eventOf(requestLog)
+    expect(wide).not.toHaveProperty('jobId')
+    expect(wide.kept).toBe('yes')
+  })
+
+  it('keeps each of two error entries its message and its own effectCause', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect({ path: '/api/test', method: 'GET' } as any, Effect.gen(function* () {
+      yield* Effect.logError('first failed', Cause.fail(new Error('boom-one'))).pipe(Effect.annotateLogs({ step: 'lock' }))
+      yield* Effect.logError('second failed', Cause.fail(new Error('boom-two'))).pipe(Effect.annotateLogs({ step: 'upload' }))
+    }))
+
+    const wide = eventOf(requestLog)
+    const entries = wide.requestLogs as Array<Record<string, unknown>>
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ level: 'error', message: 'first failed', step: 'lock' })
+    expect(entries[0]!.effectCause).toContain('boom-one')
+    expect(entries[1]).toMatchObject({ level: 'error', message: 'second failed', step: 'upload' })
+    expect(entries[1]!.effectCause).toContain('boom-two')
+  })
+
+  it('does not merge two errors into one error object', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect({ path: '/api/test', method: 'GET' } as any, Effect.gen(function* () {
+      yield* Effect.logError('first failed', Cause.fail(new Error('boom-one')))
+      yield* Effect.logError('second failed', Cause.fail(new Error('boom-two')))
+    }))
+
+    const wide = eventOf(requestLog)
+    // evlog's `error` field comes from the last `error()` call, rebuilt from
+    // its message string: no name from one error and stack from another.
+    expect(wide.error).toMatchObject({ message: 'second failed' })
+    // The pretty cause on the event is the last line's, too.
+    expect(wide.effectCause).toContain('boom-two')
+  })
+
+  it('carries an info and a debug entry on the task\'s event, annotations flat', async () => {
+    const taskLog = realEvlog.createRequestLogger()
+
+    await runTaskEffect(taskLog, Effect.gen(function* () {
+      yield* Effect.logInfo('syncing').pipe(Effect.annotateLogs({ analysisId: 'a-1' }))
+      yield* Effect.logDebug('next page')
+    }))
+
+    const wide = eventOf(taskLog)
+    expect(wide.analysisId).toBe('a-1')
+    expect(wide).not.toHaveProperty('effectAnnotations')
+    expect(wide.requestLogs).toEqual([
+      { level: 'info', message: 'syncing', timestamp: expect.any(String) },
+      { level: 'debug', message: 'next page', timestamp: expect.any(String) },
+    ])
+  })
+
+  it('keeps evlog\'s own error field when an annotation is named `error` (#251)', async () => {
+    const requestLog = makeRequestLogger()
+
+    await runGalaxyEffect(
+      { path: '/api/test', method: 'GET' } as any,
+      Effect.logError('download failed').pipe(Effect.annotateLogs({ error: '404 Not Found' })),
+    )
+
+    const wide = eventOf(requestLog)
+    // evlog sets the field from the line's message after merging the context,
+    // so a same-named annotation cannot masquerade as the wide event's error.
+    expect(wide.error).toMatchObject({ message: 'download failed' })
+    // The annotation still travels inside the entry, where it can be found.
+    const entries = wide.requestLogs as Array<Record<string, unknown>>
+    expect(entries[0]!.error).toBe('404 Not Found')
   })
 })
 
@@ -275,16 +430,13 @@ describe('the cause of an Effect log', () => {
 // blendtype logs through Effect's own logger with `Effect.annotateLogs`, and
 // never imports evlog (#245). The bridge that replaces Effect's default logger
 // is what puts those lines on the same wide event as everything else the
-// request or the task wrote. Until #41's step 2 their annotations land under
-// `effectAnnotations` rather than flat on the event.
+// request or the task wrote. From #250 the annotations land flat on the event,
+// as everything else's do.
 describe('a blendtype log line', () => {
   const galaxy = Layer.succeed(GalaxyFetch, (async () => ({})) as unknown as GalaxyFetch['Service'])
   const failingGalaxy = Layer.succeed(GalaxyFetch, (async () => {
     throw Object.assign(new Error('404 Not Found'), { statusCode: 404 })
   }) as unknown as GalaxyFetch['Service'])
-  const deleted = {
-    effectAnnotations: { historyId: 'hid', function: 'deleteHistoryEffect' },
-  }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -299,10 +451,10 @@ describe('a blendtype log line', () => {
       deleteHistoryEffect('hid').pipe(Effect.provide(galaxy)),
     )
 
-    expect(requestLog.info).toHaveBeenCalledWith(
-      '[deleteHistoryEffect] deleted history',
-      expect.objectContaining(deleted),
-    )
+    const [message, context] = vi.mocked(requestLog.info).mock.calls[0] as [string, Record<string, unknown>]
+    expect(message).toBe('[deleteHistoryEffect] deleted history')
+    expect(context).toMatchObject({ historyId: 'hid', function: 'deleteHistoryEffect' })
+    expect(context).not.toHaveProperty('effectAnnotations')
   })
 
   it('reaches the task\'s wide event through runTaskEffect, outside any request', async () => {
@@ -312,7 +464,7 @@ describe('a blendtype log line', () => {
 
     expect(taskLog.info).toHaveBeenCalledWith(
       '[deleteHistoryEffect] deleted history',
-      expect.objectContaining(deleted),
+      expect.objectContaining({ historyId: 'hid', function: 'deleteHistoryEffect' }),
     )
   })
 
@@ -328,12 +480,10 @@ describe('a blendtype log line', () => {
     expect(requestLog.error).toHaveBeenCalledWith(
       '[downloadDatasetStreamEffect] error getting dataset',
       expect.objectContaining({
-        effectAnnotations: expect.objectContaining({
-          historyId: 'hid',
-          datasetId: 'did',
-          function: 'downloadDatasetStreamEffect',
-          error: expect.stringContaining('404'),
-        }),
+        historyId: 'hid',
+        datasetId: 'did',
+        function: 'downloadDatasetStreamEffect',
+        error: expect.stringContaining('404'),
       }),
     )
     // blendtype runs on the sync path too, whose allowlist forbids stack
@@ -349,11 +499,12 @@ describe('a blendtype log line', () => {
       Effect.runPromise,
     )
 
-    // The annotations sit under their own key, so none of them can overwrite
-    // the event's message the way a flat record could.
+    // The annotations are flat now, so the message is written last in the
+    // object handed to evlog: no annotation can overwrite it.
     expect(mockLog.info).toHaveBeenCalledWith(expect.objectContaining({
       message: '[deleteHistoryEffect] deleted history',
-      ...deleted,
+      historyId: 'hid',
+      function: 'deleteHistoryEffect',
     }))
   })
 

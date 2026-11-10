@@ -125,7 +125,7 @@ export function addHistoryEffect(name: string, ownerId: string) {
  * the identifiers to find it by.
  *
  * The cause travels as itself, which the bridge writes as `effectCause`, and
- * the identifiers as annotations, which it writes as `effectAnnotations`.
+ * the identifiers as annotations, which it writes flat on the event (#250).
  * Handed over as one plain object beside the message, both were stringified
  * into the message text, where no query could reach either.
  */
