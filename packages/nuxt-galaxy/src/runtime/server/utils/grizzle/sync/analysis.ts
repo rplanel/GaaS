@@ -410,6 +410,17 @@ export function syncAnalysisEffect(
    * what make the token match the row.
    */
   let attemptStartedAt: string | null = null
+  /**
+   * Whether this attempt has asked the analysis row to say synced: the
+   * invocation's terminality, set just before the row's write goes out, since
+   * a write answered with a failure may still have landed. A failure from
+   * there on takes the mark back (R1 of the !262 review): without a stored
+   * request, the schedule's page query takes a row up — after its backoff, or
+   * at the next poll — only while it is unsynced or its state has not ended,
+   * so an ended analysis left marked by an attempt that failed half-way would
+   * never be synced again.
+   */
+  let markedSynced = false
 
   /**
    * The lock is a scoped resource (#238): `Effect.acquireRelease` runs the
@@ -510,6 +521,7 @@ export function syncAnalysisEffect(
         ? yield* getAnalysisStderrEffect(supabase, analysisId, ownerId)
         : null
 
+    markedSynced = isTerminal
     const { error: updateAnalysisError } = yield* Effect.tryPromise({
       try: () =>
         supabase
@@ -686,28 +698,48 @@ export function syncAnalysisEffect(
     Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
     Effect.catch((originalError) => {
-      if (!currentAnalysis || !isTransientError(originalError)) {
+      // How many attempts had failed in a row before this one, when this
+      // failure is transient and so saves a backoff (#238); null otherwise.
+      const failedBefore = currentAnalysis !== null && isTransientError(originalError)
+        ? currentAnalysis.sync_attempts
+        : null
+      if (failedBefore === null && !markedSynced) {
         return Effect.fail(originalError)
       }
-      const analysis = currentAnalysis
       return Effect.gen(function* () {
-        const baseDelayMs = syncConfig.retryBaseDelayMs
-        const delayMs = Math.min(baseDelayMs * 2 ** analysis.sync_attempts, syncConfig.retryMaxDelayMs)
-        const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
+        // One write records the failed attempt: the backoff a transient
+        // failure saves, and the synced mark this attempt wrote, taken back
+        // (see `markedSynced`) — as when an ended analysis's subworkflow
+        // invocation is not one (#260), which the step loop reads after the
+        // mark.
+        const failedAttempt: Database['galaxy']['Tables']['analyses']['Update'] = {}
+        if (failedBefore !== null) {
+          const delayMs = Math.min(syncConfig.retryBaseDelayMs * 2 ** failedBefore, syncConfig.retryMaxDelayMs)
+          failedAttempt.sync_attempts = failedBefore + 1
+          failedAttempt.last_sync_error_at = new Date().toISOString()
+          failedAttempt.next_sync_at = new Date(Date.now() + delayMs).toISOString()
+        }
+        if (markedSynced) {
+          failedAttempt.is_sync = false
+        }
         yield* Effect.tryPromise({
           try: () =>
             supabase
               .schema('galaxy')
               .from('analyses')
-              .update({
-                sync_attempts: analysis.sync_attempts + 1,
-                last_sync_error_at: new Date().toISOString(),
-                next_sync_at: nextSyncAt,
-              })
+              .update(failedAttempt)
               .eq('id', analysisId),
           catch: dbError =>
             new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
         }).pipe(
+          // A PostgREST update answers in-band, so the error field is the
+          // failure, not a throw: a refused write, which leaves a marked row
+          // marked, is logged rather than lost.
+          Effect.flatMap(({ error }) =>
+            error
+              ? Effect.fail(new SyncAnalysisError({ message: `Failed to record sync attempt: ${error.message}` }))
+              : Effect.void,
+          ),
           Effect.catch(dbError =>
             Effect.logError('failed to record sync attempt', { message: dbError.message }),
           ),

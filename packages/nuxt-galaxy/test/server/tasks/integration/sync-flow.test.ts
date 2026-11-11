@@ -728,4 +728,138 @@ describe('sync-flow integration', () => {
       [5, 'completed', true],
     ])
   })
+
+  it('takes an ended analysis up again after its backoff when its subworkflow invocation answered a maintenance page (#260)', async () => {
+    const ownerId = 'owner-uuid-1'
+    const galaxyInvocationId = 'galaxy-invocation-1'
+    const subworkflowInvocationId = 'galaxy-subworkflow-invocation-1'
+    const nestedJobId = 'nested-job-a'
+
+    const { supabase, rows } = createStatefulSupabase(createSyncWorld([
+      {
+        id: 1,
+        state: 'scheduled',
+        galaxy_id: galaxyInvocationId,
+        history_id: 10,
+        owner_id: ownerId,
+        sync_attempts: 0,
+        is_sync: false,
+        next_sync_at: null,
+        sync_requested_at: null,
+      },
+    ]))
+
+    function invocation(id: string, steps: bt.GalaxyInvocationStep[]): bt.GalaxyInvocation {
+      return {
+        model_class: 'WorkflowInvocation',
+        id,
+        state: 'completed',
+        update_time: '2024-01-01T00:00:00.000Z',
+        create_time: '2024-01-01T00:00:00.000Z',
+        workflow_id: 'galaxy-workflow-1',
+        history_id: 'galaxy-history-1',
+        uuid: `${id}-uuid`,
+        steps,
+      }
+    }
+
+    // The analysis has ended, and its one step embeds a subworkflow, whose
+    // own invocation holds the only job.
+    const outerInvocation = invocation(galaxyInvocationId, [{
+      model_class: 'WorkflowInvocationStep',
+      id: 'step-sub',
+      update_time: '2024-01-01T00:00:00.000Z',
+      job_id: null,
+      workflow_step_id: 'ws-sub',
+      subworkflow_invocation_id: subworkflowInvocationId,
+      state: 'scheduled',
+      order_index: 1,
+      workflow_step_label: 'run the subworkflow',
+      workflow_step_uuid: 'wsu-sub',
+    }])
+    const subworkflowInvocation = invocation(subworkflowInvocationId, [{
+      model_class: 'WorkflowInvocationStep',
+      id: 'step-nested',
+      update_time: '2024-01-01T00:00:00.000Z',
+      job_id: nestedJobId,
+      jobs: [{ model_class: 'Job', id: nestedJobId, state: 'ok' }],
+      workflow_step_id: 'ws-nested',
+      subworkflow_invocation_id: null,
+      state: 'scheduled',
+      order_index: 0,
+      workflow_step_label: 'a nested step',
+      workflow_step_uuid: 'wsu-nested',
+    }])
+    const nestedJob: bt.ShowFullJobResponse = {
+      model_class: 'Job',
+      id: nestedJobId,
+      state: 'ok',
+      create_time: '2024-01-01T00:00:00.000Z',
+      update_time: '2024-01-01T00:00:00.000Z',
+      tool_id: 'test-tool-id',
+      exit_code: 0,
+      stderr: '',
+      stdout: 'Job completed',
+      params: {} as Record<string, never>,
+    }
+
+    // Galaxy answers the subworkflow's invocation with its maintenance page
+    // once, then — back up — with the invocation.
+    const { layer: galaxyLayer, requests } = createRecordingRoutedGalaxyLayer({
+      [`api/invocations/${subworkflowInvocationId}`]: [
+        '<!DOCTYPE html><html><head><title>Service interrompu pour maintenance</title></head><body><h1>Maintenance</h1></body></html>',
+        subworkflowInvocation,
+      ],
+      [`api/invocations/${galaxyInvocationId}`]: outerInvocation,
+      [`api/jobs/${nestedJobId}`]: nestedJob,
+    })
+
+    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
+    mockUseSyncGalaxyLayer.mockReturnValue(galaxyLayer)
+    const task = await loadTask()
+    const run = async () => (await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })).result
+    const analysis = () => rows('analyses')[0]!
+
+    // Only the clock is held still, so that whether the backoff has run out
+    // is the test's to say: the page query, the backoff and the lock all
+    // read it.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-11-11T12:00:00.000Z'))
+      expect(await run()).toEqual({
+        synced: 0,
+        failed: 1,
+        skipped: 0,
+        errors: [{
+          analysisId: 1,
+          message: expect.stringContaining('subworkflow invocation request with something that is not an invocation'),
+        }],
+      })
+      // The attempt marked the row synced before the step loop reached the
+      // subworkflow; the failure took the mark back and saved its backoff.
+      expect(analysis()).toMatchObject({ state: 'completed', is_sync: false, sync_attempts: 1 })
+      expect(Date.parse(analysis().next_sync_at as string)).toBeGreaterThan(Date.now())
+      expect(rows('jobs')).toEqual([])
+      expect(rows('histories')[0]).not.toHaveProperty('is_sync')
+
+      // A run within the backoff leaves the analysis alone: not one Galaxy
+      // request.
+      const requestsBefore = requests.length
+      expect(await run()).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
+      expect(requests).toHaveLength(requestsBefore)
+
+      // Once the backoff has run out, the schedule takes the analysis up
+      // again, and this time the attempt gets to the end: the subworkflow's
+      // job is recorded under the step that embeds it, and the history is
+      // written synced, as the analysis row is.
+      vi.setSystemTime(Date.parse(analysis().next_sync_at as string) + 1)
+      expect(await run()).toEqual({ synced: 1, failed: 0, skipped: 0, errors: [] })
+      expect(analysis()).toMatchObject({ state: 'completed', is_sync: true, sync_attempts: 0, next_sync_at: null })
+      expect(rows('jobs').map(job => [job.galaxy_id, job.step_id])).toEqual([[nestedJobId, 1]])
+      expect(rows('histories')[0]).toMatchObject({ state: 'ok', is_sync: true })
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
 })
