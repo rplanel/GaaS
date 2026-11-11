@@ -1,9 +1,11 @@
 import type { Scope } from 'effect'
 import type { $Fetch, FetchOptions, FetchRequest, ResponseType } from 'ofetch'
+import type { EvlogLoggerService } from './wideEvent'
 import { Cause, Effect, Option } from 'effect'
+import { EvlogLogger } from 'evlog/effect'
 import { BlendTypeConfig } from './config'
 import { extractStatusCode } from './errors'
-import { elapsedMsSince, recordGalaxyCall } from './wideEvent'
+import { elapsedMsSince, recordBodyTimeout, recordGalaxyCall } from './wideEvent'
 
 /**
  * What one attempt of one Galaxy call carries while it runs: when its request
@@ -207,7 +209,9 @@ export function galaxyCall<T, E>(
  *   a call past its limit fails. A body that keeps sending is never cut
  *   off, however long it takes; that is the reader's own limit to set. The
  *   wait starts when the reader asks, so a slow reader does not count
- *   against Galaxy.
+ *   against Galaxy. The stall is recorded under `galaxy.calls.timeouts`,
+ *   and only there: the attempt already settled at its headers, which
+ *   `galaxyCall` counted (see `guardBody`).
  *
  * Cancelling the stream aborts the request too, which is what ends it for a
  * caller with no scope to close (a Promise wrapper).
@@ -243,7 +247,16 @@ export function galaxyStreamCall<E>(
     if (typeof ReadableStream === 'undefined' || !(body instanceof ReadableStream)) {
       return body
     }
-    return guardBody(body, transfer, yield* callTimeoutMsOf, toError)
+    // The stall's recording happens inside the stream's `pull`, outside
+    // Effect, so the logger is looked up here, where the Effect still runs.
+    const loggerOption = yield* Effect.serviceOption(EvlogLogger)
+    return guardBody(
+      body,
+      transfer,
+      yield* callTimeoutMsOf,
+      toError,
+      Option.isSome(loggerOption) ? loggerOption.value : undefined,
+    )
   })
 }
 
@@ -251,12 +264,17 @@ export function galaxyStreamCall<E>(
  * The body as a stream read on demand: each read waits at most `idleMs` for
  * Galaxy, and a read that fails — a stall, or the transfer aborted under
  * it — aborts the transfer and fails the stream with `toError`.
+ *
+ * `logger` carries the `EvlogLogger` `galaxyStreamCall` looked up, or nothing
+ * when there was none: `pull` runs outside Effect, so the stall's recording
+ * cannot ask the context for it.
  */
 function guardBody<E>(
   body: ReadableStream<Uint8Array>,
   transfer: AbortController,
   idleMs: number | null,
   toError: (caught: unknown) => E,
+  logger: EvlogLoggerService | undefined,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader()
   return new ReadableStream<Uint8Array>({
@@ -281,6 +299,15 @@ function guardBody<E>(
       }
       catch (caught) {
         transfer.abort(caught)
+        // The wait's own timer is the only thing that rejects with a
+        // `TimeoutError` here — with no `idleMs` there is no timer — so only
+        // a stall records one under `galaxy.calls.timeouts`: an
+        // interruption's abort (a scope close, a cancel) and a mid-body
+        // network error are not timeouts, and record nothing. A stall
+        // records only that: the attempt already settled at its headers,
+        // which `galaxyCall` counted.
+        if (Cause.isTimeoutError(caught) && logger !== undefined)
+          recordBodyTimeout(logger)
         controller.error(toError(caught))
       }
       finally {

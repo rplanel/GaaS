@@ -184,18 +184,21 @@ stream errors as `streamError` — and never `error`.
 
 ### The Galaxy totals blendtype writes
 
-Two fields, on the request or task event the calls and the upload ran under:
+Two fields, on the request or task event the calls and the upload ran under.
+The totals below are one sync's: a GET that Galaxy answered 503 twice —
+ofetch's own internal retry — before the retry `withRetry` granted returned a
+200, then a dataset download whose body stalled after its headers arrived:
 
 ```json
 {
   "galaxy": {
     "calls": {
       "count": 4,
-      "retries": 3,
+      "retries": 1,
       "timeouts": 1,
       "totalMs": 2741,
       "slowestMs": 918,
-      "statuses": { "200": 3 }
+      "statuses": { "503": 2, "200": 3 }
     },
     "upload": {
       "sessionId": "f7a1c2e0-…",
@@ -211,7 +214,7 @@ Two fields, on the request or task event the calls and the upload ran under:
 |---|---|
 | `galaxy.calls.count` | The Galaxy calls, one per attempt: a call that retried is two. A call an interruption cuts short — a shutdown, not a timeout — records nothing: its recording never ran; a timeout counts in `timeouts` instead. |
 | `galaxy.calls.retries` | The retries `withRetry` granted between attempts, by its own schedule and only for a 429 or a 503. |
-| `galaxy.calls.timeouts` | The calls the config's `callTimeoutMs` cut short, which answer with no status at all — though a call that had already received a response keeps that response's status in `statuses`. |
+| `galaxy.calls.timeouts` | The calls the config's `callTimeoutMs` cut short: a call whose answer never came, which answers with no status at all; one that had already received a response, which keeps that response's status in `statuses`; and a streamed body that stopped sending for the limit — a stall adds to `timeouts` only, its attempt having been counted when its headers settled, so its response is already in `statuses`. |
 | `galaxy.calls.totalMs` | The sum of every attempt's time to settle, timed-out ones included. |
 | `galaxy.calls.slowestMs` | The longest one attempt took. |
 | `galaxy.calls.statuses` | How many responses came back with each status code, keyed as a string (`"200"`). ofetch's own internal GET retry (one per call, on 408/409/425/429/500/502/503/504) counts as the responses it made, so the statuses' sum can exceed `count`, which counts attempts. Counted per code rather than per call, so a long sync cannot grow the field without limit. |

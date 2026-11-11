@@ -3,7 +3,7 @@ import { Effect, Option } from 'effect'
 import { EvlogLogger, set } from 'evlog/effect'
 
 /** The logger `EvlogLogger` provides: the instance shape behind the service key. */
-type EvlogLoggerService = Context.Service.Shape<typeof EvlogLogger>
+export type EvlogLoggerService = Context.Service.Shape<typeof EvlogLogger>
 
 /**
  * The totals a request's or a task's Galaxy calls add up to, written under
@@ -76,19 +76,26 @@ function callsIn(logger: EvlogLoggerService): GalaxyCallsFields {
 }
 
 /**
- * Reads the running totals back, adds what this call settled, and writes the
- * whole object in one synchronous step: `set()` replaces a scalar, so writing
- * only what changed would keep the totals at their first value, and the one
- * step is what keeps two calls that settle at once from reading the same
- * running total and dropping one of the two.
+ * Reads the running totals back, lets `update` add what settled, and writes
+ * the whole object in one synchronous step: `set()` replaces a scalar, so
+ * writing only what changed would keep the totals at their first value, and
+ * the one step is what keeps two recordings that settle at once from reading
+ * the same running total and dropping one of the two.
+ */
+function writeCalls(logger: EvlogLoggerService, update: (calls: GalaxyCallsFields) => GalaxyCallsFields): void {
+  logger.set({ galaxy: { calls: update(callsIn(logger)) } })
+}
+
+/**
+ * The Effect a recording runs: it finds the unit of work's logger — with none
+ * in context it does nothing, so standalone blendtype behaves as before (ADR
+ * 0010) — and writes through `writeCalls`.
  */
 function updateCalls(update: (calls: GalaxyCallsFields) => GalaxyCallsFields): Effect.Effect<void> {
   return Effect.flatMap(Effect.serviceOption(EvlogLogger), logger =>
     Option.isNone(logger)
       ? Effect.void
-      : Effect.sync(() => {
-          logger.value.set({ galaxy: { calls: update(callsIn(logger.value)) } })
-        }))
+      : Effect.sync(() => writeCalls(logger.value, update)))
 }
 
 /**
@@ -125,6 +132,18 @@ export function recordGalaxyRetry(): Effect.Effect<void> {
     retries: previous.retries + 1,
     statuses: { ...previous.statuses },
   }))
+}
+
+/**
+ * Records one more call the config's `callTimeoutMs` cut short, under
+ * `galaxy.calls`, for a streamed body whose stall timer fired inside the
+ * stream's `pull` — outside Effect, so the caller hands the logger
+ * `galaxyStreamCall` captured. It records only that: the attempt already
+ * settled at its headers, which `galaxyCall` counted, so a stall adds to
+ * `timeouts` and to nothing else.
+ */
+export function recordBodyTimeout(logger: EvlogLoggerService): void {
+  writeCalls(logger, previous => ({ ...previous, timeouts: previous.timeouts + 1, statuses: { ...previous.statuses } }))
 }
 
 /**

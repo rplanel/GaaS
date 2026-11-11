@@ -155,6 +155,59 @@ describe('galaxy.calls', () => {
     })
   })
 
+  it('keeps a timed-out attempt\'s received statuses', async () => {
+    // The GET's 503 was counted by the hook before ofetch's own retry hung;
+    // the attempt `callTimeoutMs` cut keeps what it received (M1) — the 503
+    // did happen, whatever became of the retry.
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++
+      return calls === 1 ? answer(503) : new Promise<Response>(() => {})
+    }))
+    const logger = createRequestLogger()
+
+    await expect(runTracked(getVersionEffect, logger, 50))
+      .rejects
+      .toThrow(/did not answer within 50 ms/)
+
+    expect(callsOf(emittedEvent(logger))).toEqual({
+      count: 1,
+      retries: 0,
+      timeouts: 1,
+      totalMs: expect.any(Number),
+      slowestMs: expect.any(Number),
+      statuses: { 503: 1 },
+    })
+  })
+
+  it('adds a timed-out call to the totals the next call keeps', async () => {
+    // The next call reads the totals back and writes them whole, so the
+    // timeout's one must survive it (M2): a recording that started the totals
+    // from zero would report no timeout at all.
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++
+      return calls === 1 ? new Promise<Response>(() => {}) : answer(200)
+    }))
+    const logger = createRequestLogger()
+
+    const version = await runTracked(
+      Effect.andThen(Effect.ignore(getVersionEffect), getVersionEffect),
+      logger,
+      50,
+    )
+
+    expect(version).toEqual(mockGalaxyVersion)
+    expect(callsOf(emittedEvent(logger))).toEqual({
+      count: 2,
+      retries: 0,
+      timeouts: 1,
+      totalMs: expect.any(Number),
+      slowestMs: expect.any(Number),
+      statuses: { 200: 1 },
+    })
+  })
+
   it('counts the retries the schedule grants, and no more', async () => {
     stubFetch([503])
     const logger = createRequestLogger()

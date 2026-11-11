@@ -182,6 +182,7 @@ describe('a dataset download read in a scope', () => {
     const galaxy = stallingDownload()
     const readerBudgetMs = 50
     let read: Promise<{ chunks: Uint8Array[], error?: unknown }> | undefined
+    const logger = createRequestLogger()
 
     const outcome = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const stream = yield* downloadDatasetStreamEffect('hid', 'did')
@@ -190,6 +191,7 @@ describe('a dataset download read in a scope', () => {
     })).pipe(
       Effect.provide(galaxy.layer),
       Effect.provide(withCallLimit()),
+      Effect.provideService(EvlogLogger, logger),
       Effect.timeout(readerBudgetMs),
       Effect.result,
     ))
@@ -201,6 +203,9 @@ describe('a dataset download read in a scope', () => {
     // too: its read fails instead of waiting for a body that may still come.
     const { error } = await read!
     expect(error).toBeInstanceOf(HistoryError)
+    // An interruption is not a timeout: the abort the scope's close brought
+    // is not the stall timer's `TimeoutError`, so no timeout is recorded.
+    expect(logger.emit() as Record<string, unknown>).toHaveProperty('galaxy.calls.timeouts', 0)
   })
 
   it('leaves the request alone until the scope closes, so the stream can be read', async () => {
@@ -313,6 +318,55 @@ describe('against a real HTTP server', () => {
         count: 2,
         retries: 0,
         timeouts: 0,
+        totalMs: expect.any(Number),
+        slowestMs: expect.any(Number),
+        statuses: { 200: 2 },
+      })
+    }
+    finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  it('counts a stalled body under timeouts, its headers already counted', async () => {
+    const server = createServer((request, response) => {
+      if (request.url?.endsWith('/display')) {
+        response.writeHead(200, { 'content-type': 'application/octet-stream' })
+        // One chunk, then silence, with the connection held open.
+        response.write(new Uint8Array([1, 2, 3]))
+        return
+      }
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(mockGalaxyDataset))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const { port } = server.address() as AddressInfo
+
+    try {
+      const logger = createRequestLogger()
+      // The stream is read inside the scope: closing it aborts the request,
+      // so a read left until after the scope has closed loses its body.
+      const read = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const stream = yield* downloadDatasetStreamEffect('hid', 'did')
+        return yield* Effect.promise(() => readAll(stream as ReadableStream<Uint8Array>))
+      })).pipe(
+        Effect.provide(makeGalaxyLayer({ apiKey: 'test-key', url: `http://127.0.0.1:${port}`, callTimeoutMs })),
+        Effect.provideService(EvlogLogger, logger),
+        Effect.timeout(attemptLimitMs),
+      ))
+
+      expect(read.error).toBeInstanceOf(HistoryError)
+      expect(Cause.isTimeoutError((read.error as HistoryError).cause)).toBe(true)
+
+      // The stall adds to `timeouts` and to nothing else: the attempt
+      // already settled at its headers, which the call counted, so `count`
+      // and `statuses` are the description's and the display's.
+      expect(logger.emit() as Record<string, unknown>).toHaveProperty('galaxy.calls', {
+        count: 2,
+        retries: 0,
+        timeouts: 1,
         totalMs: expect.any(Number),
         slowestMs: expect.any(Number),
         statuses: { 200: 2 },
