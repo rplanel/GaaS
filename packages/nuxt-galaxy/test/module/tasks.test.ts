@@ -92,7 +92,31 @@ describe('module task registration', () => {
     expect(nitro.experimental?.tasks).toBe(true)
   })
 
-  it('rejects non-positive syncBackoffMaxSeconds', async () => {
-    await expect(loadModuleConfig({ syncBackoffMaxSeconds: 0 })).rejects.toThrow('syncBackoffMaxSeconds must be positive')
+  it('rejects a syncBackoffMaxSeconds below one tick of the schedule', async () => {
+    // A cap below the tick caps nothing: a failing analysis would be due
+    // again on the very next tick — the bug #240 fixes.
+    await expect(loadModuleConfig({ syncBackoffMaxSeconds: 1 })).rejects.toThrow('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule')
+  })
+
+  it('rejects a non-finite syncBackoffMaxSeconds', async () => {
+    // `Infinity` never caps the doubling: once the failures pile up the
+    // delay leaves Date's range and the backoff write itself throws.
+    await expect(loadModuleConfig({ syncBackoffMaxSeconds: Number.POSITIVE_INFINITY })).rejects.toThrow('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule')
+  })
+
+  it('accepts a syncBackoffMaxSeconds of exactly one tick', async () => {
+    // The tick is the floor: one tick is the smallest cap that still caps
+    // something — a failure waits at least it, so none is due on the
+    // next tick.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncBackoffMaxSeconds: 30 } })
+    expect(sync.backoffMaxSeconds).toBe(30)
+  })
+
+  it('passes an app-set syncBackoffMaxSeconds into the runtime config', async () => {
+    // The task reads the cap from `galaxy.sync`, so an app's own value
+    // must reach it (R1 of the !263 review): nothing else would notice
+    // the module hardcoding its default here.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncBackoffMaxSeconds: 120 } })
+    expect(sync.backoffMaxSeconds).toBe(120)
   })
 })

@@ -20,14 +20,18 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
  * schedule, registered in `src/module.ts`. The two must move together — a
  * backoff shorter than the tick delays nothing.
  */
-const SYNC_BACKOFF_BASE_MS = 30_000
+export const SYNC_BACKOFF_BASE_MS = 30_000
 
 export interface SyncConfig {
   lockTtlSeconds: number
   batchSize: number
   /** One analysis's time limit, in seconds (#238): refused by setup unless below `lockTtlSeconds`. */
   analysisTimeoutSeconds: number
-  /** The saved backoff's cap, in seconds (#240): refused by setup unless positive. */
+  /**
+   * The saved backoff's cap, in seconds (#240): refused by setup — and by
+   * the task at runtime, where `NUXT_GALAXY_SYNC_*` can override it —
+   * unless finite and at least one tick of the schedule.
+   */
   backoffMaxSeconds: number
 }
 

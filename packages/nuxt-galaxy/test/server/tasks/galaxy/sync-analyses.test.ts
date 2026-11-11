@@ -37,6 +37,7 @@ vi.mock('../../../../src/runtime/server/utils/galaxy.js', () => ({
 }))
 
 vi.mock('../../../../src/runtime/server/utils/grizzle/sync/analysis.js', () => ({
+  SYNC_BACKOFF_BASE_MS: 30_000,
   syncAnalysisEffect: mockSyncAnalysisEffect,
 }))
 
@@ -489,6 +490,65 @@ describe('galaxy:sync-analyses task', () => {
       errors: [{
         analysisId: null,
         message: expect.stringContaining('must both be positive'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('refuses to run when a runtime override makes the backoff cap too small', async () => {
+    // Setup refuses a cap below one tick, but `NUXT_GALAXY_SYNC_*` can
+    // override it at runtime: a small cap leaves a failing analysis due
+    // on every tick again — the bug #240 fixes. The run refuses to start.
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: 1,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncBackoffMaxSeconds'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('refuses to run when a runtime override is not a number', async () => {
+    // `NUXT_GALAXY_SYNC_BACKOFF_MAX_SECONDS=10m` reaches the task as a
+    // string Nitro's `destr` did not coerce, so the delay is `NaN` and
+    // the failure handler's own `toISOString` throws: no backoff, no
+    // spent request. The run refuses to start instead (#240).
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: '10m',
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncBackoffMaxSeconds'),
       }],
     })
     expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()

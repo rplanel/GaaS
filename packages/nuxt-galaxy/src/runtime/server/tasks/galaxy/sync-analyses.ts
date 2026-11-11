@@ -7,7 +7,7 @@ import { defineTask } from 'nitropack/runtime/task'
 import { runTaskEffect } from '../../utils/evlog-effect'
 import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
-import { syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
+import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
 import { registerTaskRun } from '../../utils/taskRunRegistry'
 
@@ -67,6 +67,23 @@ export default defineTask({
       taskLog.error(message, {
         callTimeoutSeconds: syncConfig.callTimeoutSeconds,
         analysisTimeoutSeconds: syncConfig.analysisTimeoutSeconds,
+      })
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      return { result }
+    }
+
+    // Setup also refused a backoff cap below one tick, but the same
+    // override can bring one back — or hand the task a value Nitro's
+    // `destr` did not coerce, like `'10m'`, which makes the delay `NaN`:
+    // the failure handler's own `toISOString` would throw, so a failing
+    // analysis would save no backoff and never spend its request. A small
+    // cap caps nothing, which is the bug #240 fixes. The run refuses to
+    // start instead (#240).
+    if (!(Number.isFinite(syncConfig.backoffMaxSeconds) && syncConfig.backoffMaxSeconds * 1000 >= SYNC_BACKOFF_BASE_MS)) {
+      const message = `Refusing to run: syncBackoffMaxSeconds (${syncConfig.backoffMaxSeconds}s) must be finite and at least one tick of the sync schedule (${SYNC_BACKOFF_BASE_MS / 1000}s)`
+      taskLog.error(message, {
+        backoffMaxSeconds: syncConfig.backoffMaxSeconds,
       })
       const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
       taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })

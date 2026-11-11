@@ -167,9 +167,11 @@ export interface ModuleOptions {
    * Cap, in seconds, on the backoff a failed sync saves before its
    * analysis is due again (#240). Every failure backs off: the delay
    * starts at one tick of the sync schedule (30 s) and doubles with each
-   * successive failure, capped here. A successful sync resets the backoff,
-   * and a Sync asked for from the analysis page is due on the next tick
-   * whatever the backoff says (#237).
+   * successive failure, capped here. The cap must stay at or above one
+   * tick, and finite — refused by setup otherwise, since a smaller cap
+   * would leave a failing analysis due on every tick. A successful sync
+   * resets the backoff, and a Sync asked for from the analysis page is due
+   * on the next tick whatever the backoff says (#237).
    * @default 600
    * @type number
    */
@@ -265,8 +267,15 @@ export default defineNuxtModule<ModuleOptions>({
       throw new Error('syncAnalysisTimeoutSeconds must be below syncLockTtlSeconds')
     if (!(syncCallTimeoutSeconds <= syncAnalysisTimeoutSeconds))
       throw new Error('syncCallTimeoutSeconds must not exceed syncAnalysisTimeoutSeconds')
-    if (!(syncBackoffMaxSeconds > 0))
-      throw new Error('syncBackoffMaxSeconds must be positive')
+    // One tick of the schedule is the cap's floor: a cap below it caps
+    // nothing, and a failing analysis is due again on the very next tick —
+    // the bug #240 fixes. A non-finite cap never caps the doubling, and
+    // once the failures pile up the delay leaves `Date`'s range, throwing
+    // inside the failure handler itself. The 30 is `SYNC_BACKOFF_BASE_MS`
+    // in the sync, and the cron that registers the tick names it too:
+    // change them together.
+    if (!(Number.isFinite(syncBackoffMaxSeconds) && syncBackoffMaxSeconds >= 30))
+      throw new Error('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule (30 s)')
 
     const _resolvedLogs = logOptions.resolveLogOptions(nuxt.options.dev, moduleOptions.logs)
 

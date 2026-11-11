@@ -163,8 +163,8 @@ export function syncJobEffect(
         ),
         Effect.mapError(error =>
           // The cause rides along: a timed-out Galaxy call keeps its
-          // `TimeoutError` under the domain error, and the backoff
-          // decision walks that chain (#238).
+          // `TimeoutError` under the domain error, which is how the sync
+          // contract describes a timed-out call (#238).
           new SyncJobError({
             message: `Failed to fetch job from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
             cause: error,
