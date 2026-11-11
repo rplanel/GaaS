@@ -14,8 +14,8 @@ import { drainPlugin, initLogger } from 'evlog'
  * `sampling`/`silent`/`stringify`/`dev` included, since `initLogger` assigns
  * each field unconditionally. The slot key and the extraction are evlog
  * internals; the catalog pins evlog to the exact version they hold for, and
- * the upstream issue against evlog asks for a public channel for a
- * module-contributed drain to replace this.
+ * the follow-up this MR asks for — an upstream issue against evlog, a public
+ * channel for a module-contributed drain — would replace this.
  */
 const EVLOG_FILE_CONFIG_SLOT = 'evlog.config.file'
 

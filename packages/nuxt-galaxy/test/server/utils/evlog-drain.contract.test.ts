@@ -97,7 +97,14 @@ describe('the real evlog nitro plugin carries the injected file drain', () => {
 
   it('writes a task event to the file once, next to an app-configured drain', async () => {
     const appDrain = vi.fn()
-    slotOwner[SLOT] = { service: 'my-app', drain: appDrain }
+    const appPluginDrain = vi.fn()
+    // An `evlog.config.ts` can declare its own `drain` and its own `plugins`;
+    // both must keep receiving events next to the injected file drain.
+    slotOwner[SLOT] = {
+      service: 'my-app',
+      drain: appDrain,
+      plugins: [{ name: 'app-plugin', drain: appPluginDrain }],
+    }
 
     await runPluginLoop(fakeNitroApp())
 
@@ -111,6 +118,8 @@ describe('the real evlog nitro plugin carries the injected file drain', () => {
     expect(event.requestId).toBe('contract-task-1')
     expect(appDrain).toHaveBeenCalledTimes(1)
     expect(appDrain.mock.calls[0]?.[0]).toMatchObject({ event: { requestId: 'contract-task-1' } })
+    expect(appPluginDrain).toHaveBeenCalledTimes(1)
+    expect(appPluginDrain.mock.calls[0]?.[0]).toMatchObject({ event: { requestId: 'contract-task-1' } })
   })
 
   it('writes a task event to the file when the app has no evlog config', async () => {

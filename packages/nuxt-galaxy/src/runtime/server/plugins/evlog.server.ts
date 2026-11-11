@@ -17,8 +17,8 @@ export default defineNitroPlugin(() => {
   // standalone logger (the sync task's) drains only through that global
   // state. The fs drain therefore goes into evlog's file-config slot, which
   // evlog's plugin reads and carries into its own initLogger through
-  // `evlogFileConfigPlugins()`: one initLogger call in total, the fully
-  // merged config applied with the drain in it, and the app's own
+  // `evlogFileConfigPlugins()` — the last call, applying the fully merged
+  // config with the drain in it, and the app's own
   // `evlog.config.ts` settings untouched. The request-side `evlog:drain`
   // hook is gone with it: the runner drains request events too, and both
   // paths firing would write each request event to the file twice.

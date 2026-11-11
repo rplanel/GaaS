@@ -53,6 +53,16 @@ describe('injectEvlogFileDrain', () => {
     expect(slotValue()).toEqual({ service: 'my-app', drain: appDrain, plugins: [{ name: 'nuxt-galaxy-file', drain }] })
   })
 
+  it('keeps the plugins an app config already declares', () => {
+    const appPlugin = { name: 'app-plugin', drain: vi.fn() }
+    ;(globalThis as unknown as Record<symbol, unknown>)[SLOT] = { service: 'my-app', plugins: [appPlugin] }
+
+    const drain = vi.fn()
+    injectEvlogFileDrain(drain)
+
+    expect(slotValue()).toEqual({ service: 'my-app', plugins: [appPlugin, { name: 'nuxt-galaxy-file', drain }] })
+  })
+
   it('replaces its own earlier entry instead of stacking one per injection', () => {
     injectEvlogFileDrain(vi.fn())
 
@@ -94,6 +104,22 @@ describe('initEvlogFileDrain', () => {
 
     expect(mockInitLogger).toHaveBeenCalledWith({
       enabled: true,
+      env: undefined,
+      pretty: undefined,
+      minLevel: undefined,
+      redact: undefined,
+      drain,
+    })
+  })
+
+  it('passes an explicit enabled: false through to initLogger', () => {
+    mockUseRuntimeConfig.mockReturnValue({ evlog: { enabled: false } })
+    const drain = vi.fn()
+
+    initEvlogFileDrain(drain)
+
+    expect(mockInitLogger).toHaveBeenCalledWith({
+      enabled: false,
       env: undefined,
       pretty: undefined,
       minLevel: undefined,
