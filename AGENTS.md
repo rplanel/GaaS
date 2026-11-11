@@ -4,7 +4,7 @@ GaaS (Galaxy as a Service) lets users run Galaxy workflows through a web applica
 
 ## Orientation
 
-- **Packages, and the direction they depend in:** `@gaas/ui` (`packages/ui`, a Nuxt layer) → `nuxt-galaxy` (`packages/nuxt-galaxy`, a Nuxt module) → `blendtype` (`packages/blendtype`, the Galaxy API client). An import goes rightward only. `blendtype` is published on its own and imports neither Nuxt nor evlog.
+- **Packages, and the direction they depend in:** `@gaas/ui` (`packages/ui`, a Nuxt layer) → `nuxt-galaxy` (`packages/nuxt-galaxy`, a Nuxt module) → `blendtype` (`packages/blendtype`, the Galaxy API client). An import goes rightward only. `blendtype` is published on its own and imports no Nuxt.
 - **Also in the workspace:** `docs/` (the documentation site, `@gaas/docs`) and `playground/` (a test app, `gaas-playground`).
 - **gaas-cli** (`packages/gaas-cli`) is a Python project managed with uv. It sits outside the pnpm workspace, and no `pnpm` command reaches it.
 - **Each package has its own `AGENTS.md`.** Read it before working in that package.
@@ -58,9 +58,13 @@ Quick orientation:
 **Never log secrets** — passwords, tokens, API keys such as `GALAXY_API_KEY` and Supabase service keys, full card numbers, session JWTs, or user tokens. Redaction is enabled in production, but choosing safe fields is the first line of defense.
 <!-- evlog:end -->
 
-`blendtype` is the exception: it is published on its own and never imports
-evlog. It logs through `Effect.log*` with `Effect.annotateLogs`, which
-`runGalaxyEffect` / `runTaskEffect` route to evlog like any Effect program.
+`blendtype` writes its own Galaxy-call counters and TUS-upload fields onto the
+wide event from the inside: it depends on evlog (ADR 0010) for
+`evlog/effect`'s `set()` and `EvlogLogger`, so the fields land once, on the
+same request or task event as everyone else's. Its lines still go through
+`Effect.log*` with `Effect.annotateLogs`, which `runGalaxyEffect` /
+`runTaskEffect` route to evlog like any Effect program. With no
+`EvlogLogger` in context — standalone blendtype — nothing is written.
 
 ## Other projects' source
 

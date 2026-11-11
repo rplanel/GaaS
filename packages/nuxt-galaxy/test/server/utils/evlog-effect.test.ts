@@ -487,11 +487,12 @@ describe('the cause of an Effect log', () => {
   })
 })
 
-// blendtype logs through Effect's own logger with `Effect.annotateLogs`, and
-// never imports evlog (#245). The bridge that replaces Effect's default logger
-// is what puts those lines on the same wide event as everything else the
-// request or the task wrote. From #250 the annotations land flat on the event,
-// as everything else's do.
+// blendtype logs through Effect's own logger with `Effect.annotateLogs`; since
+// ADR 0010 it also depends on evlog, writing the wide event's Galaxy totals
+// (`galaxy.calls`, `galaxy.upload`) itself. The bridge that replaces Effect's
+// default logger is what puts its lines on the same wide event as everything
+// else the request or the task wrote. From #250 the annotations land flat on
+// the event, as everything else's do.
 describe('a blendtype log line', () => {
   const galaxy = Layer.succeed(GalaxyFetch, (async () => ({})) as unknown as GalaxyFetch['Service'])
   const failingGalaxy = Layer.succeed(GalaxyFetch, (async () => {

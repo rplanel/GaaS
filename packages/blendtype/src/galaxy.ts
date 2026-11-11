@@ -4,7 +4,8 @@ import { Context, Data, Effect, Layer, Schedule } from 'effect'
 import { $fetch } from 'ofetch'
 import { BlendTypeConfig, makeConfigLayer, NoConfigError } from './config'
 import { extractStatusCode, formatErrorMessage, GalaxyApiError } from './errors'
-import { galaxyCall } from './galaxyCall'
+import { galaxyCall, trackCallStatus } from './galaxyCall'
+import { recordGalaxyRetry } from './wideEvent'
 
 /**
  * GalaxyFetch is a service that provides a fetch function that is configured with the Galaxy API key.
@@ -44,14 +45,14 @@ export class GalaxyFetch extends Context.Service<
           message: 'Galaxy URL and API key are not configured. Set GALAXY_URL and GALAXY_API_KEY environment variables or pass them in the config.',
         }))
       }
-      return $fetch.create({
+      return trackCallStatus($fetch.create({
         headers: {
           'x-api-key': apiKey,
           'accept': 'application/json, text/plain, */*',
           'Content-Type': 'application/json',
         },
         baseURL: url,
-      })
+      }))
     }),
   )
 }
@@ -138,7 +139,17 @@ export function withRetry<A, E, R>(
   return effect.pipe(
     Effect.retry({
       schedule: defaultRetryPolicy,
-      while: error => isRetryableError(error),
+      // The predicate runs only when the schedule still continues, so the
+      // final failure grants no extra retry, and a failure the schedule never
+      // offers a retry for records none. The count goes onto the wide event's
+      // `galaxy.calls` (ADR 0010); with no `EvlogLogger` in context it is
+      // written nowhere and the retry happens as before.
+      while: (error) => {
+        if (!isRetryableError(error)) {
+          return false
+        }
+        return recordGalaxyRetry().pipe(Effect.as(true))
+      },
     }),
   )
 }
