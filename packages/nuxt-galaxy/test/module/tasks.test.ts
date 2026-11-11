@@ -40,14 +40,15 @@ describe('module task registration', () => {
 
   it('gives the sync the decided defaults when the app sets none of them', async () => {
     // The lease, the batch and the two limits are decisions of #238, the
-    // backoff cap of #240, and the module is where they come from when
-    // the app sets none (R6 of the !255 first review): a runtime config
-    // read straight from the fixture, which asks for no sync options of
-    // its own.
+    // concurrency of #239, the backoff cap of #240, and the module is
+    // where they come from when the app sets none (R6 of the !255 first
+    // review): a runtime config read straight from the fixture, which
+    // asks for no sync options of its own.
     const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync)
     expect(sync).toEqual({
       lockTtlSeconds: 420,
       batchSize: 20,
+      concurrency: 4,
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
       backoffMaxSeconds: 600,
@@ -61,6 +62,40 @@ describe('module task registration', () => {
 
   it('rejects non-positive syncBatchSize', async () => {
     await expect(loadModuleConfig({ syncBatchSize: 0 })).rejects.toThrow('syncBatchSize must be positive')
+  })
+
+  it('rejects a syncConcurrency below 1', async () => {
+    // #239: a page asked to run no syncs at once, or a negative number of
+    // them, has no meaning.
+    await expect(loadModuleConfig({ syncConcurrency: 0 })).rejects.toThrow('syncConcurrency must be an integer of at least 1')
+  })
+
+  it('rejects a non-integer syncConcurrency', async () => {
+    // #239: 2.5 syncs at once is no number of fibers.
+    await expect(loadModuleConfig({ syncConcurrency: 1.5 })).rejects.toThrow('syncConcurrency must be an integer of at least 1')
+  })
+
+  it('accepts a syncConcurrency of 1, the sequential setting', async () => {
+    // R3 of !264's first review: the issue asks for an integer of at
+    // least 1, so 1 — one sync at a time, on purpose — must load, not
+    // only the non-1 values be refused.
+    const nitro = await loadModuleConfig({ syncConcurrency: 1 })
+    expect(nitro.experimental?.tasks).toBe(true)
+  })
+
+  it('reads the app\'s syncConcurrency into the runtime config the task reads', async () => {
+    // R2 of !264's first review: without the option reaching the runtime
+    // config, an app that asks for 8 at a time still gets the default 4
+    // and no test says so.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncConcurrency: 8 } })
+    expect(sync).toEqual({
+      lockTtlSeconds: 420,
+      batchSize: 20,
+      concurrency: 8,
+      callTimeoutSeconds: 60,
+      analysisTimeoutSeconds: 300,
+      backoffMaxSeconds: 600,
+    })
   })
 
   it('rejects non-positive syncLockTtlSeconds', async () => {

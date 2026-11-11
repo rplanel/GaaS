@@ -20,6 +20,7 @@ const galaxyInvocationId = 'galaxy-invocation-1'
 const syncConfig = {
   lockTtlSeconds: 420,
   batchSize: 20,
+  concurrency: 4,
   analysisTimeoutSeconds: 300,
   backoffMaxSeconds: 600,
 }

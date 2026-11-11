@@ -317,6 +317,7 @@ The canonical Galaxy analysis sync path logs only the following field categories
 - **Scalar identifiers** (string or `null` when unknown): `analysisId`, `ownerId`, `galaxyInvocationId`, `historyId`, `jobId`, `datasetId`.
 - **States and outcomes**: `state`, `isSync`, `derivedOutcome`.
 - **Counts**: `synced`, `failed`, `skipped`, `steps`, `rowCount`.
+- **Paging scalars** (the batch's page query, #239): `afterId` (the last analysis `id` the page before it returned, numeric), `pageSize`, and `errorMessage` (`null` or a short sanitized string, truncated to 500 characters).
 - **Galaxy totals** (ADR 0010, written by blendtype itself): `galaxy.calls` — `count`, `retries`, `timeouts`, `totalMs`, `slowestMs`, `statuses` per code — and `galaxy.upload` — `sessionId`, `bytes`, `retries`, `durationMs`. Aggregate numbers and short identifiers only, never a raw Galaxy response.
 - **Flags**: `interrupted` (boolean).
 - **Config scalars** (a task's refusal to run, in seconds): `lockTtlSeconds`, `callTimeoutSeconds`, `analysisTimeoutSeconds`.

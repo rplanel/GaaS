@@ -657,8 +657,8 @@ describe('sync-flow integration', () => {
       next_sync_at: null,
       sync_requested_at: null,
     }
-    // The lock answers, one per attempt in take-up order — rows 1, 2, the
-    // lock-held 5, then 4, whose null `next_sync_at` sorts last — with the
+    // The lock answers, one per attempt in take-up order — the page takes
+    // the rows up by `id` (#239): 1, 2, 4, then the lock-held 5 — with the
     // timestamp the real `acquire_sync_lock` answers, and a null for the
     // held one.
     const lockGrantedAt = new Date().toISOString()
@@ -674,8 +674,8 @@ describe('sync-flow integration', () => {
         rpc: [
           { data: lockGrantedAt, error: null },
           { data: lockGrantedAt, error: null },
-          { data: null, error: null },
           { data: lockGrantedAt, error: null },
+          { data: null, error: null },
         ],
       },
     )

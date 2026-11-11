@@ -161,6 +161,7 @@ const LOCKED_AT = '2026-11-09T09:15:29.123456+00:00'
 const defaultSyncConfig = {
   lockTtlSeconds: 420,
   batchSize: 20,
+  concurrency: 4,
   analysisTimeoutSeconds: 300,
   backoffMaxSeconds: 600,
 }

@@ -46,6 +46,7 @@ const mockGalaxyLayer = Layer.succeed(GalaxyFetch, (async () => ({})) as any)
 const defaultSyncConfig = {
   lockTtlSeconds: 420,
   batchSize: 20,
+  concurrency: 4,
   callTimeoutSeconds: 60,
   analysisTimeoutSeconds: 300,
   backoffMaxSeconds: 600,
@@ -75,9 +76,10 @@ function createMockSupabaseForTask(config: MockSupabaseTaskConfig = {}) {
     select: vi.fn((columns: string) => recordCall('select', columns)),
     eq: vi.fn((column: string, value: unknown) => recordCall('eq', column, value)),
     or: vi.fn((filter: string) => recordCall('or', filter)),
+    gt: vi.fn((column: string, value: unknown) => recordCall('gt', column, value)),
     order: vi.fn((column: string, options?: unknown) => recordCall('order', column, options)),
-    range: vi.fn((from: number, to: number) => {
-      recordCall('range', from, to)
+    limit: vi.fn((count: number) => {
+      recordCall('limit', count)
       const result = config.pageResults?.[pageCallCount++] ?? { data: [], error: null }
       return {
         then: (resolve: (v: unknown) => unknown) => Promise.resolve(resolve(result)),
@@ -187,32 +189,205 @@ describe('galaxy:sync-analyses task', () => {
   })
 
   it('pages through pending analyses when no analysisId is provided', async () => {
+    // A full first page and an empty second one, so the keyset cursor's
+    // move is pinned: the second page starts after the last `id` the
+    // first returned (#239).
+    const fullPage = Array.from({ length: defaultSyncConfig.batchSize }, (_, i) => ({
+      id: i + 1,
+      owner_id: `owner-${i + 1}`,
+    }))
+    const { mockClient, calls } = createMockSupabaseForTask({
+      pageResults: [
+        { data: fullPage, error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect.mockReturnValue(Effect.void)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: defaultSyncConfig.batchSize, failed: 0, skipped: 0, errors: [] })
+    // Keyset paging (#239): a page starts after the last `id` the page
+    // before it returned, so an analysis that stops being due mid-run
+    // shifts no other row out of reach.
+    expect(calls.gt).toEqual([['id', 0], ['id', defaultSyncConfig.batchSize]])
+    expect(calls.order).toContainEqual(['id', { ascending: true }])
+    expect(calls.limit).toEqual([[defaultSyncConfig.batchSize], [defaultSyncConfig.batchSize]])
+    // No offset paging anywhere.
+    expect(calls.range).toBeUndefined()
+    // #237: a row with a stored sync request is due whatever its is_sync,
+    // state or next_sync_at say, so `sync_requested_at.not.is.null` heads
+    // both groups.
+    expect(calls.or).toContainEqual(['sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'])
+    expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
+    expect(mockSyncAnalysisEffect).toHaveBeenCalledTimes(defaultSyncConfig.batchSize)
+    expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(1, 'owner-1', mockClient, mockGalaxyLayer, defaultSyncConfig)
+    expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(defaultSyncConfig.batchSize, `owner-${defaultSyncConfig.batchSize}`, mockClient, mockGalaxyLayer, defaultSyncConfig)
+  })
+
+  it('ends the run on a page shorter than the batch size', async () => {
+    // R4 of !264's first review: a short page is the last one. Code that
+    // paged on while a page came back non-empty would send every run of
+    // fewer due analyses than one page after one more page query, and no
+    // test said so.
     const { mockClient, calls } = createMockSupabaseForTask({
       pageResults: [
         { data: [{ id: 1, owner_id: 'owner-1' }, { id: 2, owner_id: 'owner-2' }], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    mockSyncAnalysisEffect.mockReturnValue(Effect.void)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: 2, failed: 0, skipped: 0, errors: [] })
+    // One page query only: 2 rows is shorter than the batch size of 20,
+    // so the loop ended on the page itself, not on an empty page after
+    // it.
+    expect(calls.limit).toHaveLength(1)
+    expect(calls.gt).toEqual([['id', 0]])
+  })
+
+  it('debug-logs its paging scalars, with the error message cut at 500 characters', async () => {
+    // R5 of !264's first review: LOGGING-SPEC's sync trace allowlist lets
+    // the page query's debug line carry `afterId`, `pageSize` and a
+    // `errorMessage` truncated to 500 — a whole PostgREST error must not
+    // reach the log.
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [{ data: null, error: { message: 'x'.repeat(2000) } }],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    // The run counts the failed page, with its own 500-character cut of
+    // the same message.
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 1,
+      skipped: 0,
+      errors: [{ analysisId: null, message: 'x'.repeat(500) }],
+    })
+    // The debug line carries the paging scalars inside its message: v4's
+    // `logDebug` takes variadic message parts, and the evlog bridge
+    // joins them into one string.
+    const debug = mockCreateRequestLogger.mock.results[0]!.value.debug
+    expect(debug).toHaveBeenCalledWith(
+      `page query {"afterId":0,"pageSize":${defaultSyncConfig.batchSize},"rowCount":0,"errorMessage":"${'x'.repeat(500)}"}`,
+      expect.objectContaining({ effectSpans: [] }),
+    )
+  })
+
+  it('runs a page\'s syncs at the same time, up to syncConcurrency', async () => {
+    // #239: the slow syncs of one page are in flight at once, so one slow
+    // analysis delays none of its own page. The pages themselves still
+    // run one at a time, each waiting for its slowest sync before the
+    // next page is fetched — the forEach-per-page design the issue
+    // prescribed, documented on the sync contract page (R6 of !264's
+    // first review).
+    const rows = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, owner_id: `owner-${i + 1}` }))
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: rows, error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    let inFlight = 0
+    let maxInFlight = 0
+    mockSyncAnalysisEffect.mockImplementation(() =>
+      Effect.sync(() => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+      }).pipe(
+        Effect.flatMap(() => Effect.sleep(30)),
+        Effect.andThen(Effect.sync(() => {
+          inFlight--
+        })),
+      ))
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: 4, failed: 0, skipped: 0, errors: [] })
+    expect(maxInFlight).toBe(4)
+  })
+
+  it('runs no more syncs at once than syncConcurrency', async () => {
+    // R1 of !264's first review: six rows against a concurrency of 2 pin
+    // the cap. Code that ignored the option — `'unbounded'` above all —
+    // would put all six in flight at once, and the test above, with as
+    // many rows as the default cap, cannot tell.
+    const rows = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, owner_id: `owner-${i + 1}` }))
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: rows, error: null },
+        { data: [], error: null },
+      ],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          concurrency: 2,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+    let inFlight = 0
+    let maxInFlight = 0
+    mockSyncAnalysisEffect.mockImplementation(() =>
+      Effect.sync(() => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+      }).pipe(
+        Effect.flatMap(() => Effect.sleep(30)),
+        Effect.andThen(Effect.sync(() => {
+          inFlight--
+        })),
+      ))
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: 6, failed: 0, skipped: 0, errors: [] })
+    expect(maxInFlight).toBe(2)
+  })
+
+  it('counts one failing sync without stopping the others of its page', async () => {
+    // #239: `forEach` stops at the first failure it sees, so each attempt
+    // settles its own outcome first and the page's other syncs — slow
+    // ones, already in flight when the failure lands — still finish.
+    const rows = [
+      { id: 1, owner_id: 'owner-1' },
+      { id: 2, owner_id: 'owner-2' },
+      { id: 3, owner_id: 'owner-3' },
+    ]
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [
+        { data: rows, error: null },
         { data: [], error: null },
       ],
     })
     mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
     mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
     mockSyncAnalysisEffect
-      .mockReturnValueOnce(Effect.void)
-      .mockReturnValueOnce(Effect.void)
+      .mockReturnValueOnce(Effect.fail(new Error('sync failed')))
+      .mockReturnValue(Effect.sleep(30).pipe(Effect.as(undefined)))
 
     const task = await loadTask()
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
 
-    expect(result.result).toEqual({ synced: 2, failed: 0, skipped: 0, errors: [] })
-    expect(calls.range).toHaveLength(1)
-    expect(calls.range?.[0]).toEqual([0, 19])
-    // #237: a row with a stored sync request is due whatever its is_sync,
-    // state or next_sync_at say, so `sync_requested_at.not.is.null` heads
-    // both groups.
-    expect(calls.or).toContainEqual(['sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'])
-    expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
-    expect(calls.order).toContainEqual(['next_sync_at', { ascending: true }])
-    expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(1, 'owner-1', mockClient, mockGalaxyLayer, defaultSyncConfig)
-    expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(2, 'owner-2', mockClient, mockGalaxyLayer, defaultSyncConfig)
+    expect(result.result).toEqual({ synced: 2, failed: 1, skipped: 0, errors: [{ analysisId: 1, message: 'sync failed' }] })
   })
 
   it('counts failures when syncAnalysisEffect fails', async () => {

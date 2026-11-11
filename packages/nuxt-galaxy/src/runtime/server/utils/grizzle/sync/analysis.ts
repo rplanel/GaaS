@@ -25,6 +25,11 @@ export const SYNC_BACKOFF_BASE_MS = 30_000
 export interface SyncConfig {
   lockTtlSeconds: number
   batchSize: number
+  /**
+   * How many analyses one batch page syncs at once (#239). The task's
+   * page loop reads it; the effect itself does not.
+   */
+  concurrency: number
   /** One analysis's time limit, in seconds (#238): refused by setup unless below `lockTtlSeconds`. */
   analysisTimeoutSeconds: number
   /**

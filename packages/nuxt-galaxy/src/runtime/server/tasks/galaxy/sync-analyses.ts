@@ -124,12 +124,22 @@ export default defineTask({
 
       const pageSize = syncConfig.batchSize
 
+      // How many analyses of one page the run syncs at once (#239).
+      // Unlike the limits above, a `NUXT_GALAXY_SYNC_CONCURRENCY` override
+      // that breaks it cannot fail an analysis or sync past a lease —
+      // Effect clamps anything below 1 back to one at a time — so the run
+      // does not refuse over it.
+      const concurrency = syncConfig.concurrency
+
       /**
        * One analysis's attempt, as one outcome the run counts. One run is
        * one attempt per analysis (#238): the in-run retry is gone, leaving
        * blendtype's per-call retry and the saved backoff. A lock held
        * elsewhere is a skip, not a failure — nothing was tried, so nothing
-       * needs a backoff.
+       * needs a backoff. The attempts of one page run concurrently, each
+       * in its own fiber with its own lock and timeout (#239), and each
+       * settles its own outcome here, so a `forEach` over them sees no
+       * failure and one analysis's failure stops none of the others.
        */
       const attemptOf = (analysisId: number, ownerId: string) =>
         syncAnalysisEffect(analysisId, ownerId, supabase, galaxyLayer as Layer.Layer<bt.GalaxyFetch>, syncConfig).pipe(
@@ -178,10 +188,15 @@ export default defineTask({
         return { ...counts, errors: [...counts.errors] }
       }
 
-      let offset = 0
-      let page
+      // Keyset paging (#239): the filter's rows leave it as they are
+      // synced, so an offset would start the next page past due analyses
+      // it has not read yet, and they would wait for a later run. The
+      // cursor is the last `id` a page returned, and an `id` never moves:
+      // the next page starts right after it.
+      let afterId = 0
+      let rows: Array<{ id: number, owner_id: string }> = []
       do {
-        page = yield* Effect.tryPromise(() =>
+        const page = yield* Effect.tryPromise(() =>
           supabase
             .schema('galaxy')
             .from('analyses')
@@ -191,14 +206,15 @@ export default defineTask({
             // `sync_requested_at.not.is.null` heads both groups.
             .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
             .or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${new Date().toISOString()}`)
-            .order('next_sync_at', { ascending: true })
-            .range(offset, offset + pageSize - 1),
+            .gt('id', afterId)
+            .order('id', { ascending: true })
+            .limit(pageSize),
         )
         yield* Effect.logDebug('page query', {
-          offset,
+          afterId,
           pageSize,
           rowCount: page.data?.length ?? 0,
-          errorMessage: page.error?.message ?? null,
+          errorMessage: page.error?.message?.slice(0, 500) ?? null,
         })
         if (page.error) {
           // The counts so far are the truth of this run, whatever the page
@@ -207,11 +223,16 @@ export default defineTask({
           counts.errors.push({ analysisId: null, message: page.error.message.slice(0, 500) })
           return { ...counts, failed: counts.failed + 1, errors: [...counts.errors] }
         }
-        for (const row of page.data || []) {
-          yield* attemptOf(row.id, row.owner_id)
+        rows = page.data ?? []
+        yield* Effect.forEach(
+          rows,
+          row => attemptOf(row.id, row.owner_id),
+          { concurrency, discard: true },
+        )
+        if (rows.length > 0) {
+          afterId = rows[rows.length - 1]!.id
         }
-        offset += pageSize
-      } while (page.data && page.data.length === pageSize)
+      } while (rows.length === pageSize)
 
       yield* Effect.logInfo('batch finished', { synced: counts.synced, failed: counts.failed, skipped: counts.skipped })
       return { ...counts, errors: [...counts.errors] }

@@ -142,6 +142,16 @@ export interface ModuleOptions {
   syncBatchSize?: number
 
   /**
+   * How many analyses one batch page syncs at once (#239). Each runs in
+   * its own fiber, with its own lock and time limits (#238). Galaxy copes
+   * with many connections; 4 is enough. An integer of at least 1,
+   * refused by setup otherwise.
+   * @default 4
+   * @type number
+   */
+  syncConcurrency?: number
+
+  /**
    * Time limit on one Galaxy call the sync makes, in seconds (#238). The
    * sync builds its Galaxy layer with `syncCallTimeoutSeconds × 1000` as
    * blendtype's `callTimeoutMs`; request handlers keep a layer with no
@@ -233,6 +243,7 @@ export default defineNuxtModule<ModuleOptions>({
     cache: { enabled: true, storage: { driver: 'memory' } },
     syncLockTtlSeconds: 420,
     syncBatchSize: 20,
+    syncConcurrency: 4,
     syncCallTimeoutSeconds: 60,
     syncAnalysisTimeoutSeconds: 300,
     syncBackoffMaxSeconds: 600,
@@ -244,6 +255,7 @@ export default defineNuxtModule<ModuleOptions>({
     const resolver = createResolver(import.meta.url)
 
     const syncBatchSize = moduleOptions.syncBatchSize ?? 20
+    const syncConcurrency = moduleOptions.syncConcurrency ?? 4
     const syncLockTtlSeconds = moduleOptions.syncLockTtlSeconds ?? 420
     const syncCallTimeoutSeconds = moduleOptions.syncCallTimeoutSeconds ?? 60
     const syncAnalysisTimeoutSeconds = moduleOptions.syncAnalysisTimeoutSeconds ?? 300
@@ -251,6 +263,10 @@ export default defineNuxtModule<ModuleOptions>({
 
     if (!(syncBatchSize > 0))
       throw new Error('syncBatchSize must be positive')
+    // The check is on the integer, not only the sign (#239): 2.5 syncs at
+    // once is no number of fibers.
+    if (!(Number.isInteger(syncConcurrency) && syncConcurrency >= 1))
+      throw new Error('syncConcurrency must be an integer of at least 1')
     if (!(syncLockTtlSeconds > 0))
       throw new Error('syncLockTtlSeconds must be positive')
     // Effect reads a duration of zero or less as zero, so a non-positive
@@ -332,6 +348,7 @@ export default defineNuxtModule<ModuleOptions>({
         sync: {
           lockTtlSeconds: syncLockTtlSeconds,
           batchSize: syncBatchSize,
+          concurrency: syncConcurrency,
           callTimeoutSeconds: syncCallTimeoutSeconds,
           analysisTimeoutSeconds: syncAnalysisTimeoutSeconds,
           backoffMaxSeconds: syncBackoffMaxSeconds,
@@ -593,6 +610,7 @@ declare module '@nuxt/schema' {
       sync: {
         lockTtlSeconds: number
         batchSize: number
+        concurrency: number
         callTimeoutSeconds: number
         analysisTimeoutSeconds: number
         backoffMaxSeconds: number
