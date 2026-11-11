@@ -461,7 +461,10 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
         durationMs: expect.any(Number),
       },
     })
-    expect((event.galaxy as { upload: { durationMs: number } }).upload.durationMs).toBeGreaterThanOrEqual(0)
+    // The mock's success fires after its 10 ms timer, armed before the effect
+    // ran, so the span is a few milliseconds — but never zero: a stuck-at-0
+    // durationMs is a recording bug, not a fast upload.
+    expect((event.galaxy as { upload: { durationMs: number } }).upload.durationMs).toBeGreaterThan(0)
   })
 
   it('replaces an earlier upload\'s fields with the second\'s', async () => {
@@ -501,6 +504,9 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
       retries: 0,
       durationMs: expect.any(Number),
     })
+    // The mock's success fires after its 10 ms timer, armed before the effect
+    // ran, so the span is a few milliseconds — but never zero.
+    expect((event.galaxy as { upload: { durationMs: number } }).upload.durationMs).toBeGreaterThan(0)
   })
 
   it('logs the retries and the status an upload gave up on, and not Galaxy\'s response body (!257 R2, R3)', async () => {

@@ -2,6 +2,8 @@ import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { Cause, Effect, Layer } from 'effect'
+import { createRequestLogger, initLogger } from 'evlog'
+import { EvlogLogger } from 'evlog/effect'
 import { describe, expect, it } from 'vitest'
 import { makeConfigLayer } from '../src/config'
 import { HistoryError } from '../src/errors'
@@ -17,6 +19,10 @@ import { createRequestHoldingLayer, mockGalaxyDataset } from './fixtures'
  * stream is read in owns its request, so an interrupted reader — an
  * analysis past its time limit, a shutdown — aborts it.
  */
+
+// evlog's own pipeline prints every emitted event; a no-op drain keeps the
+// test output clean while `emit()` still returns the event to inspect.
+initLogger({ env: { service: 'wide-event-stream-test' }, pretty: false, drain: () => {} })
 
 /** The call limit, scaled down. */
 const callTimeoutMs = 50
@@ -265,6 +271,52 @@ describe('against a real HTTP server', () => {
       expect(read.error).toBeInstanceOf(HistoryError)
       expect(Cause.isTimeoutError((read.error as HistoryError).cause)).toBe(true)
       expect(Date.now() - started).toBeLessThan(attemptLimitMs)
+    }
+    finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  it('counts the dataset description and the display call, statuses included', async () => {
+    const server = createServer((request, response) => {
+      if (request.url?.endsWith('/display')) {
+        response.writeHead(200, { 'content-type': 'application/octet-stream' })
+        response.end(new Uint8Array([1, 2, 3]))
+        return
+      }
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(mockGalaxyDataset))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const { port } = server.address() as AddressInfo
+
+    try {
+      const logger = createRequestLogger()
+      // The stream is read inside the scope: closing it aborts the request,
+      // so a read left until after the scope has closed loses its body.
+      const read = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const stream = yield* downloadDatasetStreamEffect('hid', 'did')
+        return yield* Effect.promise(() => readAll(stream as ReadableStream<Uint8Array>))
+      })).pipe(
+        Effect.provide(makeGalaxyLayer({ apiKey: 'test-key', url: `http://127.0.0.1:${port}` })),
+        Effect.provideService(EvlogLogger, logger),
+      ))
+      expect(read.error).toBeUndefined()
+      expect(read.chunks).toEqual([new Uint8Array([1, 2, 3])])
+
+      // The body request carries the transfer's signal, not the call's, so
+      // the attempt's sink must follow it there (M4): the display response's
+      // status reaches the event beside the dataset description's.
+      expect(logger.emit() as Record<string, unknown>).toHaveProperty('galaxy.calls', {
+        count: 2,
+        retries: 0,
+        timeouts: 0,
+        totalMs: expect.any(Number),
+        slowestMs: expect.any(Number),
+        statuses: { 200: 2 },
+      })
     }
     finally {
       server.closeAllConnections()

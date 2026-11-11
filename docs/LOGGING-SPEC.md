@@ -195,7 +195,7 @@ Two fields, on the request or task event the calls and the upload ran under:
       "timeouts": 1,
       "totalMs": 2741,
       "slowestMs": 918,
-      "statuses": { "200": 3, "503": 4 }
+      "statuses": { "200": 3 }
     },
     "upload": {
       "sessionId": "f7a1c2e0-…",
@@ -211,17 +211,18 @@ Two fields, on the request or task event the calls and the upload ran under:
 |---|---|
 | `galaxy.calls.count` | The Galaxy calls, one per attempt: a call that retried is two. A call an interruption cuts short — a shutdown, not a timeout — records nothing: its recording never ran; a timeout counts in `timeouts` instead. |
 | `galaxy.calls.retries` | The retries `withRetry` granted between attempts, by its own schedule and only for a 429 or a 503. |
-| `galaxy.calls.timeouts` | The calls the config's `callTimeoutMs` cut short, which answer with no status at all. |
+| `galaxy.calls.timeouts` | The calls the config's `callTimeoutMs` cut short, which answer with no status at all — though a call that had already received a response keeps that response's status in `statuses`. |
 | `galaxy.calls.totalMs` | The sum of every attempt's time to settle, timed-out ones included. |
 | `galaxy.calls.slowestMs` | The longest one attempt took. |
-| `galaxy.calls.statuses` | How many attempts answered with each status code, keyed as a string (`"200"`). Counted per code rather than per call, so a long sync cannot grow the field without limit. |
+| `galaxy.calls.statuses` | How many responses came back with each status code, keyed as a string (`"200"`). ofetch's own internal GET retry (one per call, on 408/409/425/429/500/502/503/504) counts as the responses it made, so the statuses' sum can exceed `count`, which counts attempts. Counted per code rather than per call, so a long sync cannot grow the field without limit. |
 | `galaxy.upload.sessionId` | The TUS session Galaxy's `files_0|file_data` refers to. |
 | `galaxy.upload.bytes` | The bytes the upload's source held. |
 | `galaxy.upload.retries` | The retries tus-js-client made on the way, by its own decision. |
 | `galaxy.upload.durationMs` | How long the upload took, from its start to its success. |
 
 A call that failed without an answer — a network error — adds to `count` and
-the timings, and to no status. An upload that gave up records nothing: only a
+the timings, and to no status. A failed attempt's statuses are its responses',
+so nothing is counted twice. An upload that gave up records nothing: only a
 completed upload writes `galaxy.upload`, so a request that retried the whole
 upload shows the one that completed. A second upload in one event replaces the
 first's fields, all four being always written. Every total is written by

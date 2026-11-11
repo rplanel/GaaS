@@ -26,7 +26,7 @@ export interface GalaxyCallsFields {
   totalMs: number
   /** The longest one attempt took. */
   slowestMs: number
-  /** How many attempts answered with each status. */
+  /** How many responses came back with each status. */
   statuses: Record<string, number>
 }
 
@@ -92,16 +92,17 @@ function updateCalls(update: (calls: GalaxyCallsFields) => GalaxyCallsFields): E
 }
 
 /**
- * Records one settled Galaxy call, under `galaxy.calls`. A no-op outside a
- * unit of work: with no `EvlogLogger` in context, standalone blendtype behaves
- * as before (ADR 0010).
+ * Records one settled Galaxy call, under `galaxy.calls`. Its `statuses` counts
+ * the responses the attempt received — ofetch's own internal retry's among
+ * them — so a call whose fetch answered twice adds two, and one that failed
+ * with no response at all adds none. A no-op outside a unit of work: with no
+ * `EvlogLogger` in context, standalone blendtype behaves as before (ADR 0010).
  */
-export function recordGalaxyCall(call: { readonly durationMs: number, readonly status?: number, readonly timedOut?: boolean }): Effect.Effect<void> {
+export function recordGalaxyCall(call: { readonly durationMs: number, readonly statuses?: Record<string, number>, readonly timedOut?: boolean }): Effect.Effect<void> {
   return updateCalls((previous) => {
     const statuses = { ...previous.statuses }
-    if (call.status !== undefined) {
-      const code = String(call.status)
-      statuses[code] = (statuses[code] ?? 0) + 1
+    for (const [code, responses] of Object.entries(call.statuses ?? {})) {
+      statuses[code] = (statuses[code] ?? 0) + responses
     }
     return {
       count: previous.count + 1,

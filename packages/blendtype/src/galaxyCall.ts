@@ -7,13 +7,13 @@ import { elapsedMsSince, recordGalaxyCall } from './wideEvent'
 
 /**
  * What one attempt of one Galaxy call carries while it runs: when its request
- * was sent, and the status of the response it last received.
+ * was sent, and every response it received, counted by status code.
  */
 interface GalaxyCallSink {
   /** When the attempt's request was sent. Unset before that. */
   startedAt?: number
-  /** The status of the response the attempt last received, if any. */
-  status?: number
+  /** How many responses the attempt received, by status code. Unset until the first. */
+  statuses?: Record<string, number>
 }
 
 /**
@@ -31,18 +31,18 @@ function sinkFor(options: { signal?: AbortSignal | null } | undefined): GalaxyCa
 }
 
 /**
- * The request's options with an `onResponse` hook that copies the response's
+ * The request's options with an `onResponse` hook that counts the response's
  * status into the attempt's sink. The hook fires before the call resolves and
  * also when it fails, where no call site sees the response — and once per
  * response ofetch answers with, including its own internal retry's, so the
- * sink keeps the attempt's last status.
+ * sink holds every response the attempt received, not only the last.
  */
 function withStatusHook<R extends ResponseType>(options: FetchOptions<R> | undefined, sink: GalaxyCallSink): FetchOptions<R> {
   const onResponse = options?.onResponse
   return {
     ...options,
     // ofetch awaits its hooks one by one, so the request's own hooks keep
-    // that: the status is copied after they have all run.
+    // that: the status is counted after they have all run.
     async onResponse(context) {
       if (Array.isArray(onResponse)) {
         for (const hook of onResponse) {
@@ -52,9 +52,24 @@ function withStatusHook<R extends ResponseType>(options: FetchOptions<R> | undef
       else if (onResponse !== undefined) {
         await onResponse(context)
       }
-      sink.status = context.response.status
+      const code = String(context.response.status)
+      sink.statuses = { ...sink.statuses, [code]: (sink.statuses?.[code] ?? 0) + 1 }
     },
   }
+}
+
+/** Whether the attempt's hook counted any response into its statuses. */
+function anyResponse(statuses: Record<string, number> | undefined): boolean {
+  return statuses !== undefined && Object.keys(statuses).length > 0
+}
+
+/**
+ * The statuses a failure that had none counted records: the status of the
+ * error it became, once — or none, when the error carries no status, as a
+ * network error or an abort does not.
+ */
+function statusFallback(code: number | undefined): Record<string, number> | undefined {
+  return code === undefined ? undefined : { [String(code)]: 1 }
 }
 
 /**
@@ -112,12 +127,14 @@ const callTimeoutMsOf: Effect.Effect<number | null> = Effect.map(
  * function, not nineteen call sites (#249).
  *
  * Each attempt is recorded on the wide event under `galaxy.calls` (ADR 0010):
- * one settled attempt is one entry in `count`, its status from the response
- * the fetch reported into the attempt's sink — a status no call site ever
- * sees on a failure — or, when the attempt failed without one, from the
- * domain error it became. The recording sits before `Effect.timeout`, so an
- * attempt the timeout interrupts is recorded only by the handler below, and
- * an attempt an interruption interrupts is recorded by neither.
+ * one settled attempt is one entry in `count`, and `statuses` counts every
+ * response the attempt received — the hook fires once per response, so
+ * ofetch's own internal retry's are among them — or, when no response was
+ * counted for the attempt (a network error, or a fetch that is not the
+ * wrapped one), the status of the domain error it became, recorded once. The
+ * recording sits before `Effect.timeout`, so an attempt the timeout
+ * interrupts is recorded only by the handler below, and an attempt an
+ * interruption interrupts is recorded by neither.
  *
  * Not part of the package's surface: `src/index.ts` re-exports nothing of
  * this module, so only blendtype's own operations call Galaxy through it.
@@ -147,10 +164,15 @@ export function galaxyCall<T, E>(
     // The attempt's totals, recorded before the timeout so a call the timeout
     // interrupts is counted once, by the handler below.
     const recorded = call.pipe(
-      Effect.tap(() => recordGalaxyCall({ durationMs: elapsedMsSince(sink.startedAt), status: sink.status })),
+      Effect.tap(() => recordGalaxyCall({ durationMs: elapsedMsSince(sink.startedAt), statuses: sink.statuses })),
       Effect.tapError(error => recordGalaxyCall({
         durationMs: elapsedMsSince(sink.startedAt),
-        status: extractStatusCode(error),
+        // The hook never fires for a fetch that is not the wrapped one — a
+        // host's hand-built layer, a test's mock — so a failure of theirs
+        // carries the status the error became from. Through the wrapped fetch
+        // the hook has already counted every response the attempt received,
+        // and the fallback must not add a second entry for one.
+        statuses: anyResponse(sink.statuses) ? sink.statuses : statusFallback(extractStatusCode(error)),
       })),
     )
     if (callTimeoutMs === null) {
@@ -159,7 +181,7 @@ export function galaxyCall<T, E>(
     return recorded.pipe(
       Effect.timeout(callTimeoutMs),
       Effect.catchIf(Cause.isTimeoutError, () =>
-        recordGalaxyCall({ durationMs: elapsedMsSince(sink.startedAt), timedOut: true }).pipe(
+        recordGalaxyCall({ durationMs: elapsedMsSince(sink.startedAt), timedOut: true, statuses: sink.statuses }).pipe(
           Effect.andThen(Effect.fail(toError(new Cause.TimeoutError(`Galaxy did not answer within ${describeTimeout(callTimeoutMs)}`)))),
         )),
     )
