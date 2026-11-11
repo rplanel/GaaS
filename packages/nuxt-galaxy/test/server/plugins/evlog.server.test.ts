@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mockCreateFsDrain = vi.hoisted(() => vi.fn(() => vi.fn()))
 const mockInitLogger = vi.hoisted(() => vi.fn())
 const mockUseRuntimeConfig = vi.hoisted(() => vi.fn())
+const mockCreateFsDrain = vi.hoisted(() => vi.fn(() => vi.fn()))
 
 vi.mock('nitropack/runtime', () => ({
   defineNitroPlugin: vi.fn(fn => fn),
@@ -22,63 +22,75 @@ vi.mock('evlog/fs', () => ({
 
 const plugin = (await import('../../../src/runtime/server/plugins/evlog.server')).default
 
+const SLOT = Symbol.for('evlog.config.file')
 const fileConfig = { dir: '.evlog/logs', maxFiles: 7, pretty: true }
+
+// evlog's own Nitro plugin, as 2.35.1 behaves: an async plugin that awaits its
+// config resolution and then calls initLogger without a drain, carrying the
+// file-config slot's drain, enrich and keep through `plugins`. Its call is
+// queued as a microtask continuation before ours runs — Nitro executes the
+// plugin list without awaiting it.
+function fakeEvlogPlugin() {
+  return Promise.resolve().then(() => {
+    const slot = (globalThis as unknown as Record<symbol, { drain?: unknown }>)[SLOT]
+    mockInitLogger({
+      enabled: true,
+      minLevel: 'debug',
+      plugins: slot?.drain ? [{ name: 'evlog-config', drain: slot.drain }] : [],
+    })
+  })
+}
 
 describe('evlog.server plugin', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCreateFsDrain.mockImplementation(() => vi.fn())
+    delete (globalThis as unknown as Record<symbol, unknown>)[SLOT]
   })
 
-  it('registers the request hook and re-applies the drain after evlog settles', async () => {
-    mockUseRuntimeConfig.mockReturnValue({
-      galaxy: { logs: { file: fileConfig } },
-      evlog: { enabled: true, minLevel: 'debug', pretty: true },
-    })
-    const hook = vi.fn()
-    const nitroApp = { hooks: { hook } } as any
-
-    // evlog's own Nitro plugin runs first and calls initLogger() without a
-    // drain once its config resolution settles — a microtask, since a bundled
-    // app has the build-time-inlined __EVLOG_CONFIG__.
-    await Promise.resolve()
-    mockInitLogger({ enabled: true, _suppressDrainWarning: true })
-
-    await plugin(nitroApp)
-
-    expect(hook).toHaveBeenCalledWith('evlog:drain', expect.any(Function))
-    // The plugin's call is the LAST one, so its drain survives.
-    expect(mockInitLogger).toHaveBeenCalledTimes(2)
-    const lastCall = mockInitLogger.mock.calls.at(-1)?.[0]
-    expect(lastCall).toMatchObject({ enabled: true, drain: expect.any(Function) })
-    expect(mockCreateFsDrain).toHaveBeenCalledWith(fileConfig)
-  })
-
-  it('applies the drain after a macrotask, past every pending microtask', async () => {
+  it('hands the drain to evlog\'s own initLogger, which runs last', async () => {
     mockUseRuntimeConfig.mockReturnValue({
       galaxy: { logs: { file: fileConfig } },
       evlog: { enabled: true },
     })
-    const nitroApp = { hooks: { hook: vi.fn() } } as any
+    const evlogSettled = fakeEvlogPlugin()
 
-    // No initLogger call before the plugin's macrotask fires: an earlier
-    // synchronous call would lose the race to evlog's late one.
-    const synchronous = plugin(nitroApp)
-    expect(mockInitLogger).not.toHaveBeenCalled()
-    await synchronous
-    expect(mockInitLogger).toHaveBeenCalledTimes(1)
+    plugin({} as Parameters<typeof plugin>[0])
+    await evlogSettled
+
+    // The startup-window call is ours; evlog's lands last and carries our
+    // drain through its file-config plugins — no second initLogger resets
+    // the app's own `evlog.config.ts` settings behind it.
+    expect(mockInitLogger).toHaveBeenCalledTimes(2)
+    const startupCall = mockInitLogger.mock.calls[0]?.[0] as { drain?: unknown }
+    const evlogCall = mockInitLogger.mock.calls.at(-1)?.[0] as { plugins?: Array<{ name: string, drain?: unknown }>, drain?: unknown }
+    expect(startupCall.drain).toBeTypeOf('function')
+    expect(evlogCall.plugins).toEqual([{ name: 'evlog-config', drain: startupCall.drain }])
+    expect(evlogCall.drain).toBeUndefined()
   })
 
-  it('touches neither the hook nor initLogger when file logging is off', async () => {
+  it('sets the startup-window drain synchronously, before any await', () => {
+    mockUseRuntimeConfig.mockReturnValue({
+      galaxy: { logs: { file: fileConfig } },
+      evlog: { enabled: true },
+    })
+
+    plugin({} as Parameters<typeof plugin>[0])
+
+    // The migrations plugin's warning emits during the un-awaited plugin
+    // loop, so the global drain must be in place before the body returns.
+    expect(mockInitLogger).toHaveBeenCalledTimes(1)
+    expect(mockInitLogger.mock.calls[0]?.[0]).toMatchObject({ drain: expect.any(Function) })
+  })
+
+  it('touches nothing when file logging is off', () => {
     mockUseRuntimeConfig.mockReturnValue({
       galaxy: { logs: { file: false } },
     })
-    const hook = vi.fn()
-    const nitroApp = { hooks: { hook } } as any
 
-    await plugin(nitroApp)
+    plugin({} as Parameters<typeof plugin>[0])
 
-    expect(hook).not.toHaveBeenCalled()
     expect(mockInitLogger).not.toHaveBeenCalled()
+    expect(mockCreateFsDrain).not.toHaveBeenCalled()
+    expect((globalThis as unknown as Record<symbol, unknown>)[SLOT]).toBeUndefined()
   })
 })

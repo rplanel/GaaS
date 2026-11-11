@@ -72,7 +72,7 @@ Tasks do **not** emit a wide event automatically. Call `taskLog.emit({ status })
 
 Standalone scripts (e.g., `bin/migrate.mjs`) should call `initLogger({ env: { service: '...' } })` once at module load, then create a logger with `createRequestLogger({ operation: '...' })` and call `emit()` at the end.
 
-The file drain is wired in `nuxt-galaxy`'s `evlog.server.ts` plugin: request loggers drain through the `evlog:drain` hook it registers; a standalone logger's wide event reaches the drain only through `initLogger`'s global one. evlog's own Nitro plugin also calls `initLogger` — without a drain, after an await — and Nitro runs plugins without awaiting them, so evlog's call can land last and clear the global drain. The plugin therefore re-applies the file drain (`initEvlogFileDrain`) after a macrotask tick, past evlog's settle; a task or script logging before that tick loses its events to the console.
+The file drain is wired in `nuxt-galaxy`'s `evlog.server.ts` plugin: it puts the drain into evlog's file-config slot — the one `evlog.config.ts` fills — so evlog's own Nitro plugin carries it into its `initLogger` call, which runs last with the fully merged config and serves request events and standalone ones alike. An `evlog.config.ts` that declares its own `drain` wins over the module's. Because evlog's call lands only after Nitro's un-awaited plugin loop (it awaits its config resolution), the plugin also calls `initLogger` with the drain immediately, for the standalone loggers that emit during start-up, such as the migrations plugin's warning; that call transiently resets what evlog's later call re-applies.
 
 ### 3. Client composables and components
 

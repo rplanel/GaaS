@@ -1,44 +1,51 @@
-import type { ResolvedLogFileOptions } from '../../../log-options'
+import type { DrainFn } from 'evlog'
 import { useRuntimeConfig } from '#imports'
 import { initLogger } from 'evlog'
-import { createFsDrain } from 'evlog/fs'
 
-export interface EvlogDrainNitroApp {
-  hooks: {
-    hook: (name: 'evlog:drain', handler: (ctx: any) => void | Promise<void>) => void
-  }
-}
+/**
+ * evlog's file-config slot: the plugin generated from `evlog.config.ts` fills
+ * it with the file's default export (or `undefined` when there is none), and
+ * evlog's own Nitro plugin reads it through `withEvlogFileConfig`, whose
+ * `evlogFileConfigPlugins()` carries the config's `drain`, `enrich` and
+ * `keep` into the `initLogger` call. Putting the file drain here therefore
+ * makes evlog's own call — the last one, applying the fully merged config —
+ * wire it, instead of a second `initLogger` from this module: that one would
+ * reset every setting it does not pass, `evlog.config.ts`'s plugins and
+ * `sampling`/`silent`/`stringify`/`dev` included, since `initLogger` assigns
+ * each field unconditionally. The slot key and the extraction are evlog
+ * internals; the lockfile pins the version they hold for, and the upstream
+ * issue against evlog asks for a public channel for a module-contributed
+ * drain to replace this.
+ */
+const EVLOG_FILE_CONFIG_SLOT = 'evlog.config.file'
 
-export function registerEvlogFsDrain(nitroApp: EvlogDrainNitroApp, fileOptions: ResolvedLogFileOptions | false): void {
-  if (!fileOptions)
+/**
+ * Puts the file drain into evlog's file-config slot, so evlog's own
+ * `initLogger` call carries it for request events and standalone ones alike
+ * — the plugin runner drains both. An `evlog.config.ts` that declares its
+ * own `drain` wins: ours is only a default for configs that have none, and
+ * the rest of an existing config is preserved.
+ */
+export function injectEvlogFileDrain(drain: DrainFn): void {
+  const slot = Symbol.for(EVLOG_FILE_CONFIG_SLOT)
+  const owner = globalThis as typeof globalThis & Record<symbol, unknown>
+  const existing = owner[slot] as { drain?: DrainFn } | undefined
+  if (existing?.drain)
     return
-  nitroApp.hooks.hook('evlog:drain', createFsDrain({
-    dir: fileOptions.dir,
-    maxFiles: fileOptions.maxFiles,
-    pretty: fileOptions.pretty,
-  }))
+  owner[slot] = { ...existing, drain }
 }
 
 /**
- * Applies the file drain through `initLogger`, the global drain a standalone
- * logger's wide event reaches — request loggers drain through the
- * `evlog:drain` hook instead, so this matters only for loggers created
- * outside a request, such as the sync task's. `file` is the resolved
- * `galaxy.logs.file`; `false` means file logging is off and nothing is
- * applied.
- *
- * evlog's own Nitro plugin also calls `initLogger` — without a drain, once
- * its async config resolution settles — and Nitro runs plugins without
- * awaiting them, so evlog's call can land after this one and clear the drain
- * (`initLogger` assigns `state.drain = config.drain` unconditionally). A
- * caller that must survive that race applies this once evlog's plugin has
- * settled: in a bundled app its config resolution is microtask-only (the
- * build-time-inlined `__EVLOG_CONFIG__`), so a timer macrotask runs after
- * it.
+ * Applies the file drain through `initLogger`, for the window before evlog's
+ * own plugin settles: its `initLogger` lands only as a microtask after
+ * Nitro's un-awaited plugin loop, and a standalone logger — the migrations
+ * plugin's startup warning — emits during that loop, reaching only
+ * `initLogger`'s global drain. The call passes the module options' settings
+ * and transiently resets what evlog's later call re-applies, which is the
+ * standing behaviour on `main` before the fix, narrowed to the start-up
+ * window.
  */
-export function initEvlogFileDrain(file: ResolvedLogFileOptions | false | undefined): boolean {
-  if (!file)
-    return false
+export function initEvlogFileDrain(drain: DrainFn): void {
   const evlogConfig = (useRuntimeConfig().evlog ?? {}) as Record<string, any>
   initLogger({
     enabled: evlogConfig.enabled ?? true,
@@ -46,7 +53,6 @@ export function initEvlogFileDrain(file: ResolvedLogFileOptions | false | undefi
     pretty: evlogConfig.pretty,
     minLevel: evlogConfig.minLevel,
     redact: evlogConfig.redact,
-    drain: createFsDrain(file),
+    drain,
   })
-  return true
 }
