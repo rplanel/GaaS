@@ -1,6 +1,78 @@
 import type { Scope } from 'effect'
+import type { $Fetch, FetchOptions, FetchRequest, ResponseType } from 'ofetch'
 import { Cause, Effect, Option } from 'effect'
 import { BlendTypeConfig } from './config'
+import { extractStatusCode } from './errors'
+import { elapsedMsSince, recordGalaxyCall } from './wideEvent'
+
+/**
+ * What one attempt of one Galaxy call carries while it runs: when its request
+ * was sent, and the status of the response it last received.
+ */
+interface GalaxyCallSink {
+  /** When the attempt's request was sent. Unset before that. */
+  startedAt?: number
+  /** The status of the response the attempt last received, if any. */
+  status?: number
+}
+
+/**
+ * One attempt's sink, by the signal its request carries. `galaxyCall` writes
+ * the sink here before the request goes out, and a `trackCallStatus` fetch
+ * — which cannot see the call's own closure — finds it there again when a
+ * response arrives. The map holds one entry per attempt and lets them go when
+ * the signal does.
+ */
+const sinks = new WeakMap<AbortSignal, GalaxyCallSink>()
+
+/** The sink the request's options carry, or none when the request is not one of this wrapper's attempts. */
+function sinkFor(options: { signal?: AbortSignal | null } | undefined): GalaxyCallSink | undefined {
+  return options?.signal == null ? undefined : sinks.get(options.signal)
+}
+
+/**
+ * The request's options with an `onResponse` hook that copies the response's
+ * status into the attempt's sink. The hook fires before the call resolves and
+ * also when it fails, where no call site sees the response — and once per
+ * response ofetch answers with, including its own internal retry's, so the
+ * sink keeps the attempt's last status.
+ */
+function withStatusHook<R extends ResponseType>(options: FetchOptions<R> | undefined, sink: GalaxyCallSink): FetchOptions<R> {
+  const onResponse = options?.onResponse
+  return {
+    ...options,
+    // ofetch awaits its hooks one by one, so the request's own hooks keep
+    // that: the status is copied after they have all run.
+    async onResponse(context) {
+      if (Array.isArray(onResponse)) {
+        for (const hook of onResponse) {
+          await hook(context)
+        }
+      }
+      else if (onResponse !== undefined) {
+        await onResponse(context)
+      }
+      sink.status = context.response.status
+    },
+  }
+}
+
+/**
+ * Wraps a `$fetch` instance so the response of every request whose options
+ * carry one of this module's attempt sinks reports its status into that sink.
+ * A request whose options carry no sink — a host's own call, or one of the
+ * fetch's `raw`, `native` and `create`, which no blendtype call site reaches —
+ * passes through as the wrapped fetch built it.
+ */
+export function trackCallStatus(fetch: $Fetch): $Fetch {
+  const tracked = ((request: FetchRequest, options?: FetchOptions) => {
+    const sink = sinkFor(options)
+    if (sink === undefined)
+      return fetch(request, options)
+    return fetch(request, withStatusHook(options, sink))
+  }) as $Fetch
+  return Object.assign(tracked, { raw: fetch.raw.bind(fetch), native: fetch.native, create: fetch.create })
+}
 
 /**
  * The config's `callTimeoutMs`, or `null` when there is none. Unset by
@@ -36,9 +108,16 @@ const callTimeoutMsOf: Effect.Effect<number | null> = Effect.map(
  * write does not, and the caller says which it is. Set ofetch's `timeout`
  * option nowhere in reach of this function: ofetch ignores it once a request
  * carries a signal, so a per-call timeout plugs in with `Effect.timeout`
- * around the call instead (#238), and the Galaxy-call counters plug in here
- * (#251), and the Effect v4 bump migrates this one function, not nineteen
- * call sites (#249).
+ * around the call instead (#238), and the Effect v4 bump migrates this one
+ * function, not nineteen call sites (#249).
+ *
+ * Each attempt is recorded on the wide event under `galaxy.calls` (ADR 0010):
+ * one settled attempt is one entry in `count`, its status from the response
+ * the fetch reported into the attempt's sink — a status no call site ever
+ * sees on a failure — or, when the attempt failed without one, from the
+ * domain error it became. The recording sits before `Effect.timeout`, so an
+ * attempt the timeout interrupts is recorded only by the handler below, and
+ * an attempt an interruption interrupts is recorded by neither.
  *
  * Not part of the package's surface: `src/index.ts` re-exports nothing of
  * this module, so only blendtype's own operations call Galaxy through it.
@@ -56,17 +135,33 @@ export function galaxyCall<T, E>(
   toError: (caught: unknown) => E,
 ): Effect.Effect<T, E> {
   return Effect.flatMap(callTimeoutMsOf, (callTimeoutMs) => {
+    const sink: GalaxyCallSink = {}
     const call = Effect.tryPromise({
-      try: signal => request(signal),
+      try: (signal) => {
+        sinks.set(signal, sink)
+        sink.startedAt = Date.now()
+        return request(signal)
+      },
       catch: caughtError => toError(caughtError),
     })
+    // The attempt's totals, recorded before the timeout so a call the timeout
+    // interrupts is counted once, by the handler below.
+    const recorded = call.pipe(
+      Effect.tap(() => recordGalaxyCall({ durationMs: elapsedMsSince(sink.startedAt), status: sink.status })),
+      Effect.tapError(error => recordGalaxyCall({
+        durationMs: elapsedMsSince(sink.startedAt),
+        status: extractStatusCode(error),
+      })),
+    )
     if (callTimeoutMs === null) {
-      return call
+      return recorded
     }
-    return call.pipe(
+    return recorded.pipe(
       Effect.timeout(callTimeoutMs),
       Effect.catchIf(Cause.isTimeoutError, () =>
-        Effect.fail(toError(new Cause.TimeoutError(`Galaxy did not answer within ${describeTimeout(callTimeoutMs)}`)))),
+        recordGalaxyCall({ durationMs: elapsedMsSince(sink.startedAt), timedOut: true }).pipe(
+          Effect.andThen(Effect.fail(toError(new Cause.TimeoutError(`Galaxy did not answer within ${describeTimeout(callTimeoutMs)}`)))),
+        )),
     )
   })
 }
@@ -113,6 +208,12 @@ export function galaxyStreamCall<E>(
         // Until the headers arrive, the call's own signal — its timeout,
         // an interruption — ends the request as it ends any call.
         signal.addEventListener('abort', () => transfer.abort(signal.reason), { once: true })
+        // The body's request carries the transfer's signal, not the call's,
+        // so the attempt's sink must follow it there for `trackCallStatus`
+        // to find it.
+        const sink = sinks.get(signal)
+        if (sink !== undefined)
+          sinks.set(transfer.signal, sink)
         return request(transfer.signal)
       },
       toError,

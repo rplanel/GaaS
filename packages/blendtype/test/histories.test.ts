@@ -3,6 +3,8 @@ import type { TusUploadError } from '../src/histories'
 import type { CapturedLogEntry } from './fixtures'
 import { Buffer } from 'node:buffer'
 import { Effect, Layer, pipe } from 'effect'
+import { createRequestLogger, initLogger } from 'evlog'
+import { EvlogLogger } from 'evlog/effect'
 import * as tus from 'tus-js-client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeConfigLayer } from '../src/config'
@@ -44,6 +46,10 @@ import {
 function createTestFile(content: string, filename: string): File {
   return new File([content], filename, { type: 'application/octet-stream' })
 }
+
+// evlog's own pipeline prints every emitted event; a no-op drain keeps the
+// test output clean while `emit()` still returns the event to inspect.
+initLogger({ env: { service: 'wide-event-upload-test' }, pretty: false, drain: () => {} })
 
 // Store test control variables
 let mockUploadInstance: MockUploadInstance | undefined
@@ -417,6 +423,84 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
     ])
     // The key travels in the upload's headers; no line may carry it (#117).
     expect(JSON.stringify(entries)).not.toContain(apiKey)
+  })
+
+  it('records the upload on the wide event under galaxy.upload', async () => {
+    mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+    setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
+    const logger = createRequestLogger()
+
+    const result = await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'reads.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
+      Effect.provideService(EvlogLogger, logger),
+      Effect.runPromise,
+    )
+
+    expect(result).toEqual({ outputs: [] })
+    const event = logger.emit() as Record<string, unknown>
+    // The upload's `api/tools/fetch` call is one of the totals too: a mock
+    // fetch reports no status, so `statuses` stays empty.
+    expect(event.galaxy).toEqual({
+      calls: {
+        count: 1,
+        retries: 0,
+        timeouts: 0,
+        totalMs: expect.any(Number),
+        slowestMs: expect.any(Number),
+        statuses: {},
+      },
+      upload: {
+        sessionId: 'session-abc123',
+        bytes: 8,
+        retries: 0,
+        durationMs: expect.any(Number),
+      },
+    })
+    expect((event.galaxy as { upload: { durationMs: number } }).upload.durationMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('replaces an earlier upload\'s fields with the second\'s', async () => {
+    const logger = createRequestLogger()
+    mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+    setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
+    await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'a.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
+      Effect.provideService(EvlogLogger, logger),
+      Effect.runPromise,
+    )
+
+    mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-def456'
+    setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
+    await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'b.fastq',
+      buffer: Buffer.from('GGGGGGGGGG'),
+    }).pipe(
+      Effect.provide(createSuccessLayer({ outputs: [] })),
+      Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
+      Effect.provideService(EvlogLogger, logger),
+      Effect.runPromise,
+    )
+
+    const event = logger.emit() as Record<string, unknown>
+    // One `galaxy.upload` per event: the second upload's fields, not a merge
+    // that keeps the first's session or size.
+    expect((event.galaxy as { upload: unknown }).upload).toEqual({
+      sessionId: 'session-def456',
+      bytes: 10,
+      retries: 0,
+      durationMs: expect.any(Number),
+    })
   })
 
   it('logs the retries and the status an upload gave up on, and not Galaxy\'s response body (!257 R2, R3)', async () => {
