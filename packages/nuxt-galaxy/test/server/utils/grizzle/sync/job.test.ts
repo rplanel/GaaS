@@ -5,7 +5,6 @@ import type { Database } from '../../../../../src/runtime/types/database'
 import { GalaxyFetch, makeConfigLayer } from 'blendtype'
 import { Cause, Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
-import { isTransientError } from '../../../../../src/runtime/server/utils/grizzle/sync/analysis'
 import { selectRecordedJobsEffect, syncJobEffect, SyncJobError, unchangedRecordedJob } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import { createFailingGalaxyLayer, createMockGalaxyLayer, expectFailure, mockGalaxyJob } from '../../../fixtures'
 
@@ -218,11 +217,10 @@ describe('syncJobEffect', () => {
     })
   })
 
-  it('keeps the call limit\'s TimeoutError under its SyncJobError, so a never-answering Galaxy saves a backoff', async () => {
+  it('keeps the call limit\'s TimeoutError under its SyncJobError', async () => {
     // A job fetch cut off by the 60 s call limit — 50 ms here — keeps its
-    // `TimeoutError` under the domain error (R5 of the !255 first
-    // review), which is what `isTransientError` walks to decide the
-    // failure saves a backoff for the next run to read.
+    // `TimeoutError` under the domain error (R5 of the !255 first review),
+    // which is how the sync contract describes a timed-out call.
     const hangingJobGalaxy = Layer.merge(
       Layer.succeed(
         GalaxyFetch,
@@ -241,7 +239,6 @@ describe('syncJobEffect', () => {
       const syncError = error as SyncJobError
       expect(syncError.message).toContain('Failed to fetch job from Galaxy')
       expect(Cause.isTimeoutError((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
-      expect(isTransientError(syncError)).toBe(true)
     })
   })
 })
