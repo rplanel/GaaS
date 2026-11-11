@@ -185,9 +185,9 @@ stream errors as `streamError` — and never `error`.
 ### The Galaxy totals blendtype writes
 
 Two fields, on the request or task event the calls and the upload ran under.
-The totals below are one sync's: a GET that Galaxy answered 503 twice —
-ofetch's own internal retry — before the retry `withRetry` granted returned a
-200, then a dataset download whose body stalled after its headers arrived:
+The calls' totals below are one sync's: a GET that Galaxy answered 503 twice
+— ofetch's own internal retry — before the retry `withRetry` granted returned
+a 200, then a dataset download whose body stalled after its headers arrived:
 
 ```json
 {
@@ -199,7 +199,17 @@ ofetch's own internal retry — before the retry `withRetry` granted returned a
       "totalMs": 2741,
       "slowestMs": 918,
       "statuses": { "503": 2, "200": 3 }
-    },
+    }
+  }
+}
+```
+
+And the upload's fields, on the request event of the upload that did it —
+its own `api/tools/fetch` call is under `galaxy.calls` beside them:
+
+```json
+{
+  "galaxy": {
     "upload": {
       "sessionId": "f7a1c2e0-…",
       "bytes": 52428800,

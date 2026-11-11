@@ -525,6 +525,8 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
       mockUploadInstance?.options.onError?.(gaveUp)
     }, 10)
 
+    const logger = createRequestLogger()
+
     const exit = await uploadFileToHistoryFromBufferEffect({
       historyId: 'history-id',
       name: 'reads.fastq',
@@ -533,6 +535,7 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
       Effect.provide(createSuccessLayer({ outputs: [] })),
       Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
       Effect.provide(createLogEntryCaptureLayer(entries)),
+      Effect.provideService(EvlogLogger, logger),
       Effect.runPromiseExit,
     )
 
@@ -554,6 +557,12 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
     // ones under test.
     const blendtypeLines = entries.filter(e => e.message.startsWith('[uploadFileToHistoryFromBufferEffect]'))
     expect(JSON.stringify(blendtypeLines)).not.toContain('Bad Gateway')
+
+    // The spec's promise, pinned: an upload that gave up records nothing, so
+    // a request that retried the whole upload shows only the one that
+    // completed — the event carries the calls the attempt made, and no
+    // `galaxy.upload`.
+    expect(logger.emit() as Record<string, unknown>).not.toHaveProperty('galaxy.upload')
   })
 })
 

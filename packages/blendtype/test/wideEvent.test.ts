@@ -306,6 +306,35 @@ describe('galaxy.calls', () => {
     expect(callsOf(emittedEvent(logger)).statuses).toEqual({ 200: 1 })
   })
 
+  it('runs a call site\'s onResponse hooks when they come as an array', async () => {
+    // ofetch takes `onResponse` as one hook or as an array of them; the
+    // wrapper composes over either, hooks first and the status counted after
+    // (M11 caught the array branch skipped while statuses were counted).
+    stubFetch([200])
+    const seenStatuses: number[] = []
+    const logger = createRequestLogger()
+
+    await Effect.runPromise(Effect.gen(function* () {
+      const fetchApi = yield* GalaxyFetch
+      yield* galaxyCall(
+        signal => fetchApi('/api/version', {
+          signal,
+          onResponse: [
+            (context) => { seenStatuses.push(context.response.status) },
+            (context) => { seenStatuses.push(context.response.status) },
+          ],
+        }),
+        caughtError => new GalaxyApiError({ message: String(caughtError), cause: caughtError }),
+      )
+    }).pipe(
+      Effect.provideService(EvlogLogger, logger),
+      Effect.provide(makeGalaxyLayer({ apiKey: 'test-key', url: 'https://galaxy.example.com' })),
+    ))
+
+    expect(seenStatuses).toEqual([200, 200])
+    expect(callsOf(emittedEvent(logger)).statuses).toEqual({ 200: 1 })
+  })
+
   it('sums the attempts\' times and keeps the slowest one', async () => {
     // Two attempts of known length: 30 ms, then 60 ms of real sleep. Lower
     // bounds only — a slow machine can only make the numbers larger, and the
