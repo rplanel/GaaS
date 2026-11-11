@@ -15,6 +15,13 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
   readonly cause?: unknown
 }> {}
 
+/**
+ * The saved backoff's base (#240): one tick of the `galaxy:sync-analyses`
+ * schedule, registered in `src/module.ts`. The two must move together — a
+ * backoff shorter than the tick delays nothing.
+ */
+export const SYNC_BACKOFF_BASE_MS = 30_000
+
 export interface SyncConfig {
   lockTtlSeconds: number
   batchSize: number
@@ -25,66 +32,16 @@ export interface SyncConfig {
   concurrency: number
   /** One analysis's time limit, in seconds (#238): refused by setup unless below `lockTtlSeconds`. */
   analysisTimeoutSeconds: number
-  /** Read only by the saved backoff until #240. */
-  retryBaseDelayMs: number
-  /** Read only by the saved backoff until #240. */
-  retryMaxDelayMs: number
+  /**
+   * The saved backoff's cap, in seconds (#240): refused by setup — and by
+   * the task at runtime, where `NUXT_GALAXY_SYNC_*` can override it —
+   * unless finite and at least one tick of the schedule.
+   */
+  backoffMaxSeconds: number
 }
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * Whether a `TimeoutError` sits anywhere in the error's cause chain: a
- * timed-out call carries one under its domain error, a timed-out analysis
- * is one itself.
- */
-function hasTimedOut(error: unknown): boolean {
-  // The guard keeps a cause cycle from spinning; a real chain is short.
-  let current: unknown = error
-  for (let depth = 0; current !== null && current !== undefined && depth < 10; depth++) {
-    if (Cause.isTimeoutError(current)) {
-      return true
-    }
-    current = (current as { cause?: unknown }).cause
-  }
-  return false
-}
-
-/**
- * Whether a failure is one a later run may get over on its own. It decides
- * one thing only (#238): whether a failure saves a backoff, which the next
- * run reads. A timed-out call or analysis counts, by its cause rather than
- * by anything its message says; so do the 503/429 Galaxy answers while
- * overloaded. #240 makes every failure back off and deletes this predicate.
- */
-export function isTransientError(error: unknown): boolean {
-  if (hasTimedOut(error)) {
-    return true
-  }
-
-  const statusCode = bt.extractStatusCode(error)
-  if (statusCode === 503 || statusCode === 429) {
-    return true
-  }
-
-  const message = getErrorMessage(error).toLowerCase()
-  const transientIndicators = [
-    '503',
-    'service unavailable',
-    'service is unavailable',
-    '429',
-    'too many requests',
-    'econnrefused',
-    'etimedout',
-    'fetch failed',
-    'network',
-    // A body that is not an invocation JSON — an HTML maintenance page above
-    // all (#260): Galaxy is effectively not answering invocations.
-    'not an invocation',
-  ]
-  return transientIndicators.some(indicator => message.includes(indicator))
 }
 
 /** A Galaxy job of an invocation step, with the step's own report of it. */
@@ -365,8 +322,8 @@ export function updateAnalysisMonitoringOutcome(
  * string): a request made during the sync carries a later
  * `sync_requested_at` and survives it, for the next run's page query to
  * take up. A run that never acquired the lock holds nothing
- * (`heldSince` null) and clears nothing, and a defect or an interruption —
- * which `Effect.tap`/`Effect.tapError` never see — clears nothing either.
+ * (`heldSince` null) and clears nothing, and an interrupted attempt is
+ * never handed here: its request stays for the next run.
  *
  * The clear is the request's own write, not sync state: it must never change
  * the sync's outcome, so a failed clear is only warned about — the request
@@ -402,6 +359,73 @@ function clearSyncRequestEffect(
   }).pipe(
     Effect.catch(error =>
       Effect.logWarning('failed to clear sync request', { analysisId, message: error.message }),
+    ),
+  )
+}
+
+/**
+ * Records the failed attempt (#240, #260): `sync_attempts` + 1 with the
+ * backoff — `next_sync_at` one tick of the schedule after now, doubled
+ * for each failure before this one and capped by `backoffMaxSeconds` —
+ * and, when this attempt had marked its row synced, the mark taken back
+ * (`is_sync = false`): a row left marked by an attempt that failed
+ * half-way would never be taken up again, since the page query takes a
+ * row up only while it is unsynced or its state has not ended.
+ *
+ * Every failed attempt backs off: a transient failure may recover on its
+ * own, and a permanent one — an invocation Galaxy no longer holds, an
+ * ownership mismatch — would otherwise be due again on every tick without
+ * end. The count is the one the attempt read off the row, before its own
+ * state write reset it. An attempt that failed before reading the row
+ * (`analysis` null: a row that is not there, a lock never taken) has no
+ * count to go on and records nothing — and no mark either, since the
+ * mark write comes after the row read. A failed write is only logged: the
+ * attempt's own failure is what the caller reports.
+ */
+function recordFailedAttemptEffect(
+  supabase: SupabaseClient<Database>,
+  analysisId: number,
+  analysis: { sync_attempts: number } | null,
+  backoffMaxSeconds: number,
+  markedSynced: boolean,
+) {
+  if (!analysis) {
+    return Effect.void
+  }
+  return Effect.gen(function* () {
+    const delayMs = Math.min(
+      SYNC_BACKOFF_BASE_MS * 2 ** analysis.sync_attempts,
+      backoffMaxSeconds * 1000,
+    )
+    const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
+    const failedAttempt: Database['galaxy']['Tables']['analyses']['Update'] = {
+      sync_attempts: analysis.sync_attempts + 1,
+      last_sync_error_at: new Date().toISOString(),
+      next_sync_at: nextSyncAt,
+    }
+    if (markedSynced) {
+      failedAttempt.is_sync = false
+    }
+    const { error } = yield* Effect.tryPromise({
+      try: () =>
+        supabase
+          .schema('galaxy')
+          .from('analyses')
+          .update(failedAttempt)
+          .eq('id', analysisId),
+      catch: dbError =>
+        new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
+    })
+    // A PostgREST update answers in-band, so the error field is the
+    // failure, not a throw — the clear reads it for the same reason.
+    if (error) {
+      return yield* Effect.fail(
+        new SyncAnalysisError({ message: `Failed to record sync attempt: ${error.message}` }),
+      )
+    }
+  }).pipe(
+    Effect.catch(dbError =>
+      Effect.logError('failed to record sync attempt', { message: dbError.message }),
     ),
   )
 }
@@ -707,65 +731,32 @@ export function syncAnalysisEffect(
     // that never answers cannot hold up the whole run (#238). The scope
     // wraps the timeout, so a timeout failure unwinds through the scope —
     // the lock's finalizer runs — before it surfaces below, and the
-    // analysis counts as a failed attempt: a backoff is saved, since a
-    // timeout is transient, and the sync request is spent.
+    // analysis counts as a failed attempt: a backoff is saved, and the
+    // sync request is spent.
     Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
-    Effect.catch((originalError) => {
-      // How many attempts had failed in a row before this one, when this
-      // failure is transient and so saves a backoff (#238); null otherwise.
-      const failedBefore = currentAnalysis !== null && isTransientError(originalError)
-        ? currentAnalysis.sync_attempts
-        : null
-      if (failedBefore === null && !markedSynced) {
-        return Effect.fail(originalError)
-      }
-      return Effect.gen(function* () {
-        // One write records the failed attempt: the backoff a transient
-        // failure saves, and the synced mark this attempt wrote, taken back
-        // (see `markedSynced`) — as when an ended analysis's subworkflow
-        // invocation is not one (#260), which the step loop reads after the
-        // mark.
-        const failedAttempt: Database['galaxy']['Tables']['analyses']['Update'] = {}
-        if (failedBefore !== null) {
-          const delayMs = Math.min(syncConfig.retryBaseDelayMs * 2 ** failedBefore, syncConfig.retryMaxDelayMs)
-          failedAttempt.sync_attempts = failedBefore + 1
-          failedAttempt.last_sync_error_at = new Date().toISOString()
-          failedAttempt.next_sync_at = new Date(Date.now() + delayMs).toISOString()
-        }
-        if (markedSynced) {
-          failedAttempt.is_sync = false
-        }
-        yield* Effect.tryPromise({
-          try: () =>
-            supabase
-              .schema('galaxy')
-              .from('analyses')
-              .update(failedAttempt)
-              .eq('id', analysisId),
-          catch: dbError =>
-            new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
-        }).pipe(
-          // A PostgREST update answers in-band, so the error field is the
-          // failure, not a throw: a refused write, which leaves a marked row
-          // marked, is logged rather than lost.
-          Effect.flatMap(({ error }) =>
-            error
-              ? Effect.fail(new SyncAnalysisError({ message: `Failed to record sync attempt: ${error.message}` }))
-              : Effect.void,
-          ),
-          Effect.catch(dbError =>
-            Effect.logError('failed to record sync attempt', { message: dbError.message }),
-          ),
-        )
-        return yield* Effect.fail(originalError)
-      })
-    }),
-    // An attempt has finished — in success or in typed failure — so the
-    // request it was asked for is spent (#237). Nothing is cleared before
-    // this point: a defect or an interruption reaches neither tap, so an
-    // interrupted attempt leaves the request for the next run.
+    // A failed attempt — a typed failure or a crash — records the failed
+    // attempt, then spends the request it was asked for (#237, #240), and
+    // fails on with its cause unchanged. A crash is a failed attempt like
+    // any other (R4 of the !263 review): the state write before the job
+    // loop has already reset the counter, so a crash that saved nothing
+    // would leave the analysis due on every tick without end. The record
+    // takes back the synced mark too when this attempt wrote one (#260),
+    // as when an ended analysis's subworkflow invocation is not one, which
+    // the step loop reads after the mark: a row left marked by an attempt
+    // that failed half-way would never be taken up again, since the page
+    // query takes a row up only while it is unsynced or its state has not
+    // ended. An interruption — the server's shutdown — is not an attempt
+    // that failed: it writes nothing, and the request stays for the next
+    // run.
+    Effect.tapCauseIf(
+      cause => !Cause.hasInterruptsOnly(cause),
+      () => recordFailedAttemptEffect(supabase, analysisId, currentAnalysis, syncConfig.backoffMaxSeconds, markedSynced).pipe(
+        Effect.andThen(clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
+      ),
+    ),
+    // An attempt has finished in success, so the request it was asked for
+    // is spent (#237).
     Effect.tap(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
-    Effect.tapError(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
   )
 }

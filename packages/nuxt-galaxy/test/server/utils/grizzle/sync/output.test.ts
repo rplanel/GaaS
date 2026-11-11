@@ -7,7 +7,6 @@ import { GalaxyFetch, makeConfigLayer } from 'blendtype'
 import { Cause, Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logStreamBytes } from '../../../../../src/runtime/server/utils/grizzle/stream-log'
-import { isTransientError } from '../../../../../src/runtime/server/utils/grizzle/sync/analysis'
 import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
 import { createFailingGalaxyLayer, createLogCaptureContext, createLogCaptureLayer, createRoutedGalaxyLayer, expectFailure, expectFailureOf, mockGalaxyDataset } from '../../../fixtures'
 
@@ -486,11 +485,11 @@ describe('syncOutputDatasetEffect', () => {
     })
   })
 
-  it('keeps the call limit\'s TimeoutError under its SyncOutputError, so a never-answering dataset fetch saves a backoff', async () => {
+  it('keeps the call limit\'s TimeoutError under its SyncOutputError', async () => {
     // The dataset description fetch cut off by the 60 s call limit — 50 ms
     // here — keeps its `TimeoutError` under the domain error (R5 of the
-    // !255 first review), which is what `isTransientError` walks to decide
-    // the failure saves a backoff for the next run to read.
+    // !255 first review), which is how the sync contract describes a
+    // timed-out call.
     const display: { signal?: AbortSignal } = {}
     const fetchLayer = Layer.succeed(
       GalaxyFetch,
@@ -514,7 +513,6 @@ describe('syncOutputDatasetEffect', () => {
       const syncError = error as SyncOutputError
       expect(syncError.message).toContain('Failed to fetch dataset from Galaxy')
       expect(Cause.isTimeoutError((syncError.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
-      expect(isTransientError(syncError)).toBe(true)
     })
     // Effect's interruption aborted the request instead of letting it run on.
     expect(display.signal?.aborted).toBe(true)
@@ -614,10 +612,8 @@ describe('a dataset download cut off mid-body (#238, R1 of the !255 first review
       expect(error.message).toContain('Failed to download dataset stream from Galaxy')
       expect(error.message).toContain('Galaxy sent no data within 50 ms')
       // The download's error is kept, with the timeout under it — not the
-      // upload's own "fetch failed", which says nothing of why …
+      // upload's own "fetch failed", which says nothing of why.
       expect(Cause.isTimeoutError((error.cause as { cause?: unknown } | undefined)?.cause)).toBe(true)
-      // … so the analysis saves a backoff, a timeout being transient.
-      expect(isTransientError(error)).toBe(true)
     })
     expect(elapsedMs).toBeLessThan(analysisTimeoutMs)
     expect(galaxy.display.signal?.aborted).toBe(true)

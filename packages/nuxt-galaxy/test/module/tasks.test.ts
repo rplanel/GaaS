@@ -39,8 +39,8 @@ describe('module task registration', () => {
   })
 
   it('gives the sync the decided defaults when the app sets none of them', async () => {
-    // The lease, the batch, its concurrency, the two limits and the
-    // backoff caps are decisions of #238 and #239, and the module is
+    // The lease, the batch and the two limits are decisions of #238, the
+    // concurrency of #239, the backoff cap of #240, and the module is
     // where they come from when the app sets none (R6 of the !255 first
     // review): a runtime config read straight from the fixture, which
     // asks for no sync options of its own.
@@ -51,8 +51,7 @@ describe('module task registration', () => {
       concurrency: 4,
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
-      retryBaseDelayMs: 200,
-      retryMaxDelayMs: 2000,
+      backoffMaxSeconds: 600,
     })
   })
 
@@ -95,8 +94,7 @@ describe('module task registration', () => {
       concurrency: 8,
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
-      retryBaseDelayMs: 200,
-      retryMaxDelayMs: 2000,
+      backoffMaxSeconds: 600,
     })
   })
 
@@ -129,11 +127,31 @@ describe('module task registration', () => {
     expect(nitro.experimental?.tasks).toBe(true)
   })
 
-  it('rejects negative syncRetryBaseDelayMs', async () => {
-    await expect(loadModuleConfig({ syncRetryBaseDelayMs: -1 })).rejects.toThrow('syncRetryBaseDelayMs must be non-negative')
+  it('rejects a syncBackoffMaxSeconds below one tick of the schedule', async () => {
+    // A cap below the tick caps nothing: a failing analysis would be due
+    // again on the very next tick — the bug #240 fixes.
+    await expect(loadModuleConfig({ syncBackoffMaxSeconds: 1 })).rejects.toThrow('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule')
   })
 
-  it('rejects syncRetryMaxDelayMs less than syncRetryBaseDelayMs', async () => {
-    await expect(loadModuleConfig({ syncRetryBaseDelayMs: 1000, syncRetryMaxDelayMs: 500 })).rejects.toThrow('syncRetryMaxDelayMs must be >= syncRetryBaseDelayMs')
+  it('rejects a non-finite syncBackoffMaxSeconds', async () => {
+    // `Infinity` never caps the doubling: once the failures pile up the
+    // delay leaves Date's range and the backoff write itself throws.
+    await expect(loadModuleConfig({ syncBackoffMaxSeconds: Number.POSITIVE_INFINITY })).rejects.toThrow('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule')
+  })
+
+  it('accepts a syncBackoffMaxSeconds of exactly one tick', async () => {
+    // The tick is the floor: one tick is the smallest cap that still caps
+    // something — a failure waits at least it, so none is due on the
+    // next tick.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncBackoffMaxSeconds: 30 } })
+    expect(sync.backoffMaxSeconds).toBe(30)
+  })
+
+  it('passes an app-set syncBackoffMaxSeconds into the runtime config', async () => {
+    // The task reads the cap from `galaxy.sync`, so an app's own value
+    // must reach it (R1 of the !263 review): nothing else would notice
+    // the module hardcoding its default here.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncBackoffMaxSeconds: 120 } })
+    expect(sync.backoffMaxSeconds).toBe(120)
   })
 })

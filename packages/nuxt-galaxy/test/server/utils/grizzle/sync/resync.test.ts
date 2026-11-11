@@ -22,8 +22,7 @@ const syncConfig = {
   batchSize: 20,
   concurrency: 4,
   analysisTimeoutSeconds: 300,
-  retryBaseDelayMs: 1,
-  retryMaxDelayMs: 2,
+  backoffMaxSeconds: 600,
 }
 
 const analysisRow = {

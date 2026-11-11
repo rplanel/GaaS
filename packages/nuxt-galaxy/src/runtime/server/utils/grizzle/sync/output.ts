@@ -103,8 +103,8 @@ export function syncOutputDatasetEffect(
       .pipe(
         Effect.mapError(error =>
           // The cause rides along: a timed-out Galaxy call keeps its
-          // `TimeoutError` under the domain error, and the backoff
-          // decision walks that chain (#238).
+          // `TimeoutError` under the domain error, which is how the sync
+          // contract describes a timed-out call (#238).
           new SyncOutputError({
             message: `Failed to fetch dataset from Galaxy: ${error instanceof Error ? error.message : String(error)}`,
             cause: error,
@@ -170,8 +170,9 @@ export function syncOutputDatasetEffect(
           // The upload reads the download as its body, and answers only its
           // own failure ("fetch failed") when the download fails under it.
           // The download's error says why — a body that sent nothing past
-          // the call limit keeps its `TimeoutError`, which the backoff
-          // decision walks to (#238) — so it is the one this fails with.
+          // the call limit keeps its `TimeoutError`, which is how the sync
+          // contract describes a timed-out call (#238) — so it is the one
+          // this fails with.
           let downloadFailure: { readonly error: unknown } | undefined
           const loggedStream = logStreamBytes(stream, context, historyGalaxyId, galaxyDatasetId, (error) => {
             downloadFailure = { error }

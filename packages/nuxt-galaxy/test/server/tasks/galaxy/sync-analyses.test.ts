@@ -37,6 +37,7 @@ vi.mock('../../../../src/runtime/server/utils/galaxy.js', () => ({
 }))
 
 vi.mock('../../../../src/runtime/server/utils/grizzle/sync/analysis.js', () => ({
+  SYNC_BACKOFF_BASE_MS: 30_000,
   syncAnalysisEffect: mockSyncAnalysisEffect,
 }))
 
@@ -48,8 +49,7 @@ const defaultSyncConfig = {
   concurrency: 4,
   callTimeoutSeconds: 60,
   analysisTimeoutSeconds: 300,
-  retryBaseDelayMs: 200,
-  retryMaxDelayMs: 2000,
+  backoffMaxSeconds: 600,
 }
 
 interface MockSupabaseTaskConfig {
@@ -668,6 +668,121 @@ describe('galaxy:sync-analyses task', () => {
       }],
     })
     expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('refuses to run when a runtime override makes the backoff cap too small', async () => {
+    // Setup refuses a cap below one tick, but `NUXT_GALAXY_SYNC_*` can
+    // override it at runtime: a small cap leaves a failing analysis due
+    // on every tick again — the bug #240 fixes. The run refuses to start.
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: 1,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncBackoffMaxSeconds'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('refuses to run when a runtime override is not a number', async () => {
+    // `NUXT_GALAXY_SYNC_BACKOFF_MAX_SECONDS=10m` reaches the task as a
+    // string Nitro's `destr` did not coerce, so the delay is `NaN` and
+    // the failure handler's own `toISOString` throws: no backoff, no
+    // spent request. The run refuses to start instead (#240).
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: '10m',
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncBackoffMaxSeconds'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('refuses to run when a runtime override is not finite', async () => {
+    // `NUXT_GALAXY_SYNC_BACKOFF_MAX_SECONDS=Infinity` is a number Nitro's
+    // `destr` happily parses, so only the guard's `Number.isFinite` half
+    // stops it: an infinite cap never caps the doubling, and once the
+    // failures pile up the delay leaves `Date`'s range and the failure
+    // handler's own `toISOString` throws. The run refuses to start (R7).
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: Number.POSITIVE_INFINITY,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncBackoffMaxSeconds'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('runs with a runtime override of exactly one tick', async () => {
+    // `30` is the floor setup accepts, so the task's own check must let it
+    // run: a `>` in place of `>=` would refuse every run for the very
+    // value the module can hand over, stopping all syncs (R7).
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [{ data: [], error: null }],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: 30,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
     expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
   })
 
