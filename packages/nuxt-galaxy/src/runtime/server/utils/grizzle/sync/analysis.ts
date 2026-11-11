@@ -138,6 +138,17 @@ function isGalaxyInvocation(value: unknown): value is bt.GalaxyInvocation {
 }
 
 /**
+ * A bounded, one-line piece of a value for a failure's message: whitespace
+ * collapsed, cut at `max` characters, ended on the ellipsis when cut —
+ * enough to recognise what came back, short enough for a log line, and
+ * never the whole body (LOGGING-SPEC: short sanitized strings).
+ */
+function boundedSnippet(value: string, max: number): string {
+  const collapsed = value.replace(/\s+/g, ' ').trim()
+  return collapsed.length > max ? `${collapsed.slice(0, max)}…` : collapsed
+}
+
+/**
  * What an answer that is not an invocation was, for the failure's message:
  * the kind, and for a text body a bounded one-line snippet — enough to
  * recognise a maintenance page, short enough for a log line, and never the
@@ -145,9 +156,7 @@ function isGalaxyInvocation(value: unknown): value is bt.GalaxyInvocation {
  */
 function describeNotAnInvocation(value: unknown): string {
   if (typeof value === 'string') {
-    const snippet = value.replace(/\s+/g, ' ').trim()
-    const bounded = snippet.length > 100 ? `${snippet.slice(0, 100)}…` : snippet
-    return `a text body of ${value.length} characters: "${bounded}"`
+    return `a text body of ${value.length} characters: "${boundedSnippet(value, 100)}"`
   }
   if (value === null) {
     return 'null'
@@ -159,7 +168,7 @@ function describeNotAnInvocation(value: unknown): string {
     const { state, steps } = value as { state?: unknown, steps?: unknown }
     const stateDesc = state === undefined
       ? 'none'
-      : typeof state === 'string' ? `"${state.slice(0, 40)}"` : `a ${typeof state}`
+      : typeof state === 'string' ? `"${boundedSnippet(state, 40)}"` : `a ${typeof state}`
     const stepsDesc = steps === undefined ? 'none' : Array.isArray(steps) ? 'an array' : `a ${typeof steps}`
     return `an object whose state is ${stateDesc} and whose steps are ${stepsDesc}`
   }

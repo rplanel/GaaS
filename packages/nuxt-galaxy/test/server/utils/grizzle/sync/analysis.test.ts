@@ -1386,6 +1386,51 @@ describe('syncAnalysisEffect', () => {
     expect(payload.sync_attempts).toBe(1)
   })
 
+  it('takes the mark back only for an analysis that has ended: a failed attempt on one that has not writes the backoff alone', async () => {
+    const supabase = createMockSupabase({
+      analysisSelectResult: { data: baseAnalysisRow, error: null },
+    })
+    const layer = createMockGalaxyLayer({ ...scheduledInvocation, steps: [step({ job_id: 'outer-job-0' })] })
+    vi.mocked(syncJobEffect).mockReturnValue(
+      Effect.fail(new SyncJobError({ message: 'Failed to sync job outer-job-0: 503 Service Unavailable' })),
+    )
+
+    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Failed to sync job outer-job-0')
+
+    // The analysis has not ended, so the attempt never marked the row
+    // synced: the failure write is the backoff alone (R4 of the !262
+    // review). Taking the mark back for every analysis (M7) would pass
+    // every test and add a pointless `{ is_sync: false }` write to every
+    // poll that fails after its row write.
+    const { __calls: calls } = supabase
+    expect(calls.update).toEqual([
+      [expect.objectContaining({ state: 'scheduled', is_sync: false })],
+      [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+      [{ sync_requested_at: null }],
+    ])
+  })
+
+  it('writes nothing on a failed attempt whose failure saves no backoff, for an analysis that has not ended', async () => {
+    const supabase = createMockSupabase({
+      analysisSelectResult: { data: baseAnalysisRow, error: null },
+    })
+    const layer = createMockGalaxyLayer({ ...scheduledInvocation, steps: [step({ job_id: 'outer-job-0' })] })
+    vi.mocked(syncJobEffect).mockReturnValue(
+      Effect.fail(new SyncJobError({ message: 'Failed to sync job outer-job-0: 400 Bad Request' })),
+    )
+
+    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Failed to sync job outer-job-0')
+
+    // A failure that is not transient is left to the next poll, which reads
+    // the row as it stands — unsynced. Writing it again (M7) would be a
+    // pointless `{ is_sync: false }` on every poll.
+    const { __calls: calls } = supabase
+    expect(calls.update).toEqual([
+      [expect.objectContaining({ state: 'scheduled', is_sync: false })],
+      [{ sync_requested_at: null }],
+    ])
+  })
+
   it('takes back the mark a refused row write asked for, and logs a refused failure write', async () => {
     const supabase = createMockSupabase({
       analysisSelectResult: { data: baseAnalysisRow, error: null },
@@ -1477,6 +1522,23 @@ describe('syncAnalysisEffect', () => {
       const { failure } = await failedAttempt({ state: 'maintenance', steps: [] })
 
       expect((failure as { message: string }).message).toContain('whose state is "maintenance"')
+    })
+
+    it('refuses an object whose state is a long, multi-line string Galaxy does not send, bounded like the text body', async () => {
+      const { failure } = await failedAttempt({
+        state: '502 Bad Gateway\n\n  nginx/1.24.0 reports the upstream service as temporarily unavailable for scheduled maintenance',
+        steps: [],
+      })
+
+      const message = (failure as { message: string }).message
+      // The state is bounded like the text body (R5 of the !262 review):
+      // collapsed to one line, cut at 40 characters, ended on the ellipsis —
+      // the task logs this failure message untruncated, so an unbounded
+      // state would put a whole proxy error page on the log line.
+      const described = message.match(/whose state is "([^"]*)"/)![1]!
+      expect(described.startsWith('502 Bad Gateway')).toBe(true)
+      expect(described.length).toBe(41) // the 40 kept, and the ellipsis
+      expect(message).not.toContain('\n')
     })
 
     it('refuses an object whose steps are not an array', async () => {
