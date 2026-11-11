@@ -555,6 +555,62 @@ describe('galaxy:sync-analyses task', () => {
     expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
   })
 
+  it('refuses to run when a runtime override is not finite', async () => {
+    // `NUXT_GALAXY_SYNC_BACKOFF_MAX_SECONDS=Infinity` is a number Nitro's
+    // `destr` happily parses, so only the guard's `Number.isFinite` half
+    // stops it: an infinite cap never caps the doubling, and once the
+    // failures pile up the delay leaves `Date`'s range and the failure
+    // handler's own `toISOString` throws. The run refuses to start (R7).
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: Number.POSITIVE_INFINITY,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncBackoffMaxSeconds'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('runs with a runtime override of exactly one tick', async () => {
+    // `30` is the floor setup accepts, so the task's own check must let it
+    // run: a `>` in place of `>=` would refuse every run for the very
+    // value the module can hand over, stopping all syncs (R7).
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [{ data: [], error: null }],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          backoffMaxSeconds: 30,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
   it('reports the counts a finished page reached when the next page query fails', async () => {
     // The run's counters survive a page failure (#238): the event says
     // what the run really synced, not what the failed page returned. The

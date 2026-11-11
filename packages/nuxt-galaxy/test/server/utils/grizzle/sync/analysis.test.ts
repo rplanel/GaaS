@@ -1432,6 +1432,34 @@ describe('syncAnalysisEffect', () => {
       ])
     })
 
+    it('logs a refused backoff write on the failure path, never changing the outcome', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: { ...baseAnalysisRow, owner_id: 'other-owner' }, error: null },
+        // A PostgREST update answers in-band: the refused backoff write
+        // is an error field, not a throw.
+        updateResult: { data: null, error: { message: 'update refused' } },
+      })
+      const layer = createMockGalaxyLayer(scheduledInvocation)
+      const messages: string[] = []
+
+      await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(
+        Effect.provide(createLogCaptureLayer(messages)),
+      ))).rejects.toThrow('Ownership mismatch')
+
+      // The refused write is logged, not swallowed silently (R6): without
+      // it, the analysis would be due on every tick again with no trace
+      // of why the backoff never landed.
+      expect(messages.join('\n')).toContain('failed to record sync attempt')
+      expect(messages.join('\n')).toContain('update refused')
+      // The clear still spends the request, and the run still ends with
+      // the sync's own failure: the write order of one failed attempt is
+      // unchanged, backoff first, then the clear.
+      expect(supabase.__calls.update).toEqual([
+        [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+        [{ sync_requested_at: null }],
+      ])
+    })
+
     it('swallows a refused clear on the success path too, and the sync still finishes', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },

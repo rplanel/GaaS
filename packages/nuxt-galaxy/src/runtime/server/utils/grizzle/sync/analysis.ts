@@ -316,7 +316,7 @@ function saveSyncBackoffEffect(
       backoffMaxSeconds * 1000,
     )
     const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
-    yield* Effect.tryPromise({
+    const { error } = yield* Effect.tryPromise({
       try: () =>
         supabase
           .schema('galaxy')
@@ -330,6 +330,13 @@ function saveSyncBackoffEffect(
       catch: dbError =>
         new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
     })
+    // A PostgREST update answers in-band, so the error field is the
+    // failure, not a throw — the clear reads it for the same reason.
+    if (error) {
+      return yield* Effect.fail(
+        new SyncAnalysisError({ message: `Failed to record sync attempt: ${error.message}` }),
+      )
+    }
   }).pipe(
     Effect.catch(dbError =>
       Effect.logError('failed to record sync attempt', { message: dbError.message }),
