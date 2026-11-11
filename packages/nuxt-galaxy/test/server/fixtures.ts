@@ -762,9 +762,10 @@ function parseOrCondition(condition: string): OrCondition {
  * It answers by table and filter rather than by position, so a query added
  * anywhere in the path under test shifts no other answer (#108). Only what
  * the sync path asks of it: `eq` (a dotted column names an embedded row),
- * `neq`, `not`, `lte` (the request clear's bound, #237), PostgREST `or(...)`
+ * `neq`, `not`, `lte` (the request clear's bound, #237), `gt` (the batch
+ * page's keyset cursor, #239), PostgREST `or(...)`
  * groups (the `eq`, `in`, `is`, `lte` and `not.is.null` the batch page
- * issues), `order`, `limit`, `range`,
+ * issues), `order`, `limit`,
  * whole-row selects, serial ids on insert, and a merge on update —
  * `select()` projects nothing, since a caller reading a column it did not
  * ask for is not a failure worth modelling here.
@@ -813,7 +814,6 @@ export function createStatefulSupabase(
     let payload: SupabaseRow | SupabaseRow[] = {}
     let orderedBy: { column: string, ascending: boolean } | null = null
     let limitCount: number | null = null
-    let rangeWindow: [number, number] | null = null
 
     const matches = (row: SupabaseRow) =>
       filters.every(filter => filter(row))
@@ -861,8 +861,6 @@ export function createStatefulSupabase(
               return ascending ? comparison : -comparison
             })
           }
-          if (rangeWindow)
-            rows = rows.slice(rangeWindow[0], rangeWindow[1] + 1)
           if (limitCount !== null)
             rows = rows.slice(0, limitCount)
           return { data: rows, error: null }
@@ -913,6 +911,17 @@ export function createStatefulSupabase(
         recordCall('lte', column, value)
         return chain
       },
+      gt: (column: string, value: unknown) => {
+        // The batch page's keyset cursor (#239): `id` greater than the
+        // last id a page returned, compared as Postgres would —
+        // numerically for numbers.
+        filters.push((row) => {
+          const cell = rowValue(row, column)
+          return cell != null && compareValues(cell, value) > 0
+        })
+        recordCall('gt', column, value)
+        return chain
+      },
       neq: (column: string, value: unknown) => {
         filters.push(row => rowValue(row, column) !== value)
         recordCall('neq', column, value)
@@ -939,11 +948,6 @@ export function createStatefulSupabase(
       limit: (count: number) => {
         limitCount = count
         recordCall('limit', count)
-        return chain
-      },
-      range: (from: number, to: number) => {
-        rangeWindow = [from, to]
-        recordCall('range', from, to)
         return chain
       },
       single: () => Promise.resolve(first()),

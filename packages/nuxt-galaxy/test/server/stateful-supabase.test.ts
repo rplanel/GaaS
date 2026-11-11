@@ -45,14 +45,15 @@ describe('the stateful Supabase double', () => {
         .select('id, owner_id')
         .or('is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
         .or(`next_sync_at.is.null,next_sync_at.lte.${now}`)
-        .order('next_sync_at', { ascending: true })
-        .range(0, 19)
+        .gt('id', 0)
+        .order('id', { ascending: true })
+        .limit(20)
 
       expect(error).toBeNull()
-      // `dueByLte` sorts before the null `next_sync_at`s, which go last
-      // under an ascending order and keep their seed order under a
-      // stable sort.
-      expect(data).toEqual([dueByLte, dueNow, admittedByState, admittedBySync, dueWithoutColumn])
+      // The rows answer in `id` order, the one order the page asks for
+      // (#239), and the rows the filter admits keep their seed order
+      // under it.
+      expect(data).toEqual([dueNow, dueByLte, admittedByState, admittedBySync, dueWithoutColumn])
     })
 
     it('answers a row with a stored sync request whatever its is_sync, state and next_sync_at say (#237)', async () => {
@@ -85,8 +86,9 @@ describe('the stateful Supabase double', () => {
         .select('id, owner_id')
         .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
         .or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
-        .order('next_sync_at', { ascending: true })
-        .range(0, 19)
+        .gt('id', 0)
+        .order('id', { ascending: true })
+        .limit(20)
 
       expect(error).toBeNull()
       expect(ids(data)).toEqual([requestedAndBackedOff.id])
@@ -119,25 +121,50 @@ describe('the stateful Supabase double', () => {
     })
   })
 
-  describe('range', () => {
-    it('answers a second window with different rows than the first', async () => {
+  describe('gt', () => {
+    it('answers a page with only the rows after the keyset cursor, the cursor being the last id the page before it returned (#239)', async () => {
       const { supabase } = createStatefulSupabase({
         analyses: [
-          { id: 1 },
-          { id: 2 },
-          { id: 3 },
-          { id: 4 },
+          { id: 9 },
+          { id: 100 },
+          { id: 101 },
         ],
       })
 
-      const page = (from: number, to: number) =>
-        supabase.schema('galaxy').from('analyses').select().order('id', { ascending: true }).range(from, to)
+      const page = (afterId: number) =>
+        supabase.schema('galaxy').from('analyses').select().order('id', { ascending: true }).gt('id', afterId).limit(2)
 
-      const first = await page(0, 1)
-      const second = await page(2, 3)
+      const first = await page(0)
+      // 100 is the last id the first page returned: the next page starts
+      // after it, whatever the rows before it have done since — an
+      // analysis that stops being due mid-run cannot shift another row
+      // out of reach.
+      const second = await page(100)
 
-      expect(ids(first.data)).toEqual([1, 2])
-      expect(ids(second.data)).toEqual([3, 4])
+      expect(ids(first.data)).toEqual([9, 100])
+      expect(ids(second.data)).toEqual([101])
+    })
+
+    it('compares the cursor numerically, not as a string', async () => {
+      const { supabase } = createStatefulSupabase({
+        analyses: [
+          { id: 9 },
+          { id: 100 },
+          { id: 101 },
+        ],
+      })
+
+      const { data } = await supabase
+        .schema('galaxy')
+        .from('analyses')
+        .select()
+        .order('id', { ascending: true })
+        .gt('id', 9)
+        .limit(2)
+
+      // As strings, '100' would not read greater than '9', and the page
+      // after the cursor would be empty.
+      expect(ids(data)).toEqual([100, 101])
     })
   })
 

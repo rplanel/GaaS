@@ -39,15 +39,16 @@ describe('module task registration', () => {
   })
 
   it('gives the sync the decided defaults when the app sets none of them', async () => {
-    // The lease, the batch, the two limits and the backoff caps are
-    // decisions of #238, and the module is where they come from when the
-    // app sets none (R6 of the !255 first review): a runtime config read
-    // straight from the fixture, which asks for no sync options of its
-    // own.
+    // The lease, the batch, its concurrency, the two limits and the
+    // backoff caps are decisions of #238 and #239, and the module is
+    // where they come from when the app sets none (R6 of the !255 first
+    // review): a runtime config read straight from the fixture, which
+    // asks for no sync options of its own.
     const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync)
     expect(sync).toEqual({
       lockTtlSeconds: 420,
       batchSize: 20,
+      concurrency: 4,
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
       retryBaseDelayMs: 200,
@@ -62,6 +63,17 @@ describe('module task registration', () => {
 
   it('rejects non-positive syncBatchSize', async () => {
     await expect(loadModuleConfig({ syncBatchSize: 0 })).rejects.toThrow('syncBatchSize must be positive')
+  })
+
+  it('rejects a syncConcurrency below 1', async () => {
+    // #239: a page asked to run no syncs at once, or a negative number of
+    // them, has no meaning.
+    await expect(loadModuleConfig({ syncConcurrency: 0 })).rejects.toThrow('syncConcurrency must be an integer of at least 1')
+  })
+
+  it('rejects a non-integer syncConcurrency', async () => {
+    // #239: 2.5 syncs at once is no number of fibers.
+    await expect(loadModuleConfig({ syncConcurrency: 1.5 })).rejects.toThrow('syncConcurrency must be an integer of at least 1')
   })
 
   it('rejects non-positive syncLockTtlSeconds', async () => {

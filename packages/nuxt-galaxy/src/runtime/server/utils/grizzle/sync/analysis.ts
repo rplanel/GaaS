@@ -18,6 +18,11 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
 export interface SyncConfig {
   lockTtlSeconds: number
   batchSize: number
+  /**
+   * How many analyses one batch page syncs at once (#239). The task's
+   * page loop reads it; the effect itself does not.
+   */
+  concurrency: number
   /** One analysis's time limit, in seconds (#238): refused by setup unless below `lockTtlSeconds`. */
   analysisTimeoutSeconds: number
   /** Read only by the saved backoff until #240. */
