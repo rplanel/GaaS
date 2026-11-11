@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockInitLogger = vi.hoisted(() => vi.fn())
 const mockUseRuntimeConfig = vi.hoisted(() => vi.fn())
 
-vi.mock('evlog', () => ({
+vi.mock('evlog', async importOriginal => ({
+  // The real `drainPlugin` stays: the injected shape must match what evlog
+  // extracts from the slot.
+  ...(await importOriginal<object>()),
   initLogger: mockInitLogger,
 }))
 
@@ -22,12 +25,12 @@ describe('injectEvlogFileDrain', () => {
     delete (globalThis as unknown as Record<symbol, unknown>)[SLOT]
   })
 
-  it('sets the drain on evlog\'s file-config slot', () => {
+  it('adds the file drain to the slot as a named plugin', () => {
     const drain = vi.fn()
 
     injectEvlogFileDrain(drain)
 
-    expect(slotValue()).toEqual({ drain })
+    expect(slotValue()).toEqual({ plugins: [{ name: 'nuxt-galaxy-file', drain }] })
   })
 
   it('keeps the rest of an app config that declares no drain of its own', () => {
@@ -37,16 +40,26 @@ describe('injectEvlogFileDrain', () => {
     const drain = vi.fn()
     injectEvlogFileDrain(drain)
 
-    expect(slotValue()).toEqual({ service: 'my-app', enrich, drain })
+    expect(slotValue()).toEqual({ service: 'my-app', enrich, plugins: [{ name: 'nuxt-galaxy-file', drain }] })
   })
 
-  it('leaves an app config that declares its own drain untouched', () => {
+  it('runs beside an app config that declares its own drain', () => {
     const appDrain = vi.fn()
     ;(globalThis as unknown as Record<symbol, unknown>)[SLOT] = { service: 'my-app', drain: appDrain }
 
+    const drain = vi.fn()
+    injectEvlogFileDrain(drain)
+
+    expect(slotValue()).toEqual({ service: 'my-app', drain: appDrain, plugins: [{ name: 'nuxt-galaxy-file', drain }] })
+  })
+
+  it('replaces its own earlier entry instead of stacking one per injection', () => {
     injectEvlogFileDrain(vi.fn())
 
-    expect(slotValue()).toEqual({ service: 'my-app', drain: appDrain })
+    const drain = vi.fn()
+    injectEvlogFileDrain(drain)
+
+    expect(slotValue()).toEqual({ plugins: [{ name: 'nuxt-galaxy-file', drain }] })
   })
 })
 

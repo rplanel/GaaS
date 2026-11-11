@@ -1,6 +1,6 @@
 import type { DrainFn } from 'evlog'
 import { useRuntimeConfig } from '#imports'
-import { initLogger } from 'evlog'
+import { drainPlugin, initLogger } from 'evlog'
 
 /**
  * evlog's file-config slot: the plugin generated from `evlog.config.ts` fills
@@ -13,26 +13,29 @@ import { initLogger } from 'evlog'
  * reset every setting it does not pass, `evlog.config.ts`'s plugins and
  * `sampling`/`silent`/`stringify`/`dev` included, since `initLogger` assigns
  * each field unconditionally. The slot key and the extraction are evlog
- * internals; the lockfile pins the version they hold for, and the upstream
- * issue against evlog asks for a public channel for a module-contributed
- * drain to replace this.
+ * internals; the catalog pins evlog to the exact version they hold for, and
+ * the upstream issue against evlog asks for a public channel for a
+ * module-contributed drain to replace this.
  */
 const EVLOG_FILE_CONFIG_SLOT = 'evlog.config.file'
 
+/** The plugin name the file drain rides under; the runner de-dupes by name. */
+const FILE_DRAIN_PLUGIN_NAME = 'nuxt-galaxy-file'
+
 /**
- * Puts the file drain into evlog's file-config slot, so evlog's own
- * `initLogger` call carries it for request events and standalone ones alike
- * — the plugin runner drains both. An `evlog.config.ts` that declares its
- * own `drain` wins: ours is only a default for configs that have none, and
- * the rest of an existing config is preserved.
+ * Adds the file drain to evlog's file-config slot as a named plugin, so
+ * evlog's own `initLogger` call carries it for request events and standalone
+ * ones alike — the plugin runner drains both. An `evlog.config.ts` that
+ * declares its own `drain` keeps it: both drains receive every event, the
+ * multi-sink behaviour `main`'s request-side hook had, and the rest of the
+ * config is preserved.
  */
 export function injectEvlogFileDrain(drain: DrainFn): void {
   const slot = Symbol.for(EVLOG_FILE_CONFIG_SLOT)
   const owner = globalThis as typeof globalThis & Record<symbol, unknown>
-  const existing = owner[slot] as { drain?: DrainFn } | undefined
-  if (existing?.drain)
-    return
-  owner[slot] = { ...existing, drain }
+  const existing = owner[slot] as { plugins?: Array<{ name?: string }> } | undefined
+  const plugins = existing?.plugins?.filter(plugin => plugin?.name !== FILE_DRAIN_PLUGIN_NAME) ?? []
+  owner[slot] = { ...existing, plugins: [...plugins, drainPlugin(FILE_DRAIN_PLUGIN_NAME, drain)] }
 }
 
 /**
