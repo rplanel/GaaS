@@ -1335,6 +1335,14 @@ describe('syncAnalysisEffect', () => {
       ],
     }
 
+    // A double's call history outlives its test, and the tests below read
+    // whether the job sync was reached and the lock released by their own
+    // attempt alone.
+    beforeEach(() => {
+      vi.mocked(syncJobEffect).mockClear()
+      vi.mocked(releaseSyncLock).mockClear()
+    })
+
     /** The clear's `sync_requested_at` bound, of the runs the tests make. */
     function clearBounds(calls: RecordedCalls): unknown[][] {
       return callsTo(calls, 'lte').filter(call => call[0] === 'sync_requested_at')
@@ -1456,9 +1464,10 @@ describe('syncAnalysisEffect', () => {
       ])
     })
 
-    it('is not cleared when the attempt dies mid-sync', async () => {
+    it('is spent when the attempt crashes after its state write, behind the backoff the crash saved', async () => {
+      const before = Date.now()
       const supabase = createMockSupabase({
-        analysisSelectResult: { data: baseAnalysisRow, error: null },
+        analysisSelectResult: { data: { ...baseAnalysisRow, sync_attempts: 2 }, error: null },
       })
       const layer = createMockGalaxyLayer(completedInvocation)
       vi.mocked(syncJobEffect).mockReturnValueOnce(Effect.die(new Error('the job sync exploded')))
@@ -1467,8 +1476,8 @@ describe('syncAnalysisEffect', () => {
         syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
       )
 
-      // A defect reaches neither tap, so the request stays for the next
-      // run to take up again (R6).
+      // The crash surfaces unchanged, for the task to fold as a failed
+      // attempt ("Analysis crashed: …").
       expect(Exit.isFailure(result)).toBe(true)
       const failure = Exit.match(result, {
         onFailure: cause => Cause.squash(cause),
@@ -1476,10 +1485,54 @@ describe('syncAnalysisEffect', () => {
       })
       expect(failure).toBeInstanceOf(Error)
       expect((failure as Error).message).toBe('the job sync exploded')
-      expect(supabase.__calls.update ?? []).not.toContainEqual([{ sync_requested_at: null }])
+
+      // A crash is a failed attempt like any other (R4 of the !263
+      // review). The state write before the job loop had already reset
+      // the counter; were the crash to save nothing, that reset would
+      // leave the analysis due on every tick without end. So the exact
+      // writes of a failed attempt follow it: the backoff, counted from
+      // the row as it was read, then the spent request.
+      const { __calls: calls } = supabase
+      expect(calls.update).toEqual([
+        [expect.objectContaining({ state: 'completed', sync_attempts: 0, last_sync_error_at: null, next_sync_at: null })],
+        [expect.objectContaining({ outcome: 'success' })],
+        [{ sync_attempts: 3, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+        [{ sync_requested_at: null }],
+      ])
+      // Two failures before this one ask for 30 s × 2² = 120 s.
+      const backoff = calls.update![2]![0] as Record<string, unknown>
+      const nextSyncAt = new Date(backoff.next_sync_at as string).getTime()
+      expect(nextSyncAt).toBeGreaterThanOrEqual(before + 120_000 - 1000)
+      expect(nextSyncAt).toBeLessThanOrEqual(before + 120_000 + 5000)
+      expect(clearBounds(calls)).toEqual([['sync_requested_at', LOCKED_AT]])
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
     })
 
-    it('is not cleared when the attempt is interrupted mid-sync', async () => {
+    it('survives a crash before the lock is held, which writes nothing', async () => {
+      vi.mocked(acquireSyncLock).mockReturnValueOnce(Effect.die(new Error('the lock round trip exploded')))
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(completedInvocation)
+
+      const result = await Effect.runPromise(
+        syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+      )
+
+      expect(Exit.isFailure(result)).toBe(true)
+      const failure = Exit.match(result, {
+        onFailure: cause => Cause.squash(cause),
+        onSuccess: () => new Error('the attempt unexpectedly succeeded'),
+      })
+      expect((failure as Error).message).toBe('the lock round trip exploded')
+      // No row was read, so there is no counter to save a backoff from,
+      // and no lock was held, so the attempt holds no request to spend: a
+      // crash there writes nothing, as a failure there does (#240).
+      expect(supabase.__calls.update).toBeUndefined()
+      expect(releaseSyncLock).not.toHaveBeenCalled()
+    })
+
+    it('is not cleared, and no backoff is saved, when the attempt is interrupted mid-sync', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
       })
@@ -1491,9 +1544,42 @@ describe('syncAnalysisEffect', () => {
       await vi.waitFor(() => expect(vi.mocked(syncJobEffect)).toHaveBeenCalled())
       await Effect.runPromise(Fiber.interrupt(fiber))
 
-      // An interruption reaches neither tap, so the request stays — while
-      // the finalizer below it still released the lock.
-      expect(supabase.__calls.update ?? []).not.toContainEqual([{ sync_requested_at: null }])
+      // An interruption — the server's shutdown — is not a failed attempt
+      // (R4 of the !263 review): nothing is written after the state write
+      // the attempt reached, so no backoff is saved and the request stays
+      // for the next run — while the finalizer below it still released
+      // the lock.
+      expect(supabase.__calls.update).toEqual([
+        [expect.objectContaining({ state: 'completed', sync_attempts: 0 })],
+        [expect.objectContaining({ outcome: 'success' })],
+      ])
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
+    })
+
+    it('is not cleared, and no backoff is saved, when an interruption reaches the attempt as its cause', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(completedInvocation)
+      // The attempt's own fiber is not interrupted, so nothing in the
+      // runtime stops the failure handler: only the handler's own reading
+      // of the cause keeps an interruption — here, one the job sync passes
+      // up, as a joined fiber's would be — from counting as a failure.
+      vi.mocked(syncJobEffect).mockReturnValueOnce(Effect.interrupt)
+
+      const result = await Effect.runPromise(
+        syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+      )
+
+      expect(Exit.isFailure(result)).toBe(true)
+      expect(Exit.match(result, {
+        onFailure: Cause.hasInterruptsOnly,
+        onSuccess: () => false,
+      })).toBe(true)
+      expect(supabase.__calls.update).toEqual([
+        [expect.objectContaining({ state: 'completed', sync_attempts: 0 })],
+        [expect.objectContaining({ outcome: 'success' })],
+      ])
       expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
     })
   })

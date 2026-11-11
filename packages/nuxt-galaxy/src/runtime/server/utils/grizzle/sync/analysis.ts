@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
-import { Data, Duration, Effect } from 'effect'
+import { Cause, Data, Duration, Effect } from 'effect'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, isInvocationTerminalState } from '../analysisMonitoring'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
 import { acquireSyncLock, releaseSyncLock, SyncLockHeld } from './lock'
@@ -242,8 +242,8 @@ export function updateAnalysisMonitoringOutcome(
  * string): a request made during the sync carries a later
  * `sync_requested_at` and survives it, for the next run's page query to
  * take up. A run that never acquired the lock holds nothing
- * (`heldSince` null) and clears nothing, and a defect or an interruption —
- * which `Effect.tap`/`Effect.tapError` never see — clears nothing either.
+ * (`heldSince` null) and clears nothing, and an interrupted attempt is
+ * never handed here: its request stays for the next run.
  *
  * The clear is the request's own write, not sync state: it must never change
  * the sync's outcome, so a failed clear is only warned about — the request
@@ -279,6 +279,56 @@ function clearSyncRequestEffect(
   }).pipe(
     Effect.catch(error =>
       Effect.logWarning('failed to clear sync request', { analysisId, message: error.message }),
+    ),
+  )
+}
+
+/**
+ * Saves the backoff of a failed attempt (#240): `sync_attempts` + 1, and
+ * `next_sync_at` one tick of the schedule after now, doubled for each
+ * failure before this one and capped by `backoffMaxSeconds`.
+ *
+ * Every failed attempt backs off: a transient failure may recover on its
+ * own, and a permanent one — an invocation Galaxy no longer holds, an
+ * ownership mismatch — would otherwise be due again on every tick without
+ * end. The count is the one the attempt read off the row, before its own
+ * state write reset it. An attempt that failed before reading the row
+ * (`analysis` null: a row that is not there, a lock never taken) has no
+ * count to go on and saves nothing. A failed write is only logged: the
+ * attempt's own failure is what the caller reports.
+ */
+function saveSyncBackoffEffect(
+  supabase: SupabaseClient<Database>,
+  analysisId: number,
+  analysis: { sync_attempts: number } | null,
+  backoffMaxSeconds: number,
+) {
+  if (!analysis) {
+    return Effect.void
+  }
+  return Effect.gen(function* () {
+    const delayMs = Math.min(
+      SYNC_BACKOFF_BASE_MS * 2 ** analysis.sync_attempts,
+      backoffMaxSeconds * 1000,
+    )
+    const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
+    yield* Effect.tryPromise({
+      try: () =>
+        supabase
+          .schema('galaxy')
+          .from('analyses')
+          .update({
+            sync_attempts: analysis.sync_attempts + 1,
+            last_sync_error_at: new Date().toISOString(),
+            next_sync_at: nextSyncAt,
+          })
+          .eq('id', analysisId),
+      catch: dbError =>
+        new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
+    })
+  }).pipe(
+    Effect.catch(dbError =>
+      Effect.logError('failed to record sync attempt', { message: dbError.message }),
     ),
   )
 }
@@ -576,48 +626,22 @@ export function syncAnalysisEffect(
     // sync request is spent.
     Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
-    Effect.catch((originalError) => {
-      // Every failure backs off (#240): a transient one may recover on its
-      // own, and a permanent one — an invocation Galaxy no longer holds,
-      // an ownership mismatch — would otherwise be due again on every
-      // tick without end. The row must have been read to write one: a
-      // failure before that (a row that is not there) has nothing to save.
-      const analysis = currentAnalysis
-      if (!analysis) {
-        return Effect.fail(originalError)
-      }
-      return Effect.gen(function* () {
-        const delayMs = Math.min(
-          SYNC_BACKOFF_BASE_MS * 2 ** analysis.sync_attempts,
-          syncConfig.backoffMaxSeconds * 1000,
-        )
-        const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
-        yield* Effect.tryPromise({
-          try: () =>
-            supabase
-              .schema('galaxy')
-              .from('analyses')
-              .update({
-                sync_attempts: analysis.sync_attempts + 1,
-                last_sync_error_at: new Date().toISOString(),
-                next_sync_at: nextSyncAt,
-              })
-              .eq('id', analysisId),
-          catch: dbError =>
-            new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
-        }).pipe(
-          Effect.catch(dbError =>
-            Effect.logError('failed to record sync attempt', { message: dbError.message }),
-          ),
-        )
-        return yield* Effect.fail(originalError)
-      })
-    }),
-    // An attempt has finished — in success or in typed failure — so the
-    // request it was asked for is spent (#237). Nothing is cleared before
-    // this point: a defect or an interruption reaches neither tap, so an
-    // interrupted attempt leaves the request for the next run.
+    // A failed attempt — a typed failure or a crash — saves its backoff,
+    // then spends the request it was asked for (#237, #240), and fails on
+    // with its cause unchanged. A crash is a failed attempt like any other
+    // (R4 of the !263 review): the state write before the job loop has
+    // already reset the counter, so a crash that saved nothing would leave
+    // the analysis due on every tick without end. An interruption — the
+    // server's shutdown — is not an attempt that failed: it writes nothing,
+    // and the request stays for the next run.
+    Effect.tapCauseIf(
+      cause => !Cause.hasInterruptsOnly(cause),
+      () => saveSyncBackoffEffect(supabase, analysisId, currentAnalysis, syncConfig.backoffMaxSeconds).pipe(
+        Effect.andThen(clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
+      ),
+    ),
+    // An attempt has finished in success, so the request it was asked for
+    // is spent (#237).
     Effect.tap(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
-    Effect.tapError(() => clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
   )
 }
