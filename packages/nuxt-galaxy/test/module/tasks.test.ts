@@ -39,19 +39,18 @@ describe('module task registration', () => {
   })
 
   it('gives the sync the decided defaults when the app sets none of them', async () => {
-    // The lease, the batch, the two limits and the backoff caps are
-    // decisions of #238, and the module is where they come from when the
-    // app sets none (R6 of the !255 first review): a runtime config read
-    // straight from the fixture, which asks for no sync options of its
-    // own.
+    // The lease, the batch and the two limits are decisions of #238, the
+    // backoff cap of #240, and the module is where they come from when
+    // the app sets none (R6 of the !255 first review): a runtime config
+    // read straight from the fixture, which asks for no sync options of
+    // its own.
     const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync)
     expect(sync).toEqual({
       lockTtlSeconds: 420,
       batchSize: 20,
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
-      retryBaseDelayMs: 200,
-      retryMaxDelayMs: 2000,
+      backoffMaxSeconds: 600,
     })
   })
 
@@ -93,11 +92,7 @@ describe('module task registration', () => {
     expect(nitro.experimental?.tasks).toBe(true)
   })
 
-  it('rejects negative syncRetryBaseDelayMs', async () => {
-    await expect(loadModuleConfig({ syncRetryBaseDelayMs: -1 })).rejects.toThrow('syncRetryBaseDelayMs must be non-negative')
-  })
-
-  it('rejects syncRetryMaxDelayMs less than syncRetryBaseDelayMs', async () => {
-    await expect(loadModuleConfig({ syncRetryBaseDelayMs: 1000, syncRetryMaxDelayMs: 500 })).rejects.toThrow('syncRetryMaxDelayMs must be >= syncRetryBaseDelayMs')
+  it('rejects non-positive syncBackoffMaxSeconds', async () => {
+    await expect(loadModuleConfig({ syncBackoffMaxSeconds: 0 })).rejects.toThrow('syncBackoffMaxSeconds must be positive')
   })
 })

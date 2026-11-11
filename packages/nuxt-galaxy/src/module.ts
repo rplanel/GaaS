@@ -164,20 +164,16 @@ export interface ModuleOptions {
   syncAnalysisTimeoutSeconds?: number
 
   /**
-   * Base delay in milliseconds before the first retry after a transient failure.
-   * Read only by the saved backoff until #240.
-   * @default 200
+   * Cap, in seconds, on the backoff a failed sync saves before its
+   * analysis is due again (#240). Every failure backs off: the delay
+   * starts at one tick of the sync schedule (30 s) and doubles with each
+   * successive failure, capped here. A successful sync resets the backoff,
+   * and a Sync asked for from the analysis page is due on the next tick
+   * whatever the backoff says (#237).
+   * @default 600
    * @type number
    */
-  syncRetryBaseDelayMs?: number
-
-  /**
-   * Maximum delay in milliseconds between retries.
-   * Read only by the saved backoff until #240.
-   * @default 2000
-   * @type number
-   */
-  syncRetryMaxDelayMs?: number
+  syncBackoffMaxSeconds?: number
 }
 
 export default defineNuxtModule<ModuleOptions>({
@@ -237,8 +233,7 @@ export default defineNuxtModule<ModuleOptions>({
     syncBatchSize: 20,
     syncCallTimeoutSeconds: 60,
     syncAnalysisTimeoutSeconds: 300,
-    syncRetryBaseDelayMs: 200,
-    syncRetryMaxDelayMs: 2000,
+    syncBackoffMaxSeconds: 600,
   },
 
   // The function holding your module logic, it can be asynchronous
@@ -250,8 +245,7 @@ export default defineNuxtModule<ModuleOptions>({
     const syncLockTtlSeconds = moduleOptions.syncLockTtlSeconds ?? 420
     const syncCallTimeoutSeconds = moduleOptions.syncCallTimeoutSeconds ?? 60
     const syncAnalysisTimeoutSeconds = moduleOptions.syncAnalysisTimeoutSeconds ?? 300
-    const syncRetryBaseDelayMs = moduleOptions.syncRetryBaseDelayMs ?? 200
-    const syncRetryMaxDelayMs = moduleOptions.syncRetryMaxDelayMs ?? 2000
+    const syncBackoffMaxSeconds = moduleOptions.syncBackoffMaxSeconds ?? 600
 
     if (!(syncBatchSize > 0))
       throw new Error('syncBatchSize must be positive')
@@ -271,10 +265,8 @@ export default defineNuxtModule<ModuleOptions>({
       throw new Error('syncAnalysisTimeoutSeconds must be below syncLockTtlSeconds')
     if (!(syncCallTimeoutSeconds <= syncAnalysisTimeoutSeconds))
       throw new Error('syncCallTimeoutSeconds must not exceed syncAnalysisTimeoutSeconds')
-    if (!(syncRetryBaseDelayMs >= 0))
-      throw new Error('syncRetryBaseDelayMs must be non-negative')
-    if (!(syncRetryMaxDelayMs >= syncRetryBaseDelayMs))
-      throw new Error('syncRetryMaxDelayMs must be >= syncRetryBaseDelayMs')
+    if (!(syncBackoffMaxSeconds > 0))
+      throw new Error('syncBackoffMaxSeconds must be positive')
 
     const _resolvedLogs = logOptions.resolveLogOptions(nuxt.options.dev, moduleOptions.logs)
 
@@ -333,8 +325,7 @@ export default defineNuxtModule<ModuleOptions>({
           batchSize: syncBatchSize,
           callTimeoutSeconds: syncCallTimeoutSeconds,
           analysisTimeoutSeconds: syncAnalysisTimeoutSeconds,
-          retryBaseDelayMs: syncRetryBaseDelayMs,
-          retryMaxDelayMs: syncRetryMaxDelayMs,
+          backoffMaxSeconds: syncBackoffMaxSeconds,
         },
       },
     ) as typeof nuxt.options.runtimeConfig.galaxy
@@ -435,6 +426,9 @@ export default defineNuxtModule<ModuleOptions>({
     nuxt.options.nitro = defu(nuxt.options.nitro || {}, {
       storage: { [GALAXY_CACHE_MOUNT]: cacheStorage },
       experimental: { tasks: true },
+      // The tick is the saved backoff's base (#240): a failed sync waits
+      // one tick, then double that, and so on. Change it together with
+      // `SYNC_BACKOFF_BASE_MS` in `runtime/server/utils/grizzle/sync/analysis.ts`.
       scheduledTasks: { '*/30 * * * * *': ['galaxy:sync-analyses'] },
       tasks: {
         'galaxy:sync-analyses': {
@@ -592,8 +586,7 @@ declare module '@nuxt/schema' {
         batchSize: number
         callTimeoutSeconds: number
         analysisTimeoutSeconds: number
-        retryBaseDelayMs: number
-        retryMaxDelayMs: number
+        backoffMaxSeconds: number
       }
     }
   }

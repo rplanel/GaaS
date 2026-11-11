@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
-import { Cause, Data, Duration, Effect } from 'effect'
+import { Data, Duration, Effect } from 'effect'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, isInvocationTerminalState } from '../analysisMonitoring'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
 import { acquireSyncLock, releaseSyncLock, SyncLockHeld } from './lock'
@@ -15,68 +15,24 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
   readonly cause?: unknown
 }> {}
 
+/**
+ * The saved backoff's base (#240): one tick of the `galaxy:sync-analyses`
+ * schedule, registered in `src/module.ts`. The two must move together — a
+ * backoff shorter than the tick delays nothing.
+ */
+const SYNC_BACKOFF_BASE_MS = 30_000
+
 export interface SyncConfig {
   lockTtlSeconds: number
   batchSize: number
   /** One analysis's time limit, in seconds (#238): refused by setup unless below `lockTtlSeconds`. */
   analysisTimeoutSeconds: number
-  /** Read only by the saved backoff until #240. */
-  retryBaseDelayMs: number
-  /** Read only by the saved backoff until #240. */
-  retryMaxDelayMs: number
+  /** The saved backoff's cap, in seconds (#240): refused by setup unless positive. */
+  backoffMaxSeconds: number
 }
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * Whether a `TimeoutError` sits anywhere in the error's cause chain: a
- * timed-out call carries one under its domain error, a timed-out analysis
- * is one itself.
- */
-function hasTimedOut(error: unknown): boolean {
-  // The guard keeps a cause cycle from spinning; a real chain is short.
-  let current: unknown = error
-  for (let depth = 0; current !== null && current !== undefined && depth < 10; depth++) {
-    if (Cause.isTimeoutError(current)) {
-      return true
-    }
-    current = (current as { cause?: unknown }).cause
-  }
-  return false
-}
-
-/**
- * Whether a failure is one a later run may get over on its own. It decides
- * one thing only (#238): whether a failure saves a backoff, which the next
- * run reads. A timed-out call or analysis counts, by its cause rather than
- * by anything its message says; so do the 503/429 Galaxy answers while
- * overloaded. #240 makes every failure back off and deletes this predicate.
- */
-export function isTransientError(error: unknown): boolean {
-  if (hasTimedOut(error)) {
-    return true
-  }
-
-  const statusCode = bt.extractStatusCode(error)
-  if (statusCode === 503 || statusCode === 429) {
-    return true
-  }
-
-  const message = getErrorMessage(error).toLowerCase()
-  const transientIndicators = [
-    '503',
-    'service unavailable',
-    'service is unavailable',
-    '429',
-    'too many requests',
-    'econnrefused',
-    'etimedout',
-    'fetch failed',
-    'network',
-  ]
-  return transientIndicators.some(indicator => message.includes(indicator))
 }
 
 /** A Galaxy job of an invocation step, with the step's own report of it. */
@@ -616,18 +572,25 @@ export function syncAnalysisEffect(
     // that never answers cannot hold up the whole run (#238). The scope
     // wraps the timeout, so a timeout failure unwinds through the scope —
     // the lock's finalizer runs — before it surfaces below, and the
-    // analysis counts as a failed attempt: a backoff is saved, since a
-    // timeout is transient, and the sync request is spent.
+    // analysis counts as a failed attempt: a backoff is saved, and the
+    // sync request is spent.
     Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
     Effect.catch((originalError) => {
-      if (!currentAnalysis || !isTransientError(originalError)) {
+      // Every failure backs off (#240): a transient one may recover on its
+      // own, and a permanent one — an invocation Galaxy no longer holds,
+      // an ownership mismatch — would otherwise be due again on every
+      // tick without end. The row must have been read to write one: a
+      // failure before that (a row that is not there) has nothing to save.
+      const analysis = currentAnalysis
+      if (!analysis) {
         return Effect.fail(originalError)
       }
-      const analysis = currentAnalysis
       return Effect.gen(function* () {
-        const baseDelayMs = syncConfig.retryBaseDelayMs
-        const delayMs = Math.min(baseDelayMs * 2 ** analysis.sync_attempts, syncConfig.retryMaxDelayMs)
+        const delayMs = Math.min(
+          SYNC_BACKOFF_BASE_MS * 2 ** analysis.sync_attempts,
+          syncConfig.backoffMaxSeconds * 1000,
+        )
         const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
         yield* Effect.tryPromise({
           try: () =>

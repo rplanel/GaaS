@@ -47,8 +47,7 @@ const defaultSyncConfig = {
   batchSize: 20,
   callTimeoutSeconds: 60,
   analysisTimeoutSeconds: 300,
-  retryBaseDelayMs: 200,
-  retryMaxDelayMs: 2000,
+  backoffMaxSeconds: 600,
 }
 
 interface MockSupabaseTaskConfig {

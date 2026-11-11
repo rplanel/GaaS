@@ -3,17 +3,17 @@ import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
 import { Cause, Effect, Exit, Fiber, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { syncJobEffect, SyncJobError } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
+import { syncJobEffect } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import {
   acquireSyncLock,
   releaseSyncLock,
   SyncLockHeld,
 } from '../../../../../src/runtime/server/utils/grizzle/sync/lock'
-import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
+import { syncOutputDatasetEffect } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
 import { createFailingGalaxyLayer, createLogCaptureLayer, createMockGalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer } from '../../../fixtures'
 
 // Sibling helpers are imported from the implementation under test.
-const { syncAnalysisEffect, isTransientError } = await import(
+const { syncAnalysisEffect } = await import(
   '../../../../../src/runtime/server/utils/grizzle/sync/analysis',
 )
 
@@ -162,8 +162,7 @@ const defaultSyncConfig = {
   lockTtlSeconds: 420,
   batchSize: 20,
   analysisTimeoutSeconds: 300,
-  retryBaseDelayMs: 200,
-  retryMaxDelayMs: 2000,
+  backoffMaxSeconds: 600,
 }
 
 function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
@@ -1129,9 +1128,12 @@ describe('syncAnalysisEffect', () => {
     await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
 
     const { __calls: calls } = supabase
-    // The attempt finished, in failure, so its stored request is cleared
-    // (#237) — the only write this failure leaves behind.
-    expect(calls.update).toEqual([[{ sync_requested_at: null }]])
+    // The failure leaves the backoff it saved (#240), then the stored
+    // request is cleared (#237): the catch's write before the tapError's.
+    expect(calls.update).toEqual([
+      [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+      [{ sync_requested_at: null }],
+    ])
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
@@ -1146,7 +1148,7 @@ describe('syncAnalysisEffect', () => {
     expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
   })
 
-  it('fails after a single attempt when Galaxy keeps answering transient errors', async () => {
+  it('fails after a single attempt when Galaxy keeps answering errors', async () => {
     const { layer, getCount } = createRetryingGalaxyLayer([
       new Error('Service Unavailable'),
     ])
@@ -1202,7 +1204,7 @@ describe('syncAnalysisEffect', () => {
     ])
   })
 
-  it('increments sync_attempts and schedules next_sync_at after a failed transient attempt', async () => {
+  it('increments sync_attempts and schedules next_sync_at after a failed attempt', async () => {
     const before = Date.now()
     const rowWithAttempts = { ...baseAnalysisRow, sync_attempts: 2 }
     const supabase = createMockSupabase({
@@ -1223,7 +1225,10 @@ describe('syncAnalysisEffect', () => {
     expect(payload.last_sync_error_at).toEqual(expect.any(String))
     const lastSyncErrorAt = new Date(payload.last_sync_error_at as string).getTime()
     expect(lastSyncErrorAt).toBeGreaterThanOrEqual(before)
-    const expectedDelayMs = Math.min(defaultSyncConfig.retryBaseDelayMs * 2 ** 2, defaultSyncConfig.retryMaxDelayMs)
+    // One tick of the `*/30 * * * * *` schedule in `src/module.ts` is the
+    // backoff's base (#240): the third failure doubles it twice over, and
+    // the default cap is far above it.
+    const expectedDelayMs = Math.min(30_000 * 2 ** 2, defaultSyncConfig.backoffMaxSeconds * 1000)
     const nextSyncAt = new Date(payload.next_sync_at as string).getTime()
     expect(nextSyncAt).toBeGreaterThanOrEqual(before + expectedDelayMs - 1000)
     expect(nextSyncAt).toBeLessThanOrEqual(before + expectedDelayMs + 5000)
@@ -1256,6 +1261,56 @@ describe('syncAnalysisEffect', () => {
     expect(attemptUpdate).toBeDefined()
     const payload = attemptUpdate![0] as Record<string, unknown>
     expect(payload.sync_attempts).toBe(1)
+  })
+
+  it('saves a backoff on a failure that is not transient, so the analysis is not due again before it ends', async () => {
+    // An ownership mismatch never recovers on its own (#240): before, it
+    // was due again on every tick without end.
+    const before = Date.now()
+    const supabase = createMockSupabase({
+      analysisSelectResult: { data: { ...baseAnalysisRow, owner_id: 'someone-else' }, error: null },
+    })
+    const layer = createMockGalaxyLayer(scheduledInvocation)
+
+    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
+
+    const { __calls: calls } = supabase
+    const attemptUpdate = callsTo(calls, 'update').find((call) => {
+      const payload = call[0] as Record<string, unknown>
+      return payload && Object.prototype.hasOwnProperty.call(payload, 'sync_attempts')
+    })
+    expect(attemptUpdate).toBeDefined()
+    const payload = attemptUpdate![0] as Record<string, unknown>
+    expect(payload.sync_attempts).toBe(1)
+    // The first failure waits one tick — the backoff's base (#240), the
+    // other side of the `*/30 * * * * *` schedule in `src/module.ts`.
+    const nextSyncAt = new Date(payload.next_sync_at as string).getTime()
+    expect(nextSyncAt).toBeGreaterThanOrEqual(before + 30_000 - 1000)
+    expect(nextSyncAt).toBeLessThanOrEqual(before + 30_000 + 5000)
+  })
+
+  it('caps the saved backoff at syncBackoffMaxSeconds', async () => {
+    const before = Date.now()
+    const rowWithAttempts = { ...baseAnalysisRow, sync_attempts: 2 }
+    const supabase = createMockSupabase({
+      analysisSelectResult: { data: rowWithAttempts, error: null },
+    })
+    const layer = createFailingGalaxyLayer(new Error('Service Unavailable'))
+
+    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, { ...defaultSyncConfig, backoffMaxSeconds: 90 }))).rejects.toThrow('Galaxy service is unavailable')
+
+    const { __calls: calls } = supabase
+    const attemptUpdate = callsTo(calls, 'update').find((call) => {
+      const payload = call[0] as Record<string, unknown>
+      return payload && Object.prototype.hasOwnProperty.call(payload, 'sync_attempts') && payload.sync_attempts === 3
+    })
+    expect(attemptUpdate).toBeDefined()
+    const payload = attemptUpdate![0] as Record<string, unknown>
+    // Two failures before this one ask for 30 s × 2² = 120 s; the cap
+    // answers 90 s.
+    const nextSyncAt = new Date(payload.next_sync_at as string).getTime()
+    expect(nextSyncAt).toBeGreaterThanOrEqual(before + 90_000 - 1000)
+    expect(nextSyncAt).toBeLessThanOrEqual(before + 90_000 + 5000)
   })
 
   describe('the stored sync request (#237)', () => {
@@ -1333,9 +1388,13 @@ describe('syncAnalysisEffect', () => {
       await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Ownership mismatch')
 
       // The attempt finished — in failure — so the request it was asked
-      // for is spent. It is the only write a failed-attempt-at-ownership
-      // leaves behind, which is what makes this assertion exact.
-      expect(supabase.__calls.update).toEqual([[{ sync_requested_at: null }]])
+      // for is spent, after the backoff the failure saved (#240): the
+      // exact writes of one failed attempt, the catch's backoff before
+      // the tapError's clear.
+      expect(supabase.__calls.update).toEqual([
+        [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+        [{ sync_requested_at: null }],
+      ])
     })
 
     it('warns and swallows a refused clear on the failure path, never changing the outcome', async () => {
@@ -1357,7 +1416,12 @@ describe('syncAnalysisEffect', () => {
       expect(messages.join('\n')).toContain('update refused')
       // The clear was attempted and refused, and the run still ends with
       // the sync's own failure: the request survives for the next run.
-      expect(supabase.__calls.update).toEqual([[{ sync_requested_at: null }]])
+      // The backoff the failure saved (#240) sits before the refused
+      // clear — the catch's write, then the tapError's.
+      expect(supabase.__calls.update).toEqual([
+        [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+        [{ sync_requested_at: null }],
+      ])
     })
 
     it('swallows a refused clear on the success path too, and the sync still finishes', async () => {
@@ -1469,8 +1533,8 @@ describe('syncAnalysisEffect', () => {
       // surfaced.
       expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
       const { __calls: calls } = supabase
-      // A timed-out analysis counts as a failed attempt: a timeout is
-      // transient, so a backoff is saved for the next run …
+      // A timed-out analysis counts as a failed attempt: every failure
+      // saves a backoff for the next run to read (#240) …
       const attemptUpdate = callsTo(calls, 'update').find((call) => {
         const payload = call[0] as Record<string, unknown>
         return payload && Object.prototype.hasOwnProperty.call(payload, 'sync_attempts')
@@ -1508,58 +1572,5 @@ describe('syncAnalysisEffect', () => {
       // scope registered ran with the token — no lock left to its lease.
       expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
     })
-  })
-})
-
-describe('isTransientError', () => {
-  it('treats GalaxyApiError statusCode 503 and 429 as transient', () => {
-    expect(isTransientError(new bt.GalaxyApiError({ message: 'Service Unavailable', statusCode: 503 }))).toBe(true)
-    expect(isTransientError(new bt.GalaxyApiError({ message: 'Upstream Error', statusCode: 429 }))).toBe(true)
-  })
-
-  it('does not treat 400/404 status codes as transient', () => {
-    expect(isTransientError(new bt.GalaxyApiError({ message: 'Bad Request', statusCode: 400 }))).toBe(false)
-    expect(isTransientError(new bt.GalaxyApiError({ message: 'Not Found', statusCode: 404 }))).toBe(false)
-  })
-
-  it('preserves the existing message heuristic', () => {
-    expect(isTransientError(new Error('Service Unavailable'))).toBe(true)
-    expect(isTransientError(new Error('Too Many Requests'))).toBe(true)
-    expect(isTransientError(new Error('network error'))).toBe(true)
-    expect(isTransientError(new Error('permanent failure'))).toBe(false)
-  })
-
-  it('treats a timed-out analysis as transient, by the failure itself', () => {
-    expect(isTransientError(new Cause.TimeoutError())).toBe(true)
-  })
-
-  it('treats a timed-out call as transient, by the TimeoutError under its domain error', () => {
-    // A per-call timeout surfaces as the operation's own domain error with
-    // the TimeoutError as its cause, so the walk down the cause chain is
-    // what must find it (#238).
-    const timedOutCall = new Error('Galaxy did not answer within 60 s', {
-      cause: new Cause.TimeoutError(),
-    })
-    expect(isTransientError(timedOutCall)).toBe(true)
-  })
-
-  it('treats a timed-out job fetch as transient, by the cause a SyncJobError keeps', () => {
-    // The job path wraps a Galaxy failure in a SyncJobError: only the
-    // cause it keeps says the call timed out, so a backoff is saved (#238).
-    const timedOutFetch = new SyncJobError({
-      message: 'Failed to fetch job from Galaxy: Galaxy did not answer within 60 s',
-      cause: new Cause.TimeoutError(),
-    })
-    expect(isTransientError(timedOutFetch)).toBe(true)
-    expect(isTransientError(new SyncJobError({ message: 'Failed to update job: boom' }))).toBe(false)
-  })
-
-  it('treats a timed-out dataset fetch or download as transient, by the cause a SyncOutputError keeps', () => {
-    const timedOutDownload = new SyncOutputError({
-      message: 'Failed to download dataset stream from Galaxy: Galaxy did not answer within 60 s',
-      cause: new Cause.TimeoutError(),
-    })
-    expect(isTransientError(timedOutDownload)).toBe(true)
-    expect(isTransientError(new SyncOutputError({ message: 'History 42 not found' }))).toBe(false)
   })
 })
