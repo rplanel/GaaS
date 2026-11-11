@@ -99,6 +99,8 @@ deno install npm:blendtype
 
 `effect` (4.x) is a peer dependency: install it beside blendtype (`pnpm add effect`), so your code and blendtype share one copy of Effect.
 
+`evlog` is an ordinary dependency, installed with blendtype. It is what blendtype writes its Galaxy totals with (`galaxy.calls` on every request or task event, `galaxy.upload` for a TUS upload): under a host that provides evlog's `EvlogLogger` — every `nuxt-galaxy` request and sync task does — the totals land on that request's or task's wide event; run on its own, blendtype writes nothing and behaves as before (ADR 0010, `docs/LOGGING-SPEC.md`).
+
 ## Usage
 
 ### Basic Setup
@@ -519,11 +521,11 @@ Please use [GitHub Issues](https://github.com/rplanel/gaas/issues) to report bug
 
 <!-- automd:contributors license=MIT -->
 
-Published under the [MIT](https://github.com/rplanel/gaas/blob/main/LICENSE) license.
-Made by [community](https://github.com/rplanel/gaas/graphs/contributors) 💛
+Published under the [MIT](https://github.com/rplanel/GaaS/blob/main/LICENSE) license.
+Made by [community](https://github.com/rplanel/GaaS/graphs/contributors) 💛
 <br><br>
-<a href="https://github.com/rplanel/gaas/graphs/contributors">
-<img src="https://contrib.rocks/image?repo=rplanel/gaas" />
+<a href="https://github.com/rplanel/GaaS/graphs/contributors">
+<img src="https://contrib.rocks/image?repo=rplanel/GaaS" />
 </a>
 
 <!-- /automd -->

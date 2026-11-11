@@ -8,6 +8,7 @@ import { getDatasetEffect } from './datasets'
 import { extractStatusCode, formatErrorMessage, HistoryError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
 import { galaxyCall, galaxyStreamCall } from './galaxyCall'
+import { elapsedMsSince, recordGalaxyUpload } from './wideEvent'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
   readonly message: string
@@ -254,6 +255,7 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
     )
 
     // Perform TUS chunked upload
+    const uploadStartedAt = Date.now()
     const { sessionId, retries } = yield* uploadWithTus(
       uploadSource,
       tusEndpoint,
@@ -272,6 +274,16 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
         ),
       ),
     )
+
+    // The upload's numbers go on the wide event under `galaxy.upload` (ADR
+    // 0010): a failed upload records nothing, so a handler that retries the
+    // whole effect still sees only the upload that completed.
+    yield* recordGalaxyUpload({
+      sessionId,
+      bytes: buffer.byteLength,
+      retries,
+      durationMs: elapsedMsSince(uploadStartedAt),
+    })
 
     yield* Effect.logInfo('[uploadFileToHistoryFromBufferEffect] TUS upload complete').pipe(
       Effect.annotateLogs({ sessionId, retries }),

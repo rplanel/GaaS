@@ -45,6 +45,7 @@
   },
   "dependencies": {
     "dotenv": "catalog:",
+    "evlog": "catalog:",
     "ofetch": "catalog:",
     "tus-js-client": "catalog:",
     "ufo": "catalog:",

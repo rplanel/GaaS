@@ -13,7 +13,7 @@ These conventions apply to the six GaaS logging surfaces:
 3. **Client composables and components** — `packages/nuxt-galaxy/src/runtime/app/composables/**/*.ts`, `packages/ui/app/composables/**/*.ts`, `packages/ui/app/components/**/*.vue`, and the wiki's `packages/ui/app/{pages,layouts}/wiki/**/*.vue`. `packages/ui/app/utils/content/**/*.ts` is on no surface: the build-time hook in `packages/ui/nuxt.config.ts` imports it as well as `Ref.vue`, so it takes no logger and its callers log
 4. **Module lifecycle and build-time scripts** — `packages/nuxt-galaxy/src/module.ts`, `packages/ui/nuxt.config.ts` build-time hooks, and similar module setup code
 5. **Effect programs** — `packages/nuxt-galaxy/src/runtime/server/utils/**/*.ts`
-6. **`blendtype`** — `packages/blendtype/src/**/*.ts`, which logs through Effect's own logger rather than evlog
+6. **`blendtype`** — `packages/blendtype/src/**/*.ts`, which logs its lines through Effect's own logger and writes the wide event's Galaxy totals through `evlog/effect` (ADR 0010)
 
 ## Quick-start API snippets
 
@@ -137,10 +137,9 @@ Spans go under `effectSpans` as `{ label, startTime }`. Each line logged inside 
 
 ### 6. `blendtype`
 
-`blendtype` is published on its own and must not depend on evlog, so it does
-not use the bridge directly. It logs through Effect's own logger, with its
-identifiers in `Effect.annotateLogs`, and leaves the destination to whoever
-runs it:
+`blendtype` writes two things onto the wide event, and neither goes through the
+bridge. Its lines log through Effect's own logger, with their identifiers in
+`Effect.annotateLogs`, and leave the destination to whoever runs it:
 
 ```typescript
 yield* Effect.logInfo('[deleteHistoryEffect] deleted history').pipe(
@@ -153,6 +152,17 @@ replacing that logger, and `runGalaxyEffect` and `runTaskEffect` already do:
 under `nuxt-galaxy` a `blendtype` line reaches the same request or task event
 as the handler's, its annotations flat on the event like any other Effect
 program's.
+
+Its Galaxy totals it writes itself (ADR 0010): blendtype is the only place
+that sees its own calls, so it records them once, for every consumer, through
+`evlog/effect`'s `set()` and `EvlogLogger` — a dependency of its own, declared
+from the catalog. `galaxy.calls` and `galaxy.upload` are defined in *The Galaxy
+totals blendtype writes* below. The totals land on the same request or task
+event the lines do, under `galaxy.*`, where a server route already reserves
+the namespace (`galaxyGuard` writes `galaxy.access`); evlog's `set()` merges
+objects key by key, so keys another part of the code set there survive. With
+no `EvlogLogger` in context — blendtype run on its own — nothing is written,
+and the calls and retries behave as before.
 
 Pick each line's level with its `Effect.log*` variant, and keep secrets out of
 the annotations as well as the message: the API key and a signed URL's query
@@ -172,8 +182,68 @@ line's `requestLogs` entry. On an info, warn or debug line the merge writes
 the annotation straight into the field — a plain string where there was no
 `error` at all, replacing the structured error an earlier error line left. So
 name a non-error line's annotation for what it is — `stream-log.ts` logs its
-stream errors as `streamError` — and never `error`. #251 reworks how blendtype
-logs its failures.
+stream errors as `streamError` — and never `error`.
+
+### The Galaxy totals blendtype writes
+
+Two fields, on the request or task event the calls and the upload ran under.
+The calls' totals below are one sync's: a GET that Galaxy answered 503 twice
+— ofetch's own internal retry — before the retry `withRetry` granted returned
+a 200, then a dataset download whose body stalled after its headers arrived:
+
+```json
+{
+  "galaxy": {
+    "calls": {
+      "count": 4,
+      "retries": 1,
+      "timeouts": 1,
+      "totalMs": 2741,
+      "slowestMs": 918,
+      "statuses": { "503": 2, "200": 3 }
+    }
+  }
+}
+```
+
+And the upload's fields, on the request event of the upload that did it —
+its own `api/tools/fetch` call is under `galaxy.calls` beside them:
+
+```json
+{
+  "galaxy": {
+    "upload": {
+      "sessionId": "f7a1c2e0-…",
+      "bytes": 52428800,
+      "retries": 0,
+      "durationMs": 3129
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `galaxy.calls.count` | The Galaxy calls, one per attempt: a call that retried is two. A call an interruption cuts short — a shutdown, not a timeout — records nothing: its recording never ran; a timeout counts in `timeouts` instead. |
+| `galaxy.calls.retries` | The retries `withRetry` granted between attempts, by its own schedule and only for a 429 or a 503. |
+| `galaxy.calls.timeouts` | The calls the config's `callTimeoutMs` cut short: a call whose answer never came, which answers with no status at all; one that had already received a response, which keeps that response's status in `statuses`; and a streamed body that stopped sending for the limit — a stall adds to `timeouts` only, its attempt having been counted when its headers settled, so its response is already in `statuses`. |
+| `galaxy.calls.totalMs` | The sum of every attempt's time to settle, timed-out ones included. |
+| `galaxy.calls.slowestMs` | The longest one attempt took. |
+| `galaxy.calls.statuses` | How many responses came back with each status code, keyed as a string (`"200"`). ofetch's own internal GET retry (one per call, on 408/409/425/429/500/502/503/504) counts as the responses it made, so the statuses' sum can exceed `count`, which counts attempts. Counted per code rather than per call, so a long sync cannot grow the field without limit. |
+| `galaxy.upload.sessionId` | The TUS session Galaxy's `files_0|file_data` refers to. |
+| `galaxy.upload.bytes` | The bytes the upload's source held. |
+| `galaxy.upload.retries` | The retries tus-js-client made on the way, by its own decision. |
+| `galaxy.upload.durationMs` | How long the upload took, from its start to its success. |
+
+A call that failed without an answer — a network error — adds to `count` and
+the timings, and to no status. A failed attempt's statuses are its responses',
+so nothing is counted twice. An upload that gave up records nothing: only a
+completed upload writes `galaxy.upload`, so a request that retried the whole
+upload shows the one that completed. A second upload in one event replaces the
+first's fields, all four being always written. Every total is written by
+blendtype's own call wrapper or upload effect, read back from the event and
+rewritten whole in one synchronous step, so totals are exact under concurrent
+calls.
 
 ## Expected wide-event shape
 
@@ -197,12 +267,12 @@ Every request-scoped wide event contains at least the following base fields:
 
 | Surface | Common context fields |
 |---|---|
-| Server routes | `handler`, `requestLogs[]`, `user.id?`, `galaxy.*`, `db.*`, `cause` |
-| Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped`, `interrupted?` (boolean, `true` only on an event whose run was cut short by the server shutdown) |
+| Server routes | `handler`, `requestLogs[]`, `user.id?`, `galaxy.*` (including `galaxy.calls` and `galaxy.upload`, written by blendtype), `db.*`, `cause` |
+| Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped`, `interrupted?` (boolean, `true` only on an event whose run was cut short by the server shutdown), `galaxy.calls` |
 | Client composables | `action`, `tag` / `component`, client-side error codes |
 | Module lifecycle | `@nuxt/kit` logger tag (not a wide event) |
 | Effect programs | flat annotations from `Effect.annotateLogs`, `effectSpans`, `effectCause` |
-| `blendtype` | as for Effect programs (e.g. `historyId`, `datasetId`, `function`) |
+| `blendtype` | as for Effect programs (e.g. `historyId`, `datasetId`, `function`); it writes `galaxy.calls` and `galaxy.upload` itself, on the event it runs under |
 
 A surface is what the code does, not which directory its file sits in. `server/utils/**` code that logs to the request logger after the fold — `toHttpError`'s `"<handler> handler failed"` line — decorates the server-route wide event, so the cause it writes is `cause`. A cause raised inside a running effect reaches the bridge as a `Cause` and is written as `effectCause`, and only when the cause is non-empty, so an event carrying `effectCause` is one where something failed. Two names for two surfaces: a query for one never has to know about the other.
 
@@ -247,6 +317,7 @@ The canonical Galaxy analysis sync path logs only the following field categories
 - **Scalar identifiers** (string or `null` when unknown): `analysisId`, `ownerId`, `galaxyInvocationId`, `historyId`, `jobId`, `datasetId`.
 - **States and outcomes**: `state`, `isSync`, `derivedOutcome`.
 - **Counts**: `synced`, `failed`, `skipped`, `steps`, `rowCount`.
+- **Galaxy totals** (ADR 0010, written by blendtype itself): `galaxy.calls` — `count`, `retries`, `timeouts`, `totalMs`, `slowestMs`, `statuses` per code — and `galaxy.upload` — `sessionId`, `bytes`, `retries`, `durationMs`. Aggregate numbers and short identifiers only, never a raw Galaxy response.
 - **Flags**: `interrupted` (boolean).
 - **Config scalars** (a task's refusal to run, in seconds): `lockTtlSeconds`, `callTimeoutSeconds`, `analysisTimeoutSeconds`.
 - **Durations**: `durationMs` (integer milliseconds).
