@@ -153,7 +153,7 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   // For each step of the invocation: its changed jobs, then its outputs
   step('update-jobs', 'sync', 'For each step: update its changed jobs', { x: columnX(14), y: ROW_MIDDLE }),
   step('copy-outputs', 'sync', 'Copy its output datasets to storage', { x: columnX(15), y: ROW_MIDDLE }),
-  step('write-history', 'sync', 'Write the history row last', { x: columnX(16), y: ROW_MIDDLE }),
+  step('write-history', 'sync', 'Write the history row, then mark the analysis synced', { x: columnX(16), y: ROW_MIDDLE }),
   step('release-lock', 'sync', 'Release the lock', { x: columnX(17), y: ROW_MIDDLE })
 ]
 

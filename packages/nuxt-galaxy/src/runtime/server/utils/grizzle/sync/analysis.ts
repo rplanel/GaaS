@@ -364,13 +364,11 @@ function clearSyncRequestEffect(
 }
 
 /**
- * Records the failed attempt (#240, #260): `sync_attempts` + 1 with the
+ * Records the failed attempt (#240): `sync_attempts` + 1 with the
  * backoff — `next_sync_at` one tick of the schedule after now, doubled
- * for each failure before this one and capped by `backoffMaxSeconds` —
- * and, when this attempt had marked its row synced, the mark taken back
- * (`is_sync = false`): a row left marked by an attempt that failed
- * half-way would never be taken up again, since the page query takes a
- * row up only while it is unsynced or its state has not ended.
+ * for each failure before this one and capped by `backoffMaxSeconds`.
+ * There is no synced mark to take back: the mark is a successful
+ * attempt's last write (#262), so a failed attempt left the row unsynced.
  *
  * Every failed attempt backs off: a transient failure may recover on its
  * own, and a permanent one — an invocation Galaxy no longer holds, an
@@ -378,8 +376,7 @@ function clearSyncRequestEffect(
  * end. The count is the one the attempt read off the row, before its own
  * state write reset it. An attempt that failed before reading the row
  * (`analysis` null: a row that is not there, a lock never taken) has no
- * count to go on and records nothing — and no mark either, since the
- * mark write comes after the row read. A failed write is only logged: the
+ * count to go on and records nothing. A failed write is only logged: the
  * attempt's own failure is what the caller reports.
  */
 function recordFailedAttemptEffect(
@@ -387,7 +384,6 @@ function recordFailedAttemptEffect(
   analysisId: number,
   analysis: { sync_attempts: number } | null,
   backoffMaxSeconds: number,
-  markedSynced: boolean,
 ) {
   if (!analysis) {
     return Effect.void
@@ -402,9 +398,6 @@ function recordFailedAttemptEffect(
       sync_attempts: analysis.sync_attempts + 1,
       last_sync_error_at: new Date().toISOString(),
       next_sync_at: nextSyncAt,
-    }
-    if (markedSynced) {
-      failedAttempt.is_sync = false
     }
     const { error } = yield* Effect.tryPromise({
       try: () =>
@@ -448,18 +441,6 @@ export function syncAnalysisEffect(
    * what make the token match the row.
    */
   let attemptStartedAt: string | null = null
-  /**
-   * Whether this attempt has asked the analysis row to say synced: the
-   * invocation's terminality, set just before the row's write goes out, since
-   * a write answered with a failure may still have landed. A failure from
-   * there on takes the mark back (R1 of the !262 review): without a stored
-   * request, the schedule's page query takes a row up — after its backoff, or
-   * at the next poll — only while it is unsynced or its state has not ended,
-   * so an ended analysis left marked by an attempt that failed half-way would
-   * never be synced again.
-   */
-  let markedSynced = false
-
   /**
    * The lock is a scoped resource (#238): `Effect.acquireRelease` runs the
    * acquisition uninterruptibly and registers the release with it, so an
@@ -559,7 +540,6 @@ export function syncAnalysisEffect(
         ? yield* getAnalysisStderrEffect(supabase, analysisId, ownerId)
         : null
 
-    markedSynced = isTerminal
     const { error: updateAnalysisError } = yield* Effect.tryPromise({
       try: () =>
         supabase
@@ -568,7 +548,7 @@ export function syncAnalysisEffect(
           .update({
             state: effectiveState,
             invocation: invocation as any,
-            is_sync: isTerminal,
+            is_sync: false,
             stderr,
             sync_attempts: 0,
             last_sync_error_at: null,
@@ -584,7 +564,7 @@ export function syncAnalysisEffect(
         new SyncAnalysisError({ message: `Failed to update analysis state: ${updateAnalysisError.message}` }),
       )
     }
-    yield* Effect.logInfo('updated state', { state: effectiveState, isSync: isTerminal })
+    yield* Effect.logInfo('updated state', { state: effectiveState })
 
     if (isTerminal) {
       yield* updateAnalysisMonitoringOutcome(
@@ -718,6 +698,31 @@ export function syncAnalysisEffect(
       state: isTerminal ? 'ok' : 'running',
       isSync: isTerminal,
     })
+
+    // The mark is the attempt's last sync-state write (#262). An attempt
+    // stopped anywhere before it — a failure, a crash, the shutdown's
+    // interruption, which writes nothing — leaves the row unsynced, so the
+    // next run takes it up again rather than leaving an ended analysis
+    // with its jobs, outputs or history unwritten.
+    if (isTerminal) {
+      const { error: markError } = yield* Effect.tryPromise({
+        try: () =>
+          supabase
+            .schema('galaxy')
+            .from('analyses')
+            .update({ is_sync: true })
+            .eq('id', analysisId),
+        catch: error =>
+          new SyncAnalysisError({ message: `Failed to mark analysis synced: ${error}` }),
+      })
+
+      if (markError) {
+        return yield* Effect.fail(
+          new SyncAnalysisError({ message: `Failed to mark analysis synced: ${markError.message}` }),
+        )
+      }
+      yield* Effect.logInfo('marked synced')
+    }
   }).pipe(
     Effect.annotateLogs({
       analysisId: String(analysisId),
@@ -740,18 +745,14 @@ export function syncAnalysisEffect(
     // fails on with its cause unchanged. A crash is a failed attempt like
     // any other (R4 of the !263 review): the state write before the job
     // loop has already reset the counter, so a crash that saved nothing
-    // would leave the analysis due on every tick without end. The record
-    // takes back the synced mark too when this attempt wrote one (#260),
-    // as when an ended analysis's subworkflow invocation is not one, which
-    // the step loop reads after the mark: a row left marked by an attempt
-    // that failed half-way would never be taken up again, since the page
-    // query takes a row up only while it is unsynced or its state has not
-    // ended. An interruption — the server's shutdown — is not an attempt
-    // that failed: it writes nothing, and the request stays for the next
-    // run.
+    // would leave the analysis due on every tick without end. An
+    // interruption — the server's shutdown — is not an attempt that
+    // failed: it writes nothing, and the request stays for the next run.
+    // None of them leaves the row marked synced, since the mark is a
+    // successful attempt's last write (#262).
     Effect.tapCauseIf(
       cause => !Cause.hasInterruptsOnly(cause),
-      () => recordFailedAttemptEffect(supabase, analysisId, currentAnalysis, syncConfig.backoffMaxSeconds, markedSynced).pipe(
+      () => recordFailedAttemptEffect(supabase, analysisId, currentAnalysis, syncConfig.backoffMaxSeconds).pipe(
         Effect.andThen(clearSyncRequestEffect(supabase, analysisId, attemptStartedAt)),
       ),
     ),
