@@ -76,6 +76,30 @@ describe('module task registration', () => {
     await expect(loadModuleConfig({ syncConcurrency: 1.5 })).rejects.toThrow('syncConcurrency must be an integer of at least 1')
   })
 
+  it('accepts a syncConcurrency of 1, the sequential setting', async () => {
+    // R3 of !264's first review: the issue asks for an integer of at
+    // least 1, so 1 — one sync at a time, on purpose — must load, not
+    // only the non-1 values be refused.
+    const nitro = await loadModuleConfig({ syncConcurrency: 1 })
+    expect(nitro.experimental?.tasks).toBe(true)
+  })
+
+  it('reads the app\'s syncConcurrency into the runtime config the task reads', async () => {
+    // R2 of !264's first review: without the option reaching the runtime
+    // config, an app that asks for 8 at a time still gets the default 4
+    // and no test says so.
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncConcurrency: 8 } })
+    expect(sync).toEqual({
+      lockTtlSeconds: 420,
+      batchSize: 20,
+      concurrency: 8,
+      callTimeoutSeconds: 60,
+      analysisTimeoutSeconds: 300,
+      retryBaseDelayMs: 200,
+      retryMaxDelayMs: 2000,
+    })
+  })
+
   it('rejects non-positive syncLockTtlSeconds', async () => {
     await expect(loadModuleConfig({ syncLockTtlSeconds: 0 })).rejects.toThrow('syncLockTtlSeconds must be positive')
   })
