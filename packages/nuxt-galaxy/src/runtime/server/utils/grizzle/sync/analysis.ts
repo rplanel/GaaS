@@ -75,6 +75,9 @@ export function isTransientError(error: unknown): boolean {
     'etimedout',
     'fetch failed',
     'network',
+    // A body that is not an invocation JSON — an HTML maintenance page above
+    // all (#260): Galaxy is effectively not answering invocations.
+    'not an invocation',
   ]
   return transientIndicators.some(indicator => message.includes(indicator))
 }
@@ -113,6 +116,66 @@ function stepGalaxyJobs(step: bt.GalaxyInvocationStep): StepGalaxyJob[] {
 }
 
 /**
+ * Whether what Galaxy answered reads as an invocation the sync can use.
+ *
+ * Galaxy behind maintenance, a proxy or an error page can answer the request
+ * with something else — an HTML page above all — which ofetch hands over
+ * parsed, and which a cast to `GalaxyInvocation` once accepted wholesale:
+ * the sync then read `undefined` off `state` and `steps`, and wrote the page
+ * into `analyses.invocation`, where every later sync of that analysis
+ * stumbled on it (#260). The sync reads `state`, `steps` and `outputs` off
+ * the answer next; an answer that does not carry a `state` Galaxy sends and
+ * a `steps` array is refused before anything is read or written.
+ */
+function isGalaxyInvocation(value: unknown): value is bt.GalaxyInvocation {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const { state, steps } = value as { state?: unknown, steps?: unknown }
+  return typeof state === 'string'
+    && (bt.InvocationStates as readonly string[]).includes(state)
+    && Array.isArray(steps)
+}
+
+/**
+ * A bounded, one-line piece of a value for a failure's message: whitespace
+ * collapsed, cut at `max` characters, ended on the ellipsis when cut —
+ * enough to recognise what came back, short enough for a log line, and
+ * never the whole body (LOGGING-SPEC: short sanitized strings).
+ */
+function boundedSnippet(value: string, max: number): string {
+  const collapsed = value.replace(/\s+/g, ' ').trim()
+  return collapsed.length > max ? `${collapsed.slice(0, max)}…` : collapsed
+}
+
+/**
+ * What an answer that is not an invocation was, for the failure's message:
+ * the kind, and for a text body a bounded one-line snippet — enough to
+ * recognise a maintenance page, short enough for a log line, and never the
+ * whole body (LOGGING-SPEC: short sanitized strings).
+ */
+function describeNotAnInvocation(value: unknown): string {
+  if (typeof value === 'string') {
+    return `a text body of ${value.length} characters: "${boundedSnippet(value, 100)}"`
+  }
+  if (value === null) {
+    return 'null'
+  }
+  if (Array.isArray(value)) {
+    return `an array of ${value.length} elements`
+  }
+  if (typeof value === 'object') {
+    const { state, steps } = value as { state?: unknown, steps?: unknown }
+    const stateDesc = state === undefined
+      ? 'none'
+      : typeof state === 'string' ? `"${boundedSnippet(state, 40)}"` : `a ${typeof state}`
+    const stepsDesc = steps === undefined ? 'none' : Array.isArray(steps) ? 'an array' : `a ${typeof steps}`
+    return `an object whose state is ${stateDesc} and whose steps are ${stepsDesc}`
+  }
+  return `a ${typeof value}`
+}
+
+/**
  * One invocation, with every step's jobs on it.
  *
  * `step_details` is what makes a mapped step's jobs reachable: without it
@@ -136,6 +199,17 @@ function fetchInvocationEffect(
           message: `Failed to fetch ${what}: ${getErrorMessage(error)}`,
           cause: error,
         }),
+    ),
+    // An answer that does not read as an invocation fails the attempt before
+    // anything of it is read or written (#260), the way an unreachable Galaxy
+    // does: the analysis stays unsynced and retryable instead of holding
+    // garbage every later sync must fail on.
+    Effect.flatMap(invocation =>
+      isGalaxyInvocation(invocation)
+        ? Effect.succeed(invocation)
+        : Effect.fail(new SyncAnalysisError({
+            message: `Galaxy answered the ${what} request with something that is not an invocation: ${describeNotAnInvocation(invocation)}`,
+          })),
     ),
   )
 }
@@ -345,6 +419,17 @@ export function syncAnalysisEffect(
    * what make the token match the row.
    */
   let attemptStartedAt: string | null = null
+  /**
+   * Whether this attempt has asked the analysis row to say synced: the
+   * invocation's terminality, set just before the row's write goes out, since
+   * a write answered with a failure may still have landed. A failure from
+   * there on takes the mark back (R1 of the !262 review): without a stored
+   * request, the schedule's page query takes a row up — after its backoff, or
+   * at the next poll — only while it is unsynced or its state has not ended,
+   * so an ended analysis left marked by an attempt that failed half-way would
+   * never be synced again.
+   */
+  let markedSynced = false
 
   /**
    * The lock is a scoped resource (#238): `Effect.acquireRelease` runs the
@@ -445,6 +530,7 @@ export function syncAnalysisEffect(
         ? yield* getAnalysisStderrEffect(supabase, analysisId, ownerId)
         : null
 
+    markedSynced = isTerminal
     const { error: updateAnalysisError } = yield* Effect.tryPromise({
       try: () =>
         supabase
@@ -621,28 +707,48 @@ export function syncAnalysisEffect(
     Effect.timeout(Duration.seconds(syncConfig.analysisTimeoutSeconds)),
     Effect.scoped,
     Effect.catch((originalError) => {
-      if (!currentAnalysis || !isTransientError(originalError)) {
+      // How many attempts had failed in a row before this one, when this
+      // failure is transient and so saves a backoff (#238); null otherwise.
+      const failedBefore = currentAnalysis !== null && isTransientError(originalError)
+        ? currentAnalysis.sync_attempts
+        : null
+      if (failedBefore === null && !markedSynced) {
         return Effect.fail(originalError)
       }
-      const analysis = currentAnalysis
       return Effect.gen(function* () {
-        const baseDelayMs = syncConfig.retryBaseDelayMs
-        const delayMs = Math.min(baseDelayMs * 2 ** analysis.sync_attempts, syncConfig.retryMaxDelayMs)
-        const nextSyncAt = new Date(Date.now() + delayMs).toISOString()
+        // One write records the failed attempt: the backoff a transient
+        // failure saves, and the synced mark this attempt wrote, taken back
+        // (see `markedSynced`) — as when an ended analysis's subworkflow
+        // invocation is not one (#260), which the step loop reads after the
+        // mark.
+        const failedAttempt: Database['galaxy']['Tables']['analyses']['Update'] = {}
+        if (failedBefore !== null) {
+          const delayMs = Math.min(syncConfig.retryBaseDelayMs * 2 ** failedBefore, syncConfig.retryMaxDelayMs)
+          failedAttempt.sync_attempts = failedBefore + 1
+          failedAttempt.last_sync_error_at = new Date().toISOString()
+          failedAttempt.next_sync_at = new Date(Date.now() + delayMs).toISOString()
+        }
+        if (markedSynced) {
+          failedAttempt.is_sync = false
+        }
         yield* Effect.tryPromise({
           try: () =>
             supabase
               .schema('galaxy')
               .from('analyses')
-              .update({
-                sync_attempts: analysis.sync_attempts + 1,
-                last_sync_error_at: new Date().toISOString(),
-                next_sync_at: nextSyncAt,
-              })
+              .update(failedAttempt)
               .eq('id', analysisId),
           catch: dbError =>
             new SyncAnalysisError({ message: `Failed to record sync attempt: ${dbError}` }),
         }).pipe(
+          // A PostgREST update answers in-band, so the error field is the
+          // failure, not a throw: a refused write, which leaves a marked row
+          // marked, is logged rather than lost.
+          Effect.flatMap(({ error }) =>
+            error
+              ? Effect.fail(new SyncAnalysisError({ message: `Failed to record sync attempt: ${error.message}` }))
+              : Effect.void,
+          ),
           Effect.catch(dbError =>
             Effect.logError('failed to record sync attempt', { message: dbError.message }),
           ),
