@@ -75,6 +75,9 @@ export function isTransientError(error: unknown): boolean {
     'etimedout',
     'fetch failed',
     'network',
+    // A body that is not an invocation JSON — an HTML maintenance page above
+    // all (#260): Galaxy is effectively not answering invocations.
+    'not an invocation',
   ]
   return transientIndicators.some(indicator => message.includes(indicator))
 }
@@ -113,6 +116,57 @@ function stepGalaxyJobs(step: bt.GalaxyInvocationStep): StepGalaxyJob[] {
 }
 
 /**
+ * Whether what Galaxy answered reads as an invocation the sync can use.
+ *
+ * Galaxy behind maintenance, a proxy or an error page can answer the request
+ * with something else — an HTML page above all — which ofetch hands over
+ * parsed, and which a cast to `GalaxyInvocation` once accepted wholesale:
+ * the sync then read `undefined` off `state` and `steps`, and wrote the page
+ * into `analyses.invocation`, where every later sync of that analysis
+ * stumbled on it (#260). The sync reads `state`, `steps` and `outputs` off
+ * the answer next; an answer that does not carry a `state` Galaxy sends and
+ * a `steps` array is refused before anything is read or written.
+ */
+function isGalaxyInvocation(value: unknown): value is bt.GalaxyInvocation {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const { state, steps } = value as { state?: unknown, steps?: unknown }
+  return typeof state === 'string'
+    && (bt.InvocationStates as readonly string[]).includes(state)
+    && Array.isArray(steps)
+}
+
+/**
+ * What an answer that is not an invocation was, for the failure's message:
+ * the kind, and for a text body a bounded one-line snippet — enough to
+ * recognise a maintenance page, short enough for a log line, and never the
+ * whole body (LOGGING-SPEC: short sanitized strings).
+ */
+function describeNotAnInvocation(value: unknown): string {
+  if (typeof value === 'string') {
+    const snippet = value.replace(/\s+/g, ' ').trim()
+    const bounded = snippet.length > 100 ? `${snippet.slice(0, 100)}…` : snippet
+    return `a text body of ${value.length} characters: "${bounded}"`
+  }
+  if (value === null) {
+    return 'null'
+  }
+  if (Array.isArray(value)) {
+    return `an array of ${value.length} elements`
+  }
+  if (typeof value === 'object') {
+    const { state, steps } = value as { state?: unknown, steps?: unknown }
+    const stateDesc = state === undefined
+      ? 'none'
+      : typeof state === 'string' ? `"${state.slice(0, 40)}"` : `a ${typeof state}`
+    const stepsDesc = steps === undefined ? 'none' : Array.isArray(steps) ? 'an array' : `a ${typeof steps}`
+    return `an object whose state is ${stateDesc} and whose steps are ${stepsDesc}`
+  }
+  return `a ${typeof value}`
+}
+
+/**
  * One invocation, with every step's jobs on it.
  *
  * `step_details` is what makes a mapped step's jobs reachable: without it
@@ -136,6 +190,17 @@ function fetchInvocationEffect(
           message: `Failed to fetch ${what}: ${getErrorMessage(error)}`,
           cause: error,
         }),
+    ),
+    // An answer that does not read as an invocation fails the attempt before
+    // anything of it is read or written (#260), the way an unreachable Galaxy
+    // does: the analysis stays unsynced and retryable instead of holding
+    // garbage every later sync must fail on.
+    Effect.flatMap(invocation =>
+      isGalaxyInvocation(invocation)
+        ? Effect.succeed(invocation)
+        : Effect.fail(new SyncAnalysisError({
+            message: `Galaxy answered the ${what} request with something that is not an invocation: ${describeNotAnInvocation(invocation)}`,
+          })),
     ),
   )
 }

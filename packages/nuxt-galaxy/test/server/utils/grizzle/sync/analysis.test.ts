@@ -13,7 +13,7 @@ import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/run
 import { createFailingGalaxyLayer, createLogCaptureLayer, createMockGalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer } from '../../../fixtures'
 
 // Sibling helpers are imported from the implementation under test.
-const { syncAnalysisEffect, isTransientError } = await import(
+const { syncAnalysisEffect, isTransientError, SyncAnalysisError } = await import(
   '../../../../../src/runtime/server/utils/grizzle/sync/analysis',
 )
 
@@ -207,6 +207,13 @@ describe('syncAnalysisEffect', () => {
     uuid: 'invocation-uuid-1',
     steps: [],
   }
+
+  // The Institut Pasteur maintenance page, as analyses 2235–2238 came to
+  // hold it (#260): ofetch parses an HTML body into a string, which the sync
+  // accepted as the invocation and wrote into `analyses.invocation` — with
+  // `state` undefined, which the JSON body dropped.
+  const MAINTENANCE_PAGE
+    = '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"><html><head><title>Service interrompu pour maintenance</title></head><body><h1>Maintenance</h1><p>Le service sera de retour dans quelques minutes.</p></body></html>'
 
   beforeEach(() => {
     // The lock answers `locked_at`, from the database's clock — an instant
@@ -891,6 +898,31 @@ describe('syncAnalysisEffect', () => {
       ])
     })
 
+    it('fails the attempt when the subworkflow invocation is not an invocation (#260)', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createRoutedGalaxyLayer({
+        [`api/invocations/${subworkflowInvocationId}`]: MAINTENANCE_PAGE,
+        [`api/invocations/${galaxyInvocationId}`]: invocationWith([subworkflowStep()]),
+      })
+
+      const result = await Effect.runPromise(
+        syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+      )
+      const failure = Exit.match(result, {
+        onFailure: cause => Cause.squash(cause),
+        onSuccess: () => new Error('the attempt unexpectedly succeeded'),
+      })
+
+      // The failure names which invocation was not one: a sync that reads
+      // several would otherwise report the same sentence for any of them.
+      expect((failure as { message: string }).message).toContain('subworkflow invocation request with something that is not an invocation')
+      // No job of the subworkflow was recorded: the attempt failed before
+      // the step loop ran.
+      expect(syncJobEffect).not.toHaveBeenCalled()
+    })
+
     it('writes no nested row again for a job the subworkflow invocation reports unchanged', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
@@ -1256,6 +1288,74 @@ describe('syncAnalysisEffect', () => {
     expect(attemptUpdate).toBeDefined()
     const payload = attemptUpdate![0] as Record<string, unknown>
     expect(payload.sync_attempts).toBe(1)
+  })
+
+  describe('an answer that is not an invocation (#260)', () => {
+    /** Runs an attempt whose Galaxy layer answers `answer`, and yields the failure and the Supabase double. */
+    async function failedAttempt(answer: unknown) {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const layer = createMockGalaxyLayer(answer as bt.GalaxyInvocation)
+      const result = await Effect.runPromise(
+        syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit),
+      )
+      return {
+        supabase,
+        failure: Exit.match(result, {
+          onFailure: cause => Cause.squash(cause),
+          onSuccess: () => new Error('the attempt unexpectedly succeeded'),
+        }),
+      }
+    }
+
+    it('fails before any sync-state write, saving the backoff an unreachable Galaxy saves', async () => {
+      const { supabase, failure } = await failedAttempt(MAINTENANCE_PAGE)
+
+      expect(failure).toBeInstanceOf(SyncAnalysisError)
+      const message = (failure as { message: string }).message
+      expect(message).toContain('not an invocation')
+      // The page is named, not quoted whole: a bounded snippet, enough to
+      // recognise what came back (LOGGING-SPEC: short sanitized strings).
+      expect(message).toContain('<!DOCTYPE')
+      expect(message.length).toBeLessThan(400)
+
+      const { __calls: calls } = supabase
+      // Only the transient failure's backoff and the spent request's clear:
+      // no state, invocation, is_sync or stderr reached the row.
+      expect(calls.update).toEqual([
+        [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+        [{ sync_requested_at: null }],
+      ])
+      expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)
+    })
+
+    it('counts the failure as transient, the way an unreachable Galaxy is', async () => {
+      const { failure } = await failedAttempt(MAINTENANCE_PAGE)
+      expect(isTransientError(failure)).toBe(true)
+    })
+
+    it('refuses a JSON answer that carries no invocation, naming what it got without quoting it', async () => {
+      const { failure } = await failedAttempt({ err_msg: 'Under maintenance', err_code: 503 })
+
+      const message = (failure as { message: string }).message
+      expect(message).toContain('an object whose state is none and whose steps are none')
+      // An object is described, not quoted: only what the sync needed to
+      // know — what is missing — reaches the log.
+      expect(message).not.toContain('err_msg')
+    })
+
+    it('refuses an object whose state is one Galaxy does not send', async () => {
+      const { failure } = await failedAttempt({ state: 'maintenance', steps: [] })
+
+      expect((failure as { message: string }).message).toContain('whose state is "maintenance"')
+    })
+
+    it('refuses an object whose steps are not an array', async () => {
+      const { failure } = await failedAttempt({ ...scheduledInvocation, steps: 'none' as unknown as bt.GalaxyInvocationStep[] })
+
+      expect((failure as { message: string }).message).toContain('whose steps are a string')
+    })
   })
 
   describe('the stored sync request (#237)', () => {
