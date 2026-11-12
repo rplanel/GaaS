@@ -250,6 +250,9 @@ export const lifeOfAnAnalysisEdges: Edge[] = [
   // Every straight route back to the history row runs along another arrow,
   // so this one curves.
   edge('write-history', 't2', 'history-row', 'b2', undefined, 'default'),
+  // The mark that follows it (#262) curves too: a stepped route, or one into
+  // the analysis row's side, runs through a Galaxy or Supabase node.
+  edge('write-history', 't1', 'analysis-row', 'b1', 'synced', 'default'),
   edge('output-datasets', 'r', 'realtime', 't3', 'output rows'),
   edge('analysis-row', 'b2', 'realtime', 'l', 'analysis row'),
 

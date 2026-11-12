@@ -270,6 +270,7 @@ describe('the sync task lane follows syncAnalysisEffect', () => {
     const history = indexOfMarker(syncSource, SYNC_STEPS.at(-1)!.marker, 'syncAnalysisEffect')
     expect(indexOfMarker(syncSource, '.update({ is_sync: true })', 'syncAnalysisEffect')).toBeGreaterThan(history)
     expect(chartNode('write-history').data.label).toMatch(/then mark the analysis synced/)
+    expect(edgesFrom('write-history', 'analysis-row').map(edge => edge.label)).toEqual(['synced'])
   })
 
   it('releases the lock as its scoped resource\'s finalizer, so last', () => {
