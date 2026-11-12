@@ -46,6 +46,8 @@ interface MockSupabaseConfig {
   updateResult?: { data: unknown, error: unknown }
   /** The answer to the request clear alone (#237), whose payload is only `sync_requested_at`. */
   clearUpdateResult?: { data: unknown, error: unknown }
+  /** The answer to the synced mark alone (#262), whose payload is only `is_sync: true`. */
+  markUpdateResult?: { data: unknown, error: unknown }
 }
 
 /** Arguments of every call the Supabase double saw, keyed by chain method. */
@@ -67,7 +69,7 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
   let currentTable: string | null = null
   let currentAction: 'select' | 'update' | 'insert' | null = null
   let currentColumns: string | null = null
-  let currentUpdateIsClear = false
+  let currentUpdateResult: { data: unknown, error: unknown } | undefined
   let chain: Record<string, unknown>
 
   const recordCall = (method: string, ...args: unknown[]) => {
@@ -90,7 +92,7 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
       throw new Error(`the Supabase double has no answer for \`jobs.select('${currentColumns}')\``)
     }
     if (currentAction === 'update')
-      return (currentUpdateIsClear ? config.clearUpdateResult : config.updateResult) ?? { data: null, error: null }
+      return currentUpdateResult ?? { data: null, error: null }
     return { data: null, error: null }
   }
 
@@ -107,12 +109,16 @@ function createMockSupabase(config: MockSupabaseConfig = {}): SupabaseClient<Dat
     }),
     update: vi.fn((payload: unknown) => {
       currentAction = 'update'
-      // The request clear (#237) writes only `sync_requested_at`, which is
-      // what tells it from every sync-state update in `resolveResult`.
-      currentUpdateIsClear
-        = typeof payload === 'object' && payload !== null
-          && Object.keys(payload).length === 1
-          && 'sync_requested_at' in payload
+      // Two writes are told apart by their one key: the request clear
+      // (#237) writes only `sync_requested_at`, the synced mark (#262) only
+      // `is_sync`. Every other sync-state write takes `updateResult`.
+      const keys = typeof payload === 'object' && payload !== null ? Object.keys(payload) : []
+      const onlyKey = keys.length === 1 ? keys[0] : undefined
+      currentUpdateResult = onlyKey === 'sync_requested_at'
+        ? config.clearUpdateResult
+        : onlyKey === 'is_sync'
+          ? config.markUpdateResult
+          : config.updateResult
       return recordCall('update', payload)
     }),
     insert: vi.fn((payload: unknown) => {
@@ -364,6 +370,8 @@ describe('syncAnalysisEffect', () => {
       return payload && payload.state === 'running'
     })
     expect(historyUpdateCall).toEqual([{ state: 'running', is_sync: false }])
+    // An analysis that has not ended is never marked synced (#262)
+    expect(calls.update).not.toContainEqual([{ is_sync: true }])
 
     // monitoring should not be touched for non-terminal state
     expect(calls.from).not.toContainEqual(['analysis_monitoring'])
@@ -426,18 +434,23 @@ describe('syncAnalysisEffect', () => {
     expect(calls.update).toContainEqual([{
       state: 'completed',
       invocation: completedInvocation,
-      is_sync: true,
+      is_sync: false,
       stderr: null,
       sync_attempts: 0,
       last_sync_error_at: null,
       next_sync_at: null,
     }])
-    expect(calls.from).toContainEqual(['histories'])
-    const historyUpdateCall = callsTo(calls, 'update').find((call) => {
-      const payload = call[0] as Record<string, unknown>
-      return payload && payload.state === 'ok'
-    })
-    expect(historyUpdateCall).toEqual([{ state: 'ok', is_sync: true }])
+    // The ended analysis is marked synced by the attempt's last sync-state
+    // write, after the history's (#262): an attempt stopped anywhere
+    // before it — a failure, a crash, the shutdown — leaves the row
+    // unsynced, and the next run takes it up again. The request clear
+    // (#237) follows, once the attempt has succeeded.
+    expect(callsTo(calls, 'update').slice(-3)).toEqual([
+      [{ state: 'ok', is_sync: true }],
+      [{ is_sync: true }],
+      [{ sync_requested_at: null }],
+    ])
+    expect(callsTo(calls, 'from').slice(-3)).toEqual([['histories'], ['analyses'], ['analyses']])
   })
 
   describe('a step that maps over a collection', () => {
@@ -937,7 +950,7 @@ describe('syncAnalysisEffect', () => {
       expect(syncJobEffect).not.toHaveBeenCalled()
     })
 
-    it('takes back the synced mark of an ended analysis whose subworkflow invocation is not one, beside the backoff (#260)', async () => {
+    it('fails an ended analysis whose subworkflow invocation is not one before marking it synced, saving the backoff alone (#260, #262)', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
       })
@@ -959,18 +972,17 @@ describe('syncAnalysisEffect', () => {
       expect((failure as { message: string }).message).toContain('subworkflow invocation')
 
       const { __calls: calls } = supabase
-      // The outer invocation has ended, so the attempt marked the row synced
-      // and set the outcome before the step loop reached the subworkflow.
-      // The failure's write takes the mark back beside the backoff: without
-      // a stored request, the schedule's page query takes a row up only while
-      // it is unsynced or its state has not ended, so a row left marked would
-      // never be taken up again — its backoff unread, its subworkflow's jobs
-      // and its history never written.
+      // The outer invocation has ended, so the attempt set the outcome
+      // before the step loop reached the subworkflow — but the mark is the
+      // attempt's last sync-state write (#262), so the row stays unsynced and the
+      // failure's write is the backoff alone: without a stored request, the
+      // schedule's page query takes a row up only while it is unsynced or
+      // its state has not ended, and this one is unsynced.
       expect(calls.update).toEqual([
         [{
           state: 'completed',
           invocation: outerInvocation,
-          is_sync: true,
+          is_sync: false,
           stderr: null,
           sync_attempts: 0,
           last_sync_error_at: null,
@@ -981,7 +993,6 @@ describe('syncAnalysisEffect', () => {
           sync_attempts: 1,
           last_sync_error_at: expect.any(String),
           next_sync_at: expect.any(String),
-          is_sync: false,
         }],
         [{ sync_requested_at: null }],
       ])
@@ -1064,7 +1075,7 @@ describe('syncAnalysisEffect', () => {
       ).rejects.toThrow(/Failed to fetch subworkflow invocation/)
     })
 
-    it('takes the synced mark back with the backoff the failure now saves too (#240), on an ended analysis', async () => {
+    it('saves the backoff alone when an ended analysis fails before its mark (#240, #262)', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
       })
@@ -1082,14 +1093,14 @@ describe('syncAnalysisEffect', () => {
       })
       expect((failure as { message: string }).message).toContain('Failed to fetch subworkflow invocation')
 
-      // The failure comes after the mark, so the record takes the mark back
-      // — and, since every failure backs off (#240), saves the backoff in
-      // the same write: the ended analysis waits out its backoff before the
-      // schedule takes it up again, instead of being polled at once.
+      // Every failure backs off (#240): the ended analysis, left unsynced
+      // since the mark is the attempt's last sync-state write (#262), waits out its
+      // backoff before the schedule takes it up again, instead of being
+      // polled at once.
       expect(supabase.__calls.update).toEqual([
-        [expect.objectContaining({ state: 'completed', is_sync: true })],
+        [expect.objectContaining({ state: 'completed', is_sync: false })],
         [expect.objectContaining({ outcome: 'success' })],
-        [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String), is_sync: false }],
+        [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
         [{ sync_requested_at: null }],
       ])
     })
@@ -1146,7 +1157,7 @@ describe('syncAnalysisEffect', () => {
       {
         state: 'failed',
         invocation: failedInvocation,
-        is_sync: true,
+        is_sync: false,
         stderr: 'galaxy job failed',
         sync_attempts: 0,
         last_sync_error_at: null,
@@ -1164,6 +1175,9 @@ describe('syncAnalysisEffect', () => {
         error_message: 'galaxy job failed',
       },
     ])
+    // A failed invocation has ended, so the attempt that read it marks the
+    // analysis synced, last (#262).
+    expect(callsTo(calls, 'update')).toContainEqual([{ is_sync: true }])
   })
 
   it('marks analysis completed when invocation is scheduled but jobs summary is all ok', async () => {
@@ -1210,7 +1224,7 @@ describe('syncAnalysisEffect', () => {
       {
         state: 'completed',
         invocation: scheduledWithJob,
-        is_sync: true,
+        is_sync: false,
         stderr: null,
         sync_attempts: 0,
         last_sync_error_at: null,
@@ -1223,6 +1237,9 @@ describe('syncAnalysisEffect', () => {
       return payload && payload.state === 'ok'
     })
     expect(historyUpdateCall).toEqual([{ state: 'ok', is_sync: true }])
+    // The outcome the jobs summary derived ends the analysis as Galaxy's
+    // own state would, so the attempt marks it synced, last (#262).
+    expect(callsTo(calls, 'update')).toContainEqual([{ is_sync: true }])
 
     expect(calls.from).toContainEqual(['analysis_monitoring'])
     const monitoringUpdateCall = callsTo(calls, 'update').find((call) => {
@@ -1443,30 +1460,6 @@ describe('syncAnalysisEffect', () => {
     expect(nextSyncAt).toBeLessThanOrEqual(before + 90_000 + 5000)
   })
 
-  it('takes the mark back only for an analysis that has ended: a failed attempt on one that has not writes the backoff alone', async () => {
-    const supabase = createMockSupabase({
-      analysisSelectResult: { data: baseAnalysisRow, error: null },
-    })
-    const layer = createMockGalaxyLayer({ ...scheduledInvocation, steps: [step({ job_id: 'outer-job-0' })] })
-    vi.mocked(syncJobEffect).mockReturnValue(
-      Effect.fail(new SyncJobError({ message: 'Failed to sync job outer-job-0: 503 Service Unavailable' })),
-    )
-
-    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))).rejects.toThrow('Failed to sync job outer-job-0')
-
-    // The analysis has not ended, so the attempt never marked the row
-    // synced: the failed attempt's record is the backoff alone (R4 of the
-    // !262 review). Taking the mark back for every analysis (M7) would
-    // pass every test and add a pointless `{ is_sync: false }` write to
-    // every poll that fails after its row write.
-    const { __calls: calls } = supabase
-    expect(calls.update).toEqual([
-      [expect.objectContaining({ state: 'scheduled', is_sync: false })],
-      [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
-      [{ sync_requested_at: null }],
-    ])
-  })
-
   it('saves the backoff on a failure the transient rule once left to the next poll (#240), on an analysis that has not ended', async () => {
     const supabase = createMockSupabase({
       analysisSelectResult: { data: baseAnalysisRow, error: null },
@@ -1480,8 +1473,8 @@ describe('syncAnalysisEffect', () => {
 
     // Every failed attempt backs off (#240): a 400, which the transient
     // rule once left to the next poll, now records the failed attempt
-    // too. The analysis has not ended, so the attempt never marked the
-    // row synced and the record is the backoff alone.
+    // too, as the backoff alone: no failed attempt has a mark to take
+    // back, since the mark is the attempt's last sync-state write (#262).
     const { __calls: calls } = supabase
     expect(calls.update).toEqual([
       [expect.objectContaining({ state: 'scheduled', is_sync: false })],
@@ -1490,7 +1483,7 @@ describe('syncAnalysisEffect', () => {
     ])
   })
 
-  it('takes back the mark a refused row write asked for, and logs a refused failure write', async () => {
+  it('logs a refused failure write, after a refused row write that asked for no mark', async () => {
     const supabase = createMockSupabase({
       analysisSelectResult: { data: baseAnalysisRow, error: null },
       // Every sync-state write is refused in-band: the row's, then the
@@ -1505,18 +1498,43 @@ describe('syncAnalysisEffect', () => {
     ))).rejects.toThrow('Failed to update analysis state: update refused')
 
     // A write answered with a failure may still have landed — a lost answer
-    // reads the same — so the mark the row write asked for is taken back, in
-    // the one write that records the failed attempt (#240): its backoff and
-    // the mark together.
+    // reads the same — but the row write asks for no mark (#262), so a
+    // landed one leaves the row unsynced and the record is the backoff
+    // alone (#240).
     expect(supabase.__calls.update).toEqual([
-      [expect.objectContaining({ state: 'completed', is_sync: true })],
-      [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String), is_sync: false }],
+      [expect.objectContaining({ state: 'completed', is_sync: false })],
+      [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
       [{ sync_requested_at: null }],
     ])
-    // A refused failure write, which would leave a landed mark in place, is
-    // logged rather than lost.
+    // A refused failure write, which would leave the analysis due at once
+    // with no backoff, is logged rather than lost.
     expect(messages.join('\n')).toContain('failed to record sync attempt')
     expect(messages.join('\n')).toContain('update refused')
+  })
+
+  it('fails the attempt, saving a backoff, when the synced mark is refused (#262)', async () => {
+    const supabase = createMockSupabase({
+      analysisSelectResult: { data: baseAnalysisRow, error: null },
+      markUpdateResult: { data: null, error: { message: 'mark refused' } },
+    })
+    const layer = createMockGalaxyLayer({ ...scheduledInvocation, state: 'completed' })
+
+    await expect(Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig)))
+      .rejects
+      .toThrow('Failed to mark analysis synced: mark refused')
+
+    // Everything else was written; only the mark is in doubt. A refused
+    // mark that did not land leaves the row unsynced, so the attempt
+    // backs off and the next run writes it all again; one that landed
+    // anyway marks a row whose jobs, outputs and history are written.
+    expect(supabase.__calls.update).toEqual([
+      [expect.objectContaining({ state: 'completed', is_sync: false })],
+      [expect.objectContaining({ outcome: 'success' })],
+      [{ state: 'ok', is_sync: true }],
+      [{ is_sync: true }],
+      [{ sync_attempts: 1, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
+      [{ sync_requested_at: null }],
+    ])
   })
 
   describe('an answer that is not an invocation (#260)', () => {
@@ -1835,14 +1853,14 @@ describe('syncAnalysisEffect', () => {
       // the counter; were the crash to save nothing, that reset would
       // leave the analysis due on every tick without end. So the exact
       // writes of a failed attempt follow it: the backoff, counted from
-      // the row as it was read — with the synced mark this attempt wrote
-      // taken back in the same write (#260), since the crash came after
-      // it — then the spent request.
+      // the row as it was read — with no mark to take back, since the mark
+      // is a successful attempt's last sync-state write (#262) — then the spent
+      // request.
       const { __calls: calls } = supabase
       expect(calls.update).toEqual([
-        [expect.objectContaining({ state: 'completed', sync_attempts: 0, last_sync_error_at: null, next_sync_at: null })],
+        [expect.objectContaining({ state: 'completed', is_sync: false, sync_attempts: 0, last_sync_error_at: null, next_sync_at: null })],
         [expect.objectContaining({ outcome: 'success' })],
-        [{ sync_attempts: 3, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String), is_sync: false }],
+        [{ sync_attempts: 3, last_sync_error_at: expect.any(String), next_sync_at: expect.any(String) }],
         [{ sync_requested_at: null }],
       ])
       // Two failures before this one ask for 30 s × 2² = 120 s.
@@ -1894,9 +1912,11 @@ describe('syncAnalysisEffect', () => {
       // (R4 of the !263 review): nothing is written after the state write
       // the attempt reached, so no backoff is saved and the request stays
       // for the next run — while the finalizer below it still released
-      // the lock.
+      // the lock. That state write does not mark the ended analysis
+      // synced (#262): the mark comes last, so the row the attempt left
+      // is one the next run takes up again.
       expect(supabase.__calls.update).toEqual([
-        [expect.objectContaining({ state: 'completed', sync_attempts: 0 })],
+        [expect.objectContaining({ state: 'completed', sync_attempts: 0, is_sync: false })],
         [expect.objectContaining({ outcome: 'success' })],
       ])
       expect(releaseSyncLock).toHaveBeenCalledWith(supabase, analysisId, LOCKED_AT)

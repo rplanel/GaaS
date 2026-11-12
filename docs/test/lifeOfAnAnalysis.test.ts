@@ -264,6 +264,15 @@ describe('the sync task lane follows syncAnalysisEffect', () => {
     expect(indices).toEqual([...indices].sort((a, b) => a - b))
   })
 
+  it('marks the analysis synced after the history row, as the history node says (#262)', () => {
+    // The mark is the attempt's last sync-state write, so a sync stopped
+    // before it leaves the row for a later sync to take up again
+    const history = indexOfMarker(syncSource, SYNC_STEPS.at(-1)!.marker, 'syncAnalysisEffect')
+    expect(indexOfMarker(syncSource, '.update({ is_sync: true })', 'syncAnalysisEffect')).toBeGreaterThan(history)
+    expect(chartNode('write-history').data.label).toMatch(/then mark the analysis synced/)
+    expect(edgesFrom('write-history', 'analysis-row').map(edge => edge.label)).toEqual(['synced'])
+  })
+
   it('releases the lock as its scoped resource\'s finalizer, so last', () => {
     // The lock is a scoped resource (#238): `Effect.acquireRelease` takes it
     // uninterruptibly and registers the release with it, so the release
@@ -410,7 +419,7 @@ describe('the page tells the same story', () => {
   })
 
   it('lists the sync task\'s steps in the chart\'s order', () => {
-    const phrases = ['takes the sync lock', 'reads the invocation and its jobs', 'writes the analysis\'s state', 'updates that job\'s row', 'copies them into storage', 'writes the history row last', 'releases the lock']
+    const phrases = ['takes the sync lock', 'reads the invocation and its jobs', 'writes the analysis\'s state', 'updates that job\'s row', 'copies them into storage', 'writes the history row', 'marks the analysis row synced', 'releases the lock']
     const numbers = phrases.map(listNumber)
     expect(numbers).toEqual([...numbers].sort((a, b) => a - b))
   })

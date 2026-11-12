@@ -89,7 +89,7 @@ export const lifeOfAnAnalysisExplanations = {
 
   // Supabase
   'history-row': {
-    text: 'Supabase\'s record of the analysis\'s Galaxy history. The sync writes its state on it last: running, or ok once the analysis has ended.',
+    text: 'Supabase\'s record of the analysis\'s Galaxy history. The sync writes its state on it once the jobs and outputs are written: running, or ok once the analysis has ended. Only the analysis row\'s synced mark comes after it.',
     ...SYNC_TERMINAL
   },
   'input-datasets': {
@@ -161,7 +161,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: Call chain'
   },
   'set-outcome': {
-    text: 'It writes the analysis\'s state on its row. Once the analysis has ended, it marks the row synced and sets the outcome on the monitoring record.',
+    text: 'It writes the analysis\'s state on its row. Once the analysis has ended, it sets the outcome on the monitoring record. The row is not marked synced yet: that comes last.',
     ...SYNC_TERMINAL
   },
   'update-jobs': {
@@ -175,7 +175,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: Effect inputs and outputs'
   },
   'write-history': {
-    text: 'Last, it writes the history row: running, or ok and synced once the analysis has ended.',
+    text: 'It writes the history row: running, or ok and synced once the analysis has ended. Last, once the analysis has ended, it marks the analysis row synced, so a sync stopped before that point, by a failure or by the server shutting down, leaves the row for a later sync to take up again.',
     ...SYNC_TERMINAL
   },
   'release-lock': {

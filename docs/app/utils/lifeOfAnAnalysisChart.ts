@@ -153,7 +153,7 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   // For each step of the invocation: its changed jobs, then its outputs
   step('update-jobs', 'sync', 'For each step: update its changed jobs', { x: columnX(14), y: ROW_MIDDLE }),
   step('copy-outputs', 'sync', 'Copy its output datasets to storage', { x: columnX(15), y: ROW_MIDDLE }),
-  step('write-history', 'sync', 'Write the history row last', { x: columnX(16), y: ROW_MIDDLE }),
+  step('write-history', 'sync', 'Write the history row, then mark the analysis synced', { x: columnX(16), y: ROW_MIDDLE }),
   step('release-lock', 'sync', 'Release the lock', { x: columnX(17), y: ROW_MIDDLE })
 ]
 
@@ -250,6 +250,9 @@ export const lifeOfAnAnalysisEdges: Edge[] = [
   // Every straight route back to the history row runs along another arrow,
   // so this one curves.
   edge('write-history', 't2', 'history-row', 'b2', undefined, 'default'),
+  // The mark that follows it (#262) curves too: a stepped route, or one into
+  // the analysis row's side, runs through a Galaxy or Supabase node.
+  edge('write-history', 't1', 'analysis-row', 'b1', 'synced', 'default'),
   edge('output-datasets', 'r', 'realtime', 't3', 'output rows'),
   edge('analysis-row', 'b2', 'realtime', 'l', 'analysis row'),
 

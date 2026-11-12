@@ -17,9 +17,11 @@ const channels: Record<string, ChannelData> = {}
  *
  * `histories` is published to realtime but left out: a history row names no
  * analysis (the analysis names its history), and nothing listens to it. On
- * each tick the sync writes the analysis row first and the history row last,
- * and every write between them lands on `jobs` or `analysis_outputs`, which a
- * listener tied to the analysis hears (#205; !213, R4).
+ * each tick the sync writes the analysis row first, then the `jobs` and
+ * `analysis_outputs` rows, which a listener tied to the analysis hears, then
+ * the history row (#205; !213, R4). Once the analysis has ended, the
+ * analysis row's synced mark follows the history row (#262), so the
+ * analysis row's listener also hears the tick's end.
  */
 const analysisColumn = {
   analyses: 'id',
