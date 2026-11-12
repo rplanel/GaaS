@@ -166,10 +166,9 @@ describe('syncOutputDatasetEffect', () => {
     const supabase = createMockSupabase({
       existingOutputResult: {
         data: {
-          id: 5,
-          dataset_id: 9,
-          state: 'ok',
-          datasets: { id: 9, galaxy_id: 'gdid', storage_object_id: 'storage-object-1' },
+          id: 9,
+          storage_object_id: 'storage-object-1',
+          analysis_outputs: [{ id: 5, state: 'ok' }],
         },
         error: null,
       },
@@ -184,7 +183,7 @@ describe('syncOutputDatasetEffect', () => {
     expect(calls.insert).toBeUndefined()
     expect(calls.update).toBeUndefined()
 
-    expect(calls.select).toContainEqual(['id, dataset_id, state, datasets!inner(id, galaxy_id, storage_object_id)'])
+    expect(calls.select).toContainEqual(['id, storage_object_id, analysis_outputs!left(id, state)'])
   })
 
   it('re-stores an unchanged output dataset that has no stored object', async () => {
@@ -200,10 +199,9 @@ describe('syncOutputDatasetEffect', () => {
     const supabase = createMockSupabase({
       existingOutputResult: {
         data: {
-          id: 5,
-          dataset_id: 9,
-          state: 'ok',
-          datasets: { id: 9, galaxy_id: 'gdid', storage_object_id: null },
+          id: 9,
+          storage_object_id: null,
+          analysis_outputs: [{ id: 5, state: 'ok' }],
         },
         error: null,
       },
@@ -237,6 +235,93 @@ describe('syncOutputDatasetEffect', () => {
     ])
     expect(calls.update[2]).toEqual([{ state: terminalDataset.state }])
     expect(calls.updateEq).toEqual([['id', 'storage-id'], ['id', 9], ['id', 5]])
+  })
+
+  it('completes an orphaned output dataset without inserting a second dataset row', async () => {
+    // An attempt stopped between the dataset write and the output write
+    // (#263): the lookup answers the dataset row with no analysis_outputs
+    // row, and this attempt completes the pair — update the dataset, insert
+    // the missing output row — instead of failing on the
+    // unique(history_id, galaxy_id) constraint a second dataset insert
+    // would hit.
+    const nonTerminalDataset = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState, name: 'orphaned.txt', metadata_data_lines: 7, misc_blurb: '7 lines', peek: 'orphan peek' }
+    const layer = createGalaxyLayer('gdid', nonTerminalDataset, null)
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: null, analysis_outputs: [] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer), Effect.runPromise)
+
+    const calls = (supabase as any).__calls
+    // No datasets insert: the row is updated where it stands, and the only
+    // insert is the missing analysis_outputs row.
+    expect(calls.insert).toHaveLength(1)
+    expect(calls.insert[0][0]).toEqual({ analysis_id: 1, dataset_id: 9, job_id: 42, state: 'running' })
+    expect(calls.update).toHaveLength(1)
+    expect(calls.update[0]).toEqual([
+      {
+        dataset_name: nonTerminalDataset.name,
+        galaxy_metadata: {
+          extension: nonTerminalDataset.extension,
+          data_lines: nonTerminalDataset.metadata_data_lines,
+          misc_blurb: nonTerminalDataset.misc_blurb,
+          peek: nonTerminalDataset.peek,
+        },
+        storage_object_id: null,
+        storage_path: null,
+      },
+    ])
+    expect(mockStorageUpload).not.toHaveBeenCalled()
+
+    const completed = logs.filter(log => log.includes('orphaned output dataset completed'))
+    expect(completed).toHaveLength(1)
+    expect(completed[0]).toContain('"datasetId":"gdid"')
+    expect(completed[0]).toContain('"reusedStoredFile":false')
+  })
+
+  it('reuses the stored file of an orphaned output dataset that Galaxy reports ok', async () => {
+    // Only an `ok` dataset is ever uploaded and `ok` is terminal in Galaxy
+    // (#263), so a file the interrupted attempt already stored is the final
+    // content: no download, no upload, and the dataset row keeps its file —
+    // the missing analysis_outputs row is the only write left.
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
+    const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: 'uuid/terminal.txt' }))
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: 'storage-object-1', analysis_outputs: [] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer), Effect.runPromise)
+
+    expect(mockStorageUpload).not.toHaveBeenCalled()
+
+    const calls = (supabase as any).__calls
+    expect(calls.insert).toHaveLength(1)
+    expect(calls.insert[0][0]).toEqual({ analysis_id: 1, dataset_id: 9, job_id: 42, state: 'ok' })
+    // The dataset row keeps its file: nothing is written to it.
+    expect(calls.update).toBeUndefined()
+
+    const completed = logs.filter(log => log.includes('orphaned output dataset completed'))
+    expect(completed).toHaveLength(1)
+    expect(completed[0]).toContain('"datasetId":"gdid"')
+    expect(completed[0]).toContain('"reusedStoredFile":true')
   })
 
   it('streams terminal-ok dataset to storage', async () => {
@@ -301,10 +386,9 @@ describe('syncOutputDatasetEffect', () => {
     const supabase = createMockSupabase({
       existingOutputResult: {
         data: {
-          id: 5,
-          dataset_id: 9,
-          state: 'running',
-          datasets: { id: 9, galaxy_id: 'gdid', storage_object_id: 'storage-object-1', state: 'running' },
+          id: 9,
+          storage_object_id: 'storage-object-1',
+          analysis_outputs: [{ id: 5, state: 'running' }],
         },
         error: null,
       },
@@ -323,7 +407,7 @@ describe('syncOutputDatasetEffect', () => {
     expect(calls.insert).toBeUndefined()
     expect(calls.insertSelect).toBeUndefined()
 
-    expect(calls.select).toContainEqual(['id, dataset_id, state, datasets!inner(id, galaxy_id, storage_object_id)'])
+    expect(calls.select).toContainEqual(['id, storage_object_id, analysis_outputs!left(id, state)'])
 
     expect(calls.update).toHaveLength(3)
     expect(calls.update[0]).toEqual([{ owner: 'owner-uuid-1' }])
@@ -349,7 +433,13 @@ describe('syncOutputDatasetEffect', () => {
     const updatedDataset = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState, name: 'renamed.txt', metadata_data_lines: 200, misc_blurb: '200 lines', peek: 'updated peek' }
     const layer = createGalaxyLayer('gdid', updatedDataset, null)
     const supabase = createMockSupabase({
-      existingOutputResult: { data: { id: 5, dataset_id: 9, state: 'running' }, error: null },
+      // The output row last recorded `queued`, Galaxy reports `running`: the
+      // states differ, so no skip fires and the re-sync clears the row's
+      // stale storage references — a non-terminal dataset holds no file.
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: 'stale-storage-object', analysis_outputs: [{ id: 5, state: 'queued' }] },
+        error: null,
+      },
       historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
       datasetUpdateResult: { data: null, error: null },
       outputUpdateResult: { data: null, error: null },
@@ -378,6 +468,8 @@ describe('syncOutputDatasetEffect', () => {
       },
     ])
     expect(calls.update[1]).toEqual([{ state: updatedDataset.state }])
+    // The dataset row the lookup answered, then its output row.
+    expect(calls.updateEq).toEqual([['id', 9], ['id', 5]])
   })
 
   it('streams terminal-ok dataset to storage from Node ReadableStream', async () => {

@@ -420,8 +420,9 @@ describe('sync-flow integration', () => {
     const storageObjectId = 'storage-object-1'
 
     // A world a previous sync already recorded: the job row the invocation's
-    // step names, and — through `analysis_outputs`, embedding its dataset —
-    // the output dataset the sync would otherwise download and upload again.
+    // step names, and — through `analysis_outputs`, embedded in its dataset
+    // row — the output dataset the sync would otherwise download and upload
+    // again.
     const { supabase, calls, rows } = createStatefulSupabase({
       analyses: [
         {
@@ -446,10 +447,12 @@ describe('sync-flow integration', () => {
           history_id: historyId,
           storage_object_id: storageObjectId,
           storage_path: 'path/to/file.txt',
+          // PostgREST embeds the output rows a dataset points back at, and
+          // the sync's `eq('analysis_outputs.job_id', …)` reads through
+          // that embedding.
+          analysis_outputs: [{ id: dbOutputId, state: 'ok', job_id: dbJobId }],
         },
       ],
-      // PostgREST embeds the dataset row an output points at, and the sync's
-      // `eq('datasets.galaxy_id', …)` reads through that embedding.
       analysis_outputs: [
         {
           id: dbOutputId,
@@ -457,7 +460,6 @@ describe('sync-flow integration', () => {
           dataset_id: dbDatasetId,
           job_id: dbJobId,
           state: 'ok',
-          datasets: { id: dbDatasetId, galaxy_id: galaxyDatasetId, storage_object_id: storageObjectId },
         },
       ],
       objects: [{ id: storageObjectId, owner: ownerId }],
@@ -557,7 +559,7 @@ describe('sync-flow integration', () => {
     expect(datasetRequests[0]!.url).not.toContain('display')
 
     // The lookup found the recorded output through the dotted filter
-    expect(calls.eq).toContainEqual(['datasets.galaxy_id', galaxyDatasetId])
+    expect(calls.eq).toContainEqual(['analysis_outputs.job_id', dbJobId])
 
     // No new dataset row, no new output row, and no storage object written
     expect(rows('datasets')).toEqual([
@@ -569,6 +571,7 @@ describe('sync-flow integration', () => {
         history_id: historyId,
         storage_object_id: storageObjectId,
         storage_path: 'path/to/file.txt',
+        analysis_outputs: [{ id: dbOutputId, state: 'ok', job_id: dbJobId }],
       },
     ])
     expect(rows('analysis_outputs')).toEqual([
@@ -578,7 +581,6 @@ describe('sync-flow integration', () => {
         dataset_id: dbDatasetId,
         job_id: dbJobId,
         state: 'ok',
-        datasets: { id: dbDatasetId, galaxy_id: galaxyDatasetId, storage_object_id: storageObjectId },
       },
     ])
     expect(rows('objects')).toEqual([{ id: storageObjectId, owner: ownerId }])

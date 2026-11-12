@@ -761,8 +761,9 @@ function parseOrCondition(condition: string): OrCondition {
  *
  * It answers by table and filter rather than by position, so a query added
  * anywhere in the path under test shifts no other answer (#108). Only what
- * the sync path asks of it: `eq` (a dotted column names an embedded row),
- * `neq`, `not`, `lte` (the request clear's bound, #237), `gt` (the batch
+ * the sync path asks of it: `eq` (a dotted column names an embedded row or
+ * list, and passes a row the embed left empty), `neq`, `not`, `lte` (the
+ * request clear's bound, #237), `gt` (the batch
  * page's keyset cursor, #239), PostgREST `or(...)`
  * groups (the `eq`, `in`, `is`, `lte` and `not.is.null` the batch page
  * issues), `order`, `limit`,
@@ -896,7 +897,29 @@ export function createStatefulSupabase(
         return chain
       },
       eq: (column: string, value: unknown) => {
-        filters.push(row => rowValue(row, column) === value)
+        // A dotted column names an embedded row (`datasets.galaxy_id`) or
+        // list (`analysis_outputs.job_id`, a datasets row's outputs): the
+        // row matches when an embedded row matches. A row with no embedded
+        // rows at all passes — the `!left` embed the output sync's lookup
+        // asks with (#263), under which a dataset row no output row points
+        // back at yet is the orphaned row that lookup exists to find.
+        const [relation = '', ...path] = column.split('.')
+        if (path.length > 0) {
+          filters.push((row) => {
+            const embedded = rowValue(row, relation)
+            if (embedded === undefined || embedded === null
+              || (Array.isArray(embedded) && embedded.length === 0)) {
+              return true
+            }
+            const embeddedRows = Array.isArray(embedded) ? embedded : [embedded]
+            return embeddedRows.some(
+              one => rowValue(one as SupabaseRow, path.join('.')) === value,
+            )
+          })
+        }
+        else {
+          filters.push(row => rowValue(row, column) === value)
+        }
         recordCall('eq', column, value)
         return chain
       },

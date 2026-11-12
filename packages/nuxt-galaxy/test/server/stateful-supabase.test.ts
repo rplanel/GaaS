@@ -210,39 +210,64 @@ describe('the stateful Supabase double', () => {
   })
 
   describe('a dotted eq', () => {
-    it('matches an embedded row through \'datasets.galaxy_id\', as the output sync reads it', async () => {
+    it('matches a datasets row through its analysis_outputs embed, as the output sync reads it', async () => {
       const matching = {
         id: 1,
-        analysis_id: 10,
-        job_id: 20,
-        state: 'ok',
-        datasets: { galaxy_id: 'dataset-1', storage_object_id: 'storage-object-1' },
+        history_id: 10,
+        galaxy_id: 'dataset-1',
+        analysis_outputs: [{ id: 5, state: 'ok', job_id: 20 }],
       }
-      const other = {
+      const otherJob = {
         id: 2,
-        analysis_id: 10,
-        job_id: 20,
-        state: 'ok',
-        datasets: { galaxy_id: 'dataset-2', storage_object_id: 'storage-object-2' },
+        history_id: 10,
+        galaxy_id: 'dataset-2',
+        analysis_outputs: [{ id: 6, state: 'ok', job_id: 21 }],
       }
+      // One output under another job and one under the job asked for: the
+      // row matches when any embedded row matches.
+      const severalJobs = {
+        id: 3,
+        history_id: 10,
+        galaxy_id: 'dataset-3',
+        analysis_outputs: [{ id: 7, state: 'ok', job_id: 21 }, { id: 8, state: 'ok', job_id: 20 }],
+      }
+      // No output row points back at either row below — an empty embed and
+      // none at all — which is what #263's orphaned dataset row is.
+      const noOutputs = { id: 4, history_id: 10, galaxy_id: 'dataset-4', analysis_outputs: [] }
+      const orphaned = { id: 5, history_id: 10, galaxy_id: 'dataset-5' }
       const { supabase } = createStatefulSupabase({
-        // `other` first: the double's `maybeSingle` answers the first
+        // `otherJob` first: the double's `maybeSingle` answers the first
         // matching row however many match, so a dotted `eq` that matches
-        // every row must answer `other` and fail this test.
-        analysis_outputs: [other, matching],
+        // every row must answer `otherJob` and fail this test.
+        datasets: [otherJob, severalJobs, matching, noOutputs, orphaned],
       })
 
-      const { data, error } = await supabase
+      const lookup = (galaxyId: string) => supabase
         .schema('galaxy')
-        .from('analysis_outputs')
-        .select('id, dataset_id, state, datasets!inner(id, galaxy_id, storage_object_id)')
-        .eq('analysis_id', 10)
-        .eq('job_id', 20)
-        .eq('datasets.galaxy_id', 'dataset-1')
+        .from('datasets')
+        .select('id, storage_object_id, analysis_outputs!left(id, state)')
+        .eq('history_id', 10)
+        .eq('galaxy_id', galaxyId)
+        .eq('analysis_outputs.job_id', 20)
         .maybeSingle()
 
+      const { data, error } = await lookup('dataset-1')
       expect(error).toBeNull()
       expect(data).toEqual(matching)
+
+      // Another job's output on the same history keeps its row out
+      const { data: wrongJob } = await lookup('dataset-2')
+      expect(wrongJob).toBeNull()
+
+      // One of the embedded outputs is the job asked for
+      const { data: anyMatch } = await lookup('dataset-3')
+      expect(anyMatch).toEqual(severalJobs)
+
+      // No embedded rows, either way the world says it
+      const { data: noEmbed } = await lookup('dataset-4')
+      expect(noEmbed).toEqual(noOutputs)
+      const { data: orphan } = await lookup('dataset-5')
+      expect(orphan).toEqual(orphaned)
     })
   })
 
