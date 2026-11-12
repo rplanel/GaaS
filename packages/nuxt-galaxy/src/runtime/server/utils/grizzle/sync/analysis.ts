@@ -368,7 +368,7 @@ function clearSyncRequestEffect(
  * backoff — `next_sync_at` one tick of the schedule after now, doubled
  * for each failure before this one and capped by `backoffMaxSeconds`.
  * There is no synced mark to take back: the mark is a successful
- * attempt's last write (#262), so a failed attempt left the row unsynced.
+ * attempt's last sync-state write (#262), so a failed attempt left the row unsynced.
  *
  * Every failed attempt backs off: a transient failure may recover on its
  * own, and a permanent one — an invocation Galaxy no longer holds, an
@@ -749,7 +749,7 @@ export function syncAnalysisEffect(
     // interruption — the server's shutdown — is not an attempt that
     // failed: it writes nothing, and the request stays for the next run.
     // None of them leaves the row marked synced, since the mark is a
-    // successful attempt's last write (#262).
+    // successful attempt's last sync-state write (#262).
     Effect.tapCauseIf(
       cause => !Cause.hasInterruptsOnly(cause),
       () => recordFailedAttemptEffect(supabase, analysisId, currentAnalysis, syncConfig.backoffMaxSeconds).pipe(

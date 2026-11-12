@@ -89,7 +89,7 @@ export const lifeOfAnAnalysisExplanations = {
 
   // Supabase
   'history-row': {
-    text: 'Supabase\'s record of the analysis\'s Galaxy history. The sync writes its state on it last: running, or ok once the analysis has ended.',
+    text: 'Supabase\'s record of the analysis\'s Galaxy history. The sync writes its state on it once the jobs and outputs are written: running, or ok once the analysis has ended. Only the analysis row\'s synced mark comes after it.',
     ...SYNC_TERMINAL
   },
   'input-datasets': {

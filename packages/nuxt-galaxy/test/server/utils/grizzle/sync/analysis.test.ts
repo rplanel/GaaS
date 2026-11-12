@@ -974,7 +974,7 @@ describe('syncAnalysisEffect', () => {
       const { __calls: calls } = supabase
       // The outer invocation has ended, so the attempt set the outcome
       // before the step loop reached the subworkflow — but the mark is the
-      // attempt's last write (#262), so the row stays unsynced and the
+      // attempt's last sync-state write (#262), so the row stays unsynced and the
       // failure's write is the backoff alone: without a stored request, the
       // schedule's page query takes a row up only while it is unsynced or
       // its state has not ended, and this one is unsynced.
@@ -1094,7 +1094,7 @@ describe('syncAnalysisEffect', () => {
       expect((failure as { message: string }).message).toContain('Failed to fetch subworkflow invocation')
 
       // Every failure backs off (#240): the ended analysis, left unsynced
-      // since the mark is the attempt's last write (#262), waits out its
+      // since the mark is the attempt's last sync-state write (#262), waits out its
       // backoff before the schedule takes it up again, instead of being
       // polled at once.
       expect(supabase.__calls.update).toEqual([
@@ -1474,7 +1474,7 @@ describe('syncAnalysisEffect', () => {
     // Every failed attempt backs off (#240): a 400, which the transient
     // rule once left to the next poll, now records the failed attempt
     // too, as the backoff alone: no failed attempt has a mark to take
-    // back, since the mark is the attempt's last write (#262).
+    // back, since the mark is the attempt's last sync-state write (#262).
     const { __calls: calls } = supabase
     expect(calls.update).toEqual([
       [expect.objectContaining({ state: 'scheduled', is_sync: false })],
@@ -1854,7 +1854,7 @@ describe('syncAnalysisEffect', () => {
       // leave the analysis due on every tick without end. So the exact
       // writes of a failed attempt follow it: the backoff, counted from
       // the row as it was read — with no mark to take back, since the mark
-      // is a successful attempt's last write (#262) — then the spent
+      // is a successful attempt's last sync-state write (#262) — then the spent
       // request.
       const { __calls: calls } = supabase
       expect(calls.update).toEqual([
