@@ -8,7 +8,7 @@ import { Cause, Effect, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logStreamBytes } from '../../../../../src/runtime/server/utils/grizzle/stream-log'
 import { syncOutputDatasetEffect, SyncOutputError } from '../../../../../src/runtime/server/utils/grizzle/sync/output'
-import { createFailingGalaxyLayer, createLogCaptureContext, createLogCaptureLayer, createRoutedGalaxyLayer, expectFailure, expectFailureOf, mockGalaxyDataset } from '../../../fixtures'
+import { createFailingGalaxyLayer, createLogCaptureContext, createLogCaptureLayer, createRoutedGalaxyLayer, createStatefulSupabase, expectFailure, expectFailureOf, mockGalaxyDataset } from '../../../fixtures'
 
 const mockStorageUpload = vi.fn()
 
@@ -282,6 +282,14 @@ describe('syncOutputDatasetEffect', () => {
     ])
     expect(mockStorageUpload).not.toHaveBeenCalled()
 
+    // The lookup names the history, not the galaxy id alone (R1 of the
+    // !266 first review): two instances can share Galaxy's default id
+    // encoding, and only the pair with the history pins this analysis's
+    // row. The other two filters of the same lookup ride along.
+    expect(calls.eq).toContainEqual(['history_id', 1])
+    expect(calls.eq).toContainEqual(['galaxy_id', 'gdid'])
+    expect(calls.eq).toContainEqual(['analysis_outputs.job_id', 42])
+
     const completed = logs.filter(log => log.includes('orphaned output dataset completed'))
     expect(completed).toHaveLength(1)
     expect(completed[0]).toContain('"datasetId":"gdid"')
@@ -322,6 +330,128 @@ describe('syncOutputDatasetEffect', () => {
     expect(completed).toHaveLength(1)
     expect(completed[0]).toContain('"datasetId":"gdid"')
     expect(completed[0]).toContain('"reusedStoredFile":true')
+  })
+
+  it('does not reuse the stored file of an orphaned output dataset that Galaxy no longer reports ok', async () => {
+    // The reuse branch is only for a dataset Galaxy still reports `ok`
+    // (R2 of the !266 first review): an orphan whose file was stored while
+    // Galaxy was `ok` and that Galaxy now reports otherwise — running
+    // again, discarded — goes through the changed-output path like any
+    // other existing dataset. The stored file is not the final content, so
+    // the attempt takes nothing from it, and the stale reference is
+    // cleared with the rest of the changed-output path's update.
+    const nonTerminalDataset = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState, name: 'back-to-running.txt' }
+    const layer = createGalaxyLayer('gdid', nonTerminalDataset, null)
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: 'storage-object-1', analysis_outputs: [] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer), Effect.runPromise)
+
+    const calls = (supabase as any).__calls
+    // The dataset row is updated where it stands, its stale file reference
+    // cleared — not kept untouched, as the reuse branch would leave it.
+    expect(calls.update).toHaveLength(1)
+    expect(calls.update[0][0]).toMatchObject({ storage_object_id: null, storage_path: null })
+    expect(calls.insert).toHaveLength(1)
+    expect(calls.insert[0][0]).toEqual({ analysis_id: 1, dataset_id: 9, job_id: 42, state: 'running' })
+
+    const completed = logs.filter(log => log.includes('orphaned output dataset completed'))
+    expect(completed).toHaveLength(1)
+    expect(completed[0]).toContain('"reusedStoredFile":false')
+  })
+
+  it('downloads an orphaned output dataset with no stored file that Galaxy now reports ok', async () => {
+    // The most common orphan (R3 of the !266 first review): the attempt
+    // stopped while Galaxy was still running, so nothing was ever stored,
+    // and Galaxy now reports `ok`. There is no file to reuse — the
+    // completion is a download and an upload like any changed terminal
+    // output, or the analysis would end marked synced with an output that
+    // never got its file.
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'now-ok.txt' }
+    const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: 'uuid/now-ok.txt' }))
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: null, analysis_outputs: [] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer), Effect.runPromise)
+
+    expect(mockStorageUpload).toHaveBeenCalledTimes(1)
+    const calls = (supabase as any).__calls
+    // The storage object's owner is claimed for the dataset's owner, then
+    // the dataset row is updated where it stands with the new file.
+    expect(calls.update).toHaveLength(2)
+    expect(calls.update[0][0]).toEqual({ owner: 'owner-uuid-1' })
+    expect(calls.update[1][0]).toMatchObject({ storage_object_id: 'storage-id', storage_path: 'uuid/now-ok.txt' })
+    expect(calls.insert).toHaveLength(1)
+    expect(calls.insert[0][0]).toEqual({ analysis_id: 1, dataset_id: 9, job_id: 42, state: 'ok' })
+
+    const completed = logs.filter(log => log.includes('orphaned output dataset completed'))
+    expect(completed).toHaveLength(1)
+    expect(completed[0]).toContain('"reusedStoredFile":false')
+  })
+
+  it('skips this job\'s unchanged output of a dataset two jobs share, without touching the other job\'s row', async () => {
+    // Through the stateful double, whose dotted `eq` filters the embed as
+    // PostgREST does (R5 of the !266 first review): a dataset two jobs
+    // wrote to — this job's output row already recorded, another job's
+    // beside it — is answered with only this job's row, so the skip is
+    // decided on that row alone. The unfiltered embed the double once
+    // answered put the other job's row first, and the attempt rewrote it
+    // to this job's state and cleared the dataset's file references.
+    const datasetRow = {
+      id: 9,
+      history_id: 1,
+      galaxy_id: 'gdid',
+      owner_id: 'owner-uuid-1',
+      storage_object_id: 'storage-object-1',
+      storage_path: 'uuid/kept.txt',
+      analysis_outputs: [
+        { id: 5, state: 'ok', job_id: 41, dataset_id: 9 },
+        { id: 6, state: 'running', job_id: 42, dataset_id: 9 },
+      ],
+    }
+    const { supabase, calls, rows } = createStatefulSupabase({
+      histories: [{ id: 1, galaxy_id: mockHistoryGalaxyId }],
+      datasets: [datasetRow],
+      analysis_outputs: [
+        { id: 5, analysis_id: 1, dataset_id: 9, job_id: 41, state: 'ok' },
+        { id: 6, analysis_id: 1, dataset_id: 9, job_id: 42, state: 'running' },
+      ],
+    })
+    const nonTerminalDataset = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState }
+    const layer = createGalaxyLayer('gdid', nonTerminalDataset, null)
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer), Effect.runPromise)
+
+    // The skip, not a write: no row moved, and the dataset kept its file.
+    expect(calls.update).toBeUndefined()
+    expect(calls.insert).toBeUndefined()
+    expect(rows('datasets')).toEqual([datasetRow])
+    expect(rows('analysis_outputs').find(row => row.id === 5)?.state).toBe('ok')
+    expect(logs.some(log => log.includes('output dataset unchanged, skipping upload'))).toBe(true)
   })
 
   it('streams terminal-ok dataset to storage', async () => {
@@ -560,6 +690,67 @@ describe('syncOutputDatasetEffect', () => {
     expect(calls.insert).toHaveLength(2)
     expect(calls.insert[0][0]).toMatchObject({ owner_id: 'owner-uuid-1', galaxy_id: 'gdid' })
     expect(calls.insert[1][0]).toMatchObject({ analysis_id: 1, dataset_id: 8, job_id: 42, state: 'ok' })
+  })
+
+  it('fails with SyncOutputError when the stored-file completion\'s analysis_outputs insert returns an error', async () => {
+    // The reuse branch's completion writes the missing analysis_outputs row
+    // too (R4 of the !266 first review): a refusal fails the attempt, it
+    // does not log the completion and return — an ended analysis would be
+    // marked synced with its output row still missing, the #263 symptom
+    // without the retry.
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState }
+    const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: 'storage-object-1', analysis_outputs: [] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      outputInsertResult: { data: null, error: { message: 'stored-file insert refused' } },
+    })
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer)))
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(SyncOutputError)
+      expect((error as SyncOutputError).message).toContain('stored-file insert refused')
+    })
+    expect(logs.some(log => log.includes('orphaned output dataset completed'))).toBe(false)
+  })
+
+  it('fails with SyncOutputError when the changed-output completion\'s analysis_outputs insert returns an error', async () => {
+    // The changed-output path writes the missing analysis_outputs row after
+    // updating the dataset row (R4 of the !266 first review): a refusal
+    // fails the attempt, leaving the row orphaned for the next one to heal,
+    // and never logs a completion that did not happen.
+    const nonTerminalDataset = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState }
+    const layer = createGalaxyLayer('gdid', nonTerminalDataset, null)
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: null, analysis_outputs: [] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputInsertResult: { data: null, error: { message: 'changed-output insert refused' } },
+    })
+    const logs: string[] = []
+    const logLayer = createLogCaptureLayer(logs)
+
+    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+      .pipe(Effect.provide(logLayer)))
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(SyncOutputError)
+      expect((error as SyncOutputError).message).toContain('changed-output insert refused')
+    })
+    // The dataset row was updated where it stands before the refusal
+    const calls = (supabase as any).__calls
+    expect(calls.update).toHaveLength(1)
+    expect(logs.some(log => log.includes('orphaned output dataset completed'))).toBe(false)
   })
 
   it('fails with SyncOutputError when Galaxy is unreachable', async () => {
