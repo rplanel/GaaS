@@ -683,28 +683,111 @@ interface OrCondition {
 }
 
 /**
- * Splits a PostgREST filter on the commas that separate conditions, not the
- * ones inside an `in.(…)` list.
+ * Splits a PostgREST list on the commas outside parentheses: an `or(...)`
+ * filter into its conditions, not inside an `in.(…)` list, and a select
+ * string into its columns, not inside an embed's own column list.
  */
-function splitOrConditions(filter: string): string[] {
-  const conditions: string[] = []
+function splitTopLevel(list: string): string[] {
+  const items: string[] = []
   let depth = 0
   let current = ''
-  for (const character of filter) {
+  for (const character of list) {
     if (character === '(')
       depth++
     if (character === ')')
       depth--
     if (character === ',' && depth === 0) {
-      conditions.push(current)
+      items.push(current)
       current = ''
     }
     else {
       current += character
     }
   }
-  conditions.push(current)
-  return conditions
+  items.push(current)
+  return items
+}
+
+/** How a select string joins one embed. */
+type EmbedJoin = 'left' | 'inner'
+
+/**
+ * The embeds a select string names, keyed as their rows come back (the
+ * alias when there is one), with the join each asks for. Only `!inner`
+ * drops a parent whose filtered embed is empty: `!left` and an unhinted
+ * embed both keep it — measured against the local PostgREST (#263), where
+ * a filter that matched no embedded row answered every parent with an
+ * empty list under both, and no row at all under `!inner`.
+ */
+function embedJoins(columns: string | undefined): Map<string, EmbedJoin> {
+  const joins = new Map<string, EmbedJoin>()
+  for (const item of splitTopLevel(columns ?? '')) {
+    const open = item.indexOf('(')
+    if (open === -1)
+      continue
+    // `alias:relation!hint!hint(columns)`: a hint is a foreign key's name
+    // or the join, and the rows come back under the alias when there is one.
+    const head = item.slice(0, open).trim()
+    const colon = head.indexOf(':')
+    const [relation = '', ...hints] = head.slice(colon + 1).split('!')
+    joins.set(colon === -1 ? relation : head.slice(0, colon), hints.includes('inner') ? 'inner' : 'left')
+  }
+  return joins
+}
+
+/** One dotted `eq`: a column of the embed `relation` names, and its value. */
+interface EmbedFilter {
+  relation: string
+  column: string
+  value: unknown
+}
+
+/**
+ * Applies the dotted `eq`s to one parent row, as PostgREST does: each
+ * filters the rows of the embed it names, and the parent comes back
+ * carrying only the embedded rows that match — a list for a to-many embed,
+ * the row or `null` for a to-one — unless its embed is joined `!inner` and
+ * none matched, which drops it. A parent with no embed seeded at all holds
+ * no embedded rows. The parent comes back as a copy, so a read never
+ * writes its filtered embed back into the table.
+ */
+function filterEmbeds(
+  row: SupabaseRow,
+  embedFilters: EmbedFilter[],
+  joins: Map<string, EmbedJoin>,
+): SupabaseRow | null {
+  let answered = row
+  for (const relation of new Set(embedFilters.map(filter => filter.relation))) {
+    const join = joins.get(relation)
+    if (join === undefined) {
+      // PostgREST refuses this too (PGRST108, "not an embedded resource in
+      // this request").
+      throw new Error(`the stateful Supabase double cannot filter on \`${relation}\`: the select does not embed it`)
+    }
+    const conditions = embedFilters.filter(filter => filter.relation === relation)
+    const keep = (embeddedRow: unknown) =>
+      conditions.every(({ column, value }) => rowValue(embeddedRow as SupabaseRow, column) === value)
+    const embedded = row[relation]
+    let kept: unknown
+    let none: boolean
+    if (Array.isArray(embedded)) {
+      kept = embedded.filter(keep)
+      none = (kept as unknown[]).length === 0
+    }
+    else if (embedded === undefined || embedded === null) {
+      kept = embedded
+      none = true
+    }
+    else {
+      kept = keep(embedded) ? embedded : null
+      none = kept === null
+    }
+    if (none && join === 'inner')
+      return null
+    if (kept !== embedded)
+      answered = { ...answered, [relation]: kept }
+  }
+  return answered
 }
 
 /** Reads one `column.operator.value` condition of a PostgREST `or(...)` group. */
@@ -761,9 +844,10 @@ function parseOrCondition(condition: string): OrCondition {
  *
  * It answers by table and filter rather than by position, so a query added
  * anywhere in the path under test shifts no other answer (#108). Only what
- * the sync path asks of it: `eq` (a dotted column names an embedded row or
- * list, and passes a row the embed left empty), `neq`, `not`, `lte` (the
- * request clear's bound, #237), `gt` (the batch
+ * the sync path asks of it: `eq` (a dotted column filters the rows of the
+ * embed it names and keeps the parent, unless the select joins that embed
+ * `!inner` and none matched — PostgREST's reading, #263), `neq`, `not`,
+ * `lte` (the request clear's bound, #237), `gt` (the batch
  * page's keyset cursor, #239), PostgREST `or(...)`
  * groups (the `eq`, `in`, `is`, `lte` and `not.is.null` the batch page
  * issues), `order`, `limit`,
@@ -810,8 +894,10 @@ export function createStatefulSupabase(
     }
 
     const filters: Array<(row: SupabaseRow) => boolean> = []
+    const embedFilters: EmbedFilter[] = []
     const orGroups: OrCondition[][] = []
     let action: StatefulAction = 'select'
+    let selected: string | undefined
     let payload: SupabaseRow | SupabaseRow[] = {}
     let orderedBy: { column: string, ascending: boolean } | null = null
     let limitCount: number | null = null
@@ -845,6 +931,13 @@ export function createStatefulSupabase(
         }
         case 'select': {
           let rows = allRows.filter(matches)
+          if (embedFilters.length > 0) {
+            const joins = embedJoins(selected)
+            rows = rows.flatMap((row) => {
+              const answered = filterEmbeds(row, embedFilters, joins)
+              return answered === null ? [] : [answered]
+            })
+          }
           if (orderedBy) {
             const { column, ascending } = orderedBy
             rows = [...rows].sort((left, right) => {
@@ -876,6 +969,7 @@ export function createStatefulSupabase(
 
     const chain: Record<string, unknown> = {
       select: (columns?: string) => {
+        selected = columns
         recordCall('select', columns)
         return chain
       },
@@ -897,29 +991,26 @@ export function createStatefulSupabase(
         return chain
       },
       eq: (column: string, value: unknown) => {
-        // A dotted column names an embedded row (`datasets.galaxy_id`) or
-        // list (`analysis_outputs.job_id`, a datasets row's outputs): the
-        // row matches when an embedded row matches. A row with no embedded
-        // rows at all passes — the `!left` embed the output sync's lookup
-        // asks with (#263), under which a dataset row no output row points
-        // back at yet is the orphaned row that lookup exists to find.
+        // A dotted column names a column of an embed — a to-one row
+        // (`datasets.galaxy_id`) or a to-many list
+        // (`analysis_outputs.job_id`, a datasets row's outputs) — and
+        // filters that embed's rows, not the parents: `filterEmbeds` reads
+        // it when the select runs, since only the select string says how
+        // the embed is joined. The output sync's lookup relies on it
+        // (#263): its `!left` embed answers an orphaned dataset row with an
+        // empty list, and a dataset row with several jobs' outputs with
+        // only this job's.
         const [relation = '', ...path] = column.split('.')
-        if (path.length > 0) {
-          filters.push((row) => {
-            const embedded = rowValue(row, relation)
-            if (embedded === undefined || embedded === null
-              || (Array.isArray(embedded) && embedded.length === 0)) {
-              return true
-            }
-            const embeddedRows = Array.isArray(embedded) ? embedded : [embedded]
-            return embeddedRows.some(
-              one => rowValue(one as SupabaseRow, path.join('.')) === value,
-            )
-          })
+        if (path.length > 1) {
+          throw new Error(`the stateful Supabase double cannot read \`eq(${column}, …)\`: it filters one embed deep`)
         }
-        else {
+        if (path.length === 1 && action !== 'select') {
+          throw new Error(`the stateful Supabase double cannot read \`eq(${column}, …)\` in a write (\`${action}\`): a dotted column filters a select's embed`)
+        }
+        if (path.length === 1)
+          embedFilters.push({ relation, column: path[0]!, value })
+        else
           filters.push(row => rowValue(row, column) === value)
-        }
         recordCall('eq', column, value)
         return chain
       },
@@ -959,7 +1050,7 @@ export function createStatefulSupabase(
         return chain
       },
       or: (filter: string) => {
-        orGroups.push(splitOrConditions(filter).map(parseOrCondition))
+        orGroups.push(splitTopLevel(filter).map(parseOrCondition))
         recordCall('or', filter)
         return chain
       },
