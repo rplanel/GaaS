@@ -258,7 +258,7 @@ describe('syncOutputDatasetEffect', () => {
     const logs: string[] = []
     const logLayer = createLogCaptureLayer(logs)
 
-    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+    await syncOutputDatasetEffect('gdid', 1, 7, 42, 'owner-uuid-1', supabase, layer)
       .pipe(Effect.provide(logLayer), Effect.runPromise)
 
     const calls = (supabase as any).__calls
@@ -285,8 +285,13 @@ describe('syncOutputDatasetEffect', () => {
     // The lookup names the history, not the galaxy id alone (R1 of the
     // !266 first review): two instances can share Galaxy's default id
     // encoding, and only the pair with the history pins this analysis's
-    // row. The other two filters of the same lookup ride along.
-    expect(calls.eq).toContainEqual(['history_id', 1])
+    // row. The other two filters of the same lookup ride along. The
+    // analysis id and the history id differ in this call and in every
+    // orphan call below (R7 of the !266 second review): the two come
+    // from separate sequences in production, and with both passed as 1
+    // no assertion could tell an insert or a lookup that wrote the
+    // wrong one from one that wrote the right one.
+    expect(calls.eq).toContainEqual(['history_id', 7])
     expect(calls.eq).toContainEqual(['galaxy_id', 'gdid'])
     expect(calls.eq).toContainEqual(['analysis_outputs.job_id', 42])
 
@@ -315,7 +320,7 @@ describe('syncOutputDatasetEffect', () => {
     const logs: string[] = []
     const logLayer = createLogCaptureLayer(logs)
 
-    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+    await syncOutputDatasetEffect('gdid', 1, 7, 42, 'owner-uuid-1', supabase, layer)
       .pipe(Effect.provide(logLayer), Effect.runPromise)
 
     expect(mockStorageUpload).not.toHaveBeenCalled()
@@ -354,7 +359,7 @@ describe('syncOutputDatasetEffect', () => {
     const logs: string[] = []
     const logLayer = createLogCaptureLayer(logs)
 
-    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+    await syncOutputDatasetEffect('gdid', 1, 7, 42, 'owner-uuid-1', supabase, layer)
       .pipe(Effect.provide(logLayer), Effect.runPromise)
 
     const calls = (supabase as any).__calls
@@ -392,7 +397,7 @@ describe('syncOutputDatasetEffect', () => {
     const logs: string[] = []
     const logLayer = createLogCaptureLayer(logs)
 
-    await syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+    await syncOutputDatasetEffect('gdid', 1, 7, 42, 'owner-uuid-1', supabase, layer)
       .pipe(Effect.provide(logLayer), Effect.runPromise)
 
     expect(mockStorageUpload).toHaveBeenCalledTimes(1)
@@ -711,13 +716,19 @@ describe('syncOutputDatasetEffect', () => {
     const logs: string[] = []
     const logLayer = createLogCaptureLayer(logs)
 
-    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 7, 42, 'owner-uuid-1', supabase, layer)
       .pipe(Effect.provide(logLayer)))
 
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(SyncOutputError)
       expect((error as SyncOutputError).message).toContain('stored-file insert refused')
     })
+    // The refused insert named this analysis, not the history (R7 of the
+    // !266 second review): the two ids differ in the call, and the mock
+    // records the insert's arguments even when it answers an error.
+    const calls = (supabase as any).__calls
+    expect(calls.insert).toHaveLength(1)
+    expect(calls.insert[0][0]).toEqual({ analysis_id: 1, dataset_id: 9, job_id: 42, state: 'ok' })
     expect(logs.some(log => log.includes('orphaned output dataset completed'))).toBe(false)
   })
 
@@ -740,7 +751,7 @@ describe('syncOutputDatasetEffect', () => {
     const logs: string[] = []
     const logLayer = createLogCaptureLayer(logs)
 
-    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer)
+    const exit = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 7, 42, 'owner-uuid-1', supabase, layer)
       .pipe(Effect.provide(logLayer)))
 
     expectFailure(exit, (error) => {
@@ -750,6 +761,10 @@ describe('syncOutputDatasetEffect', () => {
     // The dataset row was updated where it stands before the refusal
     const calls = (supabase as any).__calls
     expect(calls.update).toHaveLength(1)
+    // The refused insert named this analysis, not the history (R7 of the
+    // !266 second review).
+    expect(calls.insert).toHaveLength(1)
+    expect(calls.insert[0][0]).toEqual({ analysis_id: 1, dataset_id: 9, job_id: 42, state: 'running' })
     expect(logs.some(log => log.includes('orphaned output dataset completed'))).toBe(false)
   })
 
