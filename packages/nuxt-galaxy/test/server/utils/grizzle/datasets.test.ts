@@ -297,7 +297,7 @@ describe('uploadSingleDatasetEffect', () => {
       const exit = await uploadByBuffer(createMockUrlFetchLayer(emptyBufferResponse()))
 
       expectFailureOf(exit, ReadStorageObjectError, (error) => {
-        expect(error.message).toBe('Storage object storage-object-1 is empty')
+        expect(error.message).toBe('Empty storage object storage-object-1')
         expect(inspect(error, { depth: 10 })).not.toContain(token)
       })
     })

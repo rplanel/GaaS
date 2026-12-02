@@ -111,28 +111,20 @@ export function uploadSingleDatasetEffect(params: UploadSingleDatasetParams) {
     if (shouldUseFileUpload) {
       // The signed URL's query string is an access token, and these failures
       // reach the start endpoint's 500 log whole, cause included (#255): each
-      // names the storage object, and its cause loses the token.
+      // names the storage object, and none of their causes holds the token.
+      // `UrlFetch` already takes it out of its own failure.
+      const readFailure = (message: string, cause?: unknown) =>
+        new ReadStorageObjectError({ message: `${message} storage object ${storageObjectId}`, storageObjectId, cause })
       const fetcher = yield* UrlFetch
       const response = yield* fetcher(signedUrl).pipe(
-        Effect.mapError(caughtError => new ReadStorageObjectError({
-          message: `Error fetching storage object ${storageObjectId}`,
-          storageObjectId,
-          cause: bt.withoutUrl(caughtError, signedUrl),
-        })),
+        Effect.mapError(fetchError => readFailure('Error fetching', fetchError)),
       )
       const buffer = yield* Effect.tryPromise({
         try: async () => Buffer.from(await response.arrayBuffer()),
-        catch: caughtError => new ReadStorageObjectError({
-          message: `Error reading storage object ${storageObjectId}`,
-          storageObjectId,
-          cause: bt.withoutUrl(caughtError, signedUrl),
-        }),
+        catch: caughtError => readFailure('Error reading', bt.withoutUrl(caughtError, signedUrl)),
       })
       if (buffer.length === 0) {
-        return yield* Effect.fail(new ReadStorageObjectError({
-          message: `Storage object ${storageObjectId} is empty`,
-          storageObjectId,
-        }))
+        return yield* Effect.fail(readFailure('Empty'))
       }
       historyDatasetEffect = bt.uploadFileToHistoryFromBufferEffect({
         historyId: galaxyHistoryId,
