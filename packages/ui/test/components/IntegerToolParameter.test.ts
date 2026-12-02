@@ -28,7 +28,7 @@
  */
 
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { declaredParameter, FIXTURES, loadFixture, savedValue, toolOfStep } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import IntegerToolParameter from '../../app/components/galaxy/IntegerToolParameter.vue'
 
@@ -375,10 +375,22 @@ describe('what an integer widget does with the tool\'s declared range', () => {
     const distThresh = declaredParameter(loadFixture(FIXTURES.conditionalRepeatRuntime), '1', 'dist_thresh', 'integer')
     expect([distThresh.min, distThresh.max]).toEqual([0, null])
 
-    const wrapper = await mountSuspended(IntegerToolParameter, {
-      props: { ...distThresh, modelValue: '-1', variant: 'form' },
-    })
-    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be at least 0')
+    // Galaxy sends `null` for the bound the tool's XML leaves out, so the
+    // props generated from blendtype's type must take it: Vue checks a
+    // prop's runtime type on mount and warns `Expected Number … got Null`
+    // (#253).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...distThresh, modelValue: '-1', variant: 'form' },
+      })
+      expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be at least 0')
+      const propWarnings = warn.mock.calls.map(call => String(call[0])).filter(message => message.includes('Invalid prop'))
+      expect(propWarnings).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
   })
 
   it('hands the box no bounds, so reka-ui has nothing to clamp to', async () => {

@@ -284,8 +284,16 @@ export interface GalaxyDataCollectionToolParameter extends BaseToolParameter {
 export interface GalaxyFloatToolParameter extends BaseToolParameter {
   model_class: 'FloatToolParameter'
   type: Extract<GalaxyToolParameterType, 'float'>
-  min: number
-  max: number
+  /**
+   * The tool's `min=` and `max=`, or `null` for a bound its XML leaves out:
+   * both releases read them as `input_source.get("min")` / `("max")` and
+   * convert only a truthy one (`if self.min:`, `basic.py:479-497` at 22.05,
+   * `:568-584` at 26.1), so a missing bound is serialised as `None` (#253).
+   * A tool written `min=""` would keep the empty string; no recording has
+   * one, and `numberParameterRangeMessage` reads it as no bound.
+   */
+  min: number | null
+  max: number | null
   value: Extract<GalaxyToolParameterValue, string>
   area: boolean
 
@@ -294,8 +302,16 @@ export interface GalaxyFloatToolParameter extends BaseToolParameter {
 export interface GalaxyIntegerToolParameter extends BaseToolParameter {
   model_class: 'IntegerToolParameter'
   type: Extract<GalaxyToolParameterType, 'integer'>
-  min: number
-  max: number
+  /**
+   * The tool's `min=` and `max=`, or `null` for a bound its XML leaves out:
+   * both releases read them as `input_source.get("min")` / `("max")` and
+   * convert only a truthy one (`if self.min:`, `basic.py:412-423` at 22.05,
+   * `:500-511` at 26.1), so a missing bound is serialised as `None` (#253).
+   * A tool written `min=""` would keep the empty string; no recording has
+   * one, and `numberParameterRangeMessage` reads it as no bound.
+   */
+  min: number | null
+  max: number | null
   value: string
   area: boolean
 }

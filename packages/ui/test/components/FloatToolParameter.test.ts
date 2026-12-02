@@ -1,5 +1,5 @@
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import FloatToolParameter from '../../app/components/galaxy/FloatToolParameter.vue'
 
@@ -99,6 +99,20 @@ describe('what a float widget does with the tool\'s declared range', () => {
     for (const saved of ['0.5', '0', '1', '']) {
       const wrapper = await mountFloat(saved)
       expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+    }
+  })
+
+  it('takes a bound the tool does not declare without a prop warning, and names only the other', async () => {
+    // Galaxy sends `null` for a bound the tool's XML leaves out (#253).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountSuspended(FloatToolParameter, { props: { ...floatProps('-0.5'), max: null } })
+      expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be at least 0')
+      const propWarnings = warn.mock.calls.map(call => String(call[0])).filter(message => message.includes('Invalid prop'))
+      expect(propWarnings).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
     }
   })
 
