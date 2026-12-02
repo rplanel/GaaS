@@ -8,6 +8,7 @@ import { getDatasetEffect } from './datasets'
 import { extractStatusCode, formatErrorMessage, HistoryError } from './errors'
 import { GalaxyFetch, toGalaxyServiceUnavailable, withRetry } from './galaxy'
 import { galaxyCall, galaxyStreamCall } from './galaxyCall'
+import { redactUrl, withoutUrl } from './redact'
 import { elapsedMsSince, recordGalaxyUpload } from './wideEvent'
 
 export class TusUploadError extends Data.TaggedError('TusUploadError')<{
@@ -380,17 +381,20 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
         signal,
         body: JSON.stringify(payload),
       }),
+      // A host passes a signed URL as `srcUrl`, whose query string is an
+      // access token, and this failure reaches a host's log whole, `cause`
+      // included (#255). So the message names the file, not the URL, and
+      // Galaxy's sentence, which can quote the URL back, and the cause, which
+      // keeps the request that sent it, both lose its token.
       caughtError =>
         new HistoryError({
-          message: formatErrorMessage(
-            'file from URL',
+          message: redactUrl(
+            formatErrorMessage('file', name, 'Error uploading', caughtError),
             srcUrl,
-            'Error uploading',
-            caughtError,
           ),
           historyId,
           statusCode: extractStatusCode(caughtError),
-          cause: caughtError,
+          cause: withoutUrl(caughtError, srcUrl),
         }),
     ).pipe(
       Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromUrlEffect] uploaded file to history')),
