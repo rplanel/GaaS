@@ -29,7 +29,9 @@ function secretsOf(url: string): string[] {
     parsed = new URL(url)
   }
   catch {
-    return [url]
+    // the floor holds here too: an empty or one-letter "URL" taken whole
+    // would replace every character, or every such letter, of the text
+    return url.length >= MIN_SECRET_LENGTH ? [url] : []
   }
   const written = parsed.search
     .slice(1)
@@ -37,12 +39,26 @@ function secretsOf(url: string): string[] {
     .map(pair => pair.slice(pair.indexOf('=') + 1))
   const values = [...written, ...parsed.searchParams.values()]
   if (parsed.password)
-    values.push(parsed.password, decodeURIComponent(parsed.password))
+    values.push(parsed.password, decodedOrAsWritten(parsed.password))
   const secrets = values
     .filter(value => value.length >= MIN_SECRET_LENGTH)
     .flatMap(value => [value, encodeURIComponent(value)])
   // longest first, so a secret that contains another goes whole
   return [...new Set(secrets)].sort((a, b) => b.length - a.length)
+}
+
+/**
+ * `value` percent-decoded, or as written when it does not decode: `new URL`
+ * keeps a malformed `%` sequence, and a redaction must never throw, since it
+ * runs inside the error mappers of the calls it protects.
+ */
+function decodedOrAsWritten(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  }
+  catch {
+    return value
+  }
 }
 
 /**
@@ -85,7 +101,7 @@ function copyWithout(error: unknown, url: string, seen: Set<unknown>, depth: num
 
   seen.add(error)
   const copy = new Error(redactUrl(error.message, url))
-  copy.name = error.name
+  copy.name = redactUrl(error.name, url)
   copy.stack = error.stack === undefined ? undefined : redactUrl(error.stack, url)
   const { statusCode, status } = error as { statusCode?: unknown, status?: unknown }
   if (typeof statusCode === 'number')

@@ -33,6 +33,38 @@ describe('redactUrl', () => {
 
     expect(redactUrl(`Failed to parse URL from ${url}`, url)).not.toContain(token)
   })
+
+  // R6 on !268: the floor applies to a URL that does not parse too, or an
+  // empty one puts the placeholder between every character of the text
+  it('leaves the text alone for an unparseable URL too short to be a credential', () => {
+    expect(redactUrl('Error uploading file', '')).toBe('Error uploading file')
+    expect(redactUrl('a banana', 'a')).toBe('a banana')
+  })
+
+  // R2 on !268
+  it('takes out a query value written percent-encoded and quoted back decoded', () => {
+    const url = 'https://example.org/file.txt?token=abc%2Fdef%2B123456'
+
+    expect(redactUrl('Galaxy could not read abc/def+123456', url)).not.toContain('abc/def+123456')
+  })
+
+  // R3 on !268
+  it('takes out a password in the URL\'s user info', () => {
+    const url = 'https://user:secretpass1@example.org/file.txt'
+
+    const text = redactUrl(`Invalid URL [${url}]`, url)
+
+    expect(text).not.toContain('secretpass1')
+    expect(text).toContain('https://user:')
+  })
+
+  // R5 on !268: `new URL` keeps a malformed `%` sequence as written, and
+  // decoding it throws
+  it('does not throw on a password with a malformed percent sequence, and still takes it out', () => {
+    const url = 'https://user:pa%zzssword123@example.org/reads.fastq'
+
+    expect(redactUrl(`refused ${url}`, url)).not.toContain('pa%zzssword123')
+  })
 })
 
 describe('withoutUrl', () => {
@@ -93,6 +125,23 @@ describe('withoutUrl', () => {
     expect(copy).toBeInstanceOf(Error)
     expect(copy.message).toContain('rejected https://project.supabase.co/')
     expect(copy.message).not.toContain(token)
+  })
+
+  // R4 on !268
+  it('keeps a `status` alone, which `extractStatusCode` reads', () => {
+    const copy = withoutUrl(Object.assign(new Error('refused'), { status: 403 }), signedUrl)
+
+    expect(extractStatusCode(copy)).toBe(403)
+  })
+
+  // R7 on !268
+  it('takes the token out of an error\'s name, alone and down the chain', () => {
+    const named = Object.assign(new Error('refused'), { name: `FetchError ${signedUrl}` })
+    const chained = new Error('outer', { cause: named })
+
+    expect(withoutUrl(named, signedUrl).name).not.toContain(token)
+    expect(Cause.pretty(Cause.fail(withoutUrl(chained, signedUrl)))).not.toContain(token)
+    expect(inspect(withoutUrl(chained, signedUrl), { depth: 10 })).not.toContain(token)
   })
 
   it('keeps a timeout as it is, since a caller tells one by its type', () => {

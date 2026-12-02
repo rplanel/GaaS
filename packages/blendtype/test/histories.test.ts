@@ -414,11 +414,35 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
       return
     const error = Cause.squash(exit.cause) as HistoryError
     expect(error).toBeInstanceOf(HistoryError)
-    expect(error.message).toContain('reads.fastq')
+    // the file is the message's subject, not the URL (R1 on !268)
+    expect(error.message).toMatch(/^Error uploading file reads\.fastq: /)
     expect(error.message).toContain('Invalid URL')
     expect(error.statusCode).toBe(400)
     expect(Cause.pretty(exit.cause)).not.toContain(token)
     expect(inspect(error, { depth: 10 })).not.toContain(token)
+  })
+
+  // R5 on !268: a redaction that throws would make the upload die rather than
+  // fail, and skip the history removal that hangs off its failure
+  it('fails with a HistoryError, and removes the history, for a URL whose password does not decode', async () => {
+    const srcUrl = 'https://user:pa%zzssword123@example.org/reads.fastq'
+    const paths: string[] = []
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw Object.assign(new Error(`refused ${srcUrl}`), { statusCode: 400 })
+      return {}
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'reads.fastq', srcUrl }).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(HistoryError)
+    expect(paths).toContain('api/histories/history-id')
+    expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain('pa%zzssword123')
   })
 })
 
