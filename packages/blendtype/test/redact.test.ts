@@ -48,6 +48,14 @@ describe('redactUrl', () => {
     expect(redactUrl('Galaxy could not read abc/def+123456', url)).not.toContain('abc/def+123456')
   })
 
+  // R9 on !268: a value that contains another goes whole, or the shorter one
+  // is replaced first and the longer one's tail is left behind
+  it('takes out a value that contains another value whole', () => {
+    const url = 'https://example.org/reads.fastq?prefix=abcdefgh&token=abcdefgh12345678'
+
+    expect(redactUrl(`refused ${url}`, url)).not.toContain('12345678')
+  })
+
   // R3 on !268
   it('takes out a password in the URL\'s user info', () => {
     const url = 'https://user:secretpass1@example.org/file.txt'
@@ -142,6 +150,19 @@ describe('withoutUrl', () => {
     expect(withoutUrl(named, signedUrl).name).not.toContain(token)
     expect(Cause.pretty(Cause.fail(withoutUrl(chained, signedUrl)))).not.toContain(token)
     expect(inspect(withoutUrl(chained, signedUrl), { depth: 10 })).not.toContain(token)
+  })
+
+  // R10 on !268: a redaction must never throw, whatever the error's fields hold
+  it.each([
+    ['a null stack', () => Object.assign(new Error(`refused ${signedUrl}`), { stack: null })],
+    ['an undefined message', () => Object.assign(new Error('x'), { message: undefined })],
+    ['an undefined name', () => Object.assign(new Error(`refused ${signedUrl}`), { name: undefined })],
+    ['a thrown value with no string form', () => Object.create(null)],
+  ])('does not throw on %s, and keeps the token out', (_case, makeError) => {
+    const copy = withoutUrl(makeError(), signedUrl)
+
+    expect(copy).toBeInstanceOf(Error)
+    expect(inspect(copy, { depth: 10 })).not.toContain(token)
   })
 
   it('keeps a timeout as it is, since a caller tells one by its type', () => {

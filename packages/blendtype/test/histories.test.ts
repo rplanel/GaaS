@@ -444,6 +444,28 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
     expect(paths).toContain('api/histories/history-id')
     expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain('pa%zzssword123')
   })
+
+  // R10 on !268: a host's own `GalaxyFetch` can reject with an error whose
+  // fields are not strings
+  it('fails with a HistoryError, and removes the history, for a caught error with a null stack', async () => {
+    const srcUrl = 'https://project.supabase.co/storage/v1/object/sign/reads.fastq?token=eyJhbGciOiJIUzI1NiJ9.abcdef0123456789'
+    const paths: string[] = []
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw Object.assign(new Error(`refused ${srcUrl}`), { stack: null, statusCode: 400 })
+      return {}
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'reads.fastq', srcUrl }).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(HistoryError)
+    expect(paths).toContain('api/histories/history-id')
+  })
 })
 
 describe('uploadFileToHistoryFromBufferEffect', () => {

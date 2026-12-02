@@ -93,16 +93,33 @@ export function withoutUrl(error: unknown, url: string): Error {
   return copyWithout(error, url, new Set(), 0)
 }
 
+/**
+ * `value` as text, for a field a log renders. An error's fields are not
+ * always strings — a host's fetch, or an error built with `message:
+ * undefined`, can leave one null — and `String()` itself throws on a value
+ * with no string form, so this never does (R10 on !268).
+ */
+function textOf(value: unknown): string {
+  if (typeof value === 'string')
+    return value
+  try {
+    return String(value)
+  }
+  catch {
+    return '[value with no string form]'
+  }
+}
+
 function copyWithout(error: unknown, url: string, seen: Set<unknown>, depth: number): Error {
   if (Cause.isTimeoutError(error))
     return error
   if (!(error instanceof Error))
-    return new Error(redactUrl(String(error), url))
+    return new Error(redactUrl(textOf(error), url))
 
   seen.add(error)
-  const copy = new Error(redactUrl(error.message, url))
-  copy.name = redactUrl(error.name, url)
-  copy.stack = error.stack === undefined ? undefined : redactUrl(error.stack, url)
+  const copy = new Error(redactUrl(textOf(error.message), url))
+  copy.name = typeof error.name === 'string' ? redactUrl(error.name, url) : 'Error'
+  copy.stack = typeof error.stack === 'string' ? redactUrl(error.stack, url) : undefined
   const { statusCode, status } = error as { statusCode?: unknown, status?: unknown }
   if (typeof statusCode === 'number')
     Object.assign(copy, { statusCode })
