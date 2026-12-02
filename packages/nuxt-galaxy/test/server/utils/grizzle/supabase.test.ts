@@ -82,6 +82,7 @@ describe('uploadFileToStorage', () => {
     expect(storageChain.upload).toHaveBeenCalledWith(
       expect.stringMatching(/^[0-9a-f-]+\/test-file\.txt$/),
       expect.any(ReadableStream),
+      { upsert: true },
     )
   })
 
@@ -196,7 +197,7 @@ describe('createServiceRoleSupabaseClient', () => {
 })
 
 describe('uploadStreamToStorage', () => {
-  it('uploads a stream to analysis_files bucket', async () => {
+  it('uploads a stream to analysis_files bucket, overwriting a file already at the path', async () => {
     const uploadSpy = vi.fn(() => Promise.resolve({ data: { id: 'oid', path: 'path' }, error: null }))
     const fromSpy = vi.fn(() => ({ upload: uploadSpy }))
     const supabase = {
@@ -210,7 +211,8 @@ describe('uploadStreamToStorage', () => {
 
     expect(result).toEqual({ id: 'oid', path: 'path' })
     expect(fromSpy).toHaveBeenCalledWith('analysis_files')
-    expect(uploadSpy).toHaveBeenCalledWith('folder/file.txt', expect.any(ReadableStream))
+    // A retried sync overwrites its own file (#264).
+    expect(uploadSpy).toHaveBeenCalledWith('folder/file.txt', expect.any(ReadableStream), { upsert: true })
   })
 })
 
