@@ -6,7 +6,7 @@ import { Drizzle } from '../../../src/runtime/server/utils/drizzle'
 import { deleteAnalysis } from '../../../src/runtime/server/utils/grizzle/analyses'
 import { AnalysisFiles } from '../../../src/runtime/server/utils/grizzle/analysisFiles'
 import { createMockGalaxyLayer, mockGalaxyHistory } from '../fixtures'
-import { createServiceRoleClient, DATABASE_URL, missingServiceKeyError, resolveServiceKey } from './serviceRole'
+import { createServiceRoleClient, DATABASE_URL, missingKeyError, resolvePublishableKey, resolveServiceKey, signInAsNewUser } from './supabaseClients'
 
 /**
  * Deleting an analysis against a live Postgres and a live storage (#265):
@@ -19,11 +19,14 @@ import { createServiceRoleClient, DATABASE_URL, missingServiceKeyError, resolveS
  * the order of the calls; this one proves what the cascades and the
  * storage-path read do, which only the database can say.
  *
- * Galaxy is mocked. The database is the one `apiRoles.test.ts` uses, and
- * the files go through a real service-role client, as the endpoint removes
- * them, so the case seeds its own rows and files under keys unique to the
- * run and takes back what is left after. Without Postgres the file skips,
- * as in CI; with Postgres and no service key it fails, for the reason
+ * Galaxy is mocked. The database is the one `apiRoles.test.ts` uses. The
+ * files are removed through a real signed-in user's session, as the
+ * endpoint removes them, so the bucket's delete policy is the one that
+ * runs: the case owns its files as the sync and the Datasets page leave
+ * them, the output set to its owner after a service-role upload. It seeds
+ * its own user, rows and files under keys unique to the run and takes back
+ * what is left after. Without Postgres the file skips, as in CI; with
+ * Postgres and no service or publishable key it fails, for the reason
  * `syncOutputDataset.test.ts` gives.
  */
 
@@ -41,6 +44,7 @@ async function reachable() {
 
 const postgresAnswers = await reachable()
 const serviceKey = resolveServiceKey()
+const publishableKey = resolvePublishableKey()
 
 afterAll(async () => {
   await sql.end({ timeout: 1 })
@@ -49,9 +53,14 @@ afterAll(async () => {
 describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
   it('deletes its history and every row hanging off it, keeps its monitoring row and its Datasets-page input, and removes its own files', async () => {
     if (serviceKey === undefined) {
-      throw missingServiceKeyError('the #265 delete test')
+      throw missingKeyError('the #265 delete test')
+    }
+    if (publishableKey === undefined) {
+      throw missingKeyError('the #265 delete test', 'publishable')
     }
     const supabase = createServiceRoleClient(serviceKey)
+    const user = await signInAsNewUser(supabase, publishableKey)
+    const owner = user.userId
     const key = `265-${crypto.randomUUID()}`
 
     const upload = async (path: string) => {
@@ -62,9 +71,9 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
     }
     const outputFile = await upload(`${key}/output/out.tsv`)
     const datasetsPageFile = await upload(`${key}/datasets-page/in.fasta`)
-
-    const owner = crypto.randomUUID()
-    await sql`insert into auth.users (id) values (${owner})`
+    // the sync sets an output's owner after its upload; a Datasets-page file
+    // is the user's own upload
+    await sql`update storage.objects set owner = ${owner} where id in (${outputFile.id}, ${datasetsPageFile.id})`
     const [instance] = await sql`insert into galaxy.instances (url, name) values (${`https://galaxy.test/${key}`}, 'Delete Test Galaxy') returning id`
     const [galaxyUser] = await sql`insert into galaxy."user" (email, instance_id) values (${`run@${key}.test`}, ${instance!.id}) returning id`
     const [version] = await sql`
@@ -102,7 +111,7 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
       const deleted = await deleteAnalysis(analysis!.id, owner).pipe(
         Effect.provide(Layer.mergeAll(
           Layer.succeed(Drizzle, drizzle({ client: sql })),
-          AnalysisFiles.fromClient(supabase),
+          AnalysisFiles.fromClient(user.session),
           createMockGalaxyLayer(mockGalaxyHistory),
         )),
         Effect.runPromise,
@@ -138,7 +147,7 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
       await sql`delete from galaxy.workflows where id = ${version!.id}`
       await sql`delete from galaxy."user" where id = ${galaxyUser!.id}`
       await sql`delete from galaxy.instances where id = ${instance!.id}`
-      await sql`delete from auth.users where id = ${owner}`
+      await user.deleteUser()
     }
   })
 })

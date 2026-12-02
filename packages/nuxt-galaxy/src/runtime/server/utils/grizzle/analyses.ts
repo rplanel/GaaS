@@ -163,7 +163,7 @@ export function deleteAnalysis(
       catch: error => new DeleteAnalysisError({ message: `Error reading the analysis files: ${error}` }),
     })
     const paths = [...new Set(storedFiles.flatMap(({ storagePath }) => storagePath ? [storagePath] : []))]
-    const { finalizedRow, deleted } = yield* Effect.tryPromise({
+    const { finalizedRow, analysisRows, historyDeleted } = yield* Effect.tryPromise({
       try: () => useDrizzle.transaction(async (tx) => {
         // First finalize a stranded `pending` monitoring row to
         // `cancelled` while `analysis_id` is still set (D-08: the
@@ -183,14 +183,14 @@ export function deleteAnalysis(
           .delete(histories)
           .where(and(eq(histories.id, historyId), eq(histories.ownerId, ownerId)))
           .returning({ id: histories.id })
-        return { finalizedRow, deleted: deletedHistories.length === 0 ? [] : analysisRows }
+        return { finalizedRow, analysisRows, historyDeleted: deletedHistories.length > 0 }
       }),
       catch: error => new DeleteAnalysisError({ message: `Error deleting analysis: ${error}` }),
     })
     // Another delete of the same analysis can pass the lookup too, and remove
     // the history first: then this one deletes nothing, and the analysis is
     // gone.
-    if (deleted.length === 0) {
+    if (!historyDeleted) {
       return yield* Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' }))
     }
     // Emit from the deleteAnalysis Effect scope (under runGalaxyEffect's evlog
@@ -201,16 +201,15 @@ export function deleteAnalysis(
     }
     if (paths.length > 0) {
       const files = yield* AnalysisFiles
-      // The tag only: a storage error's message can name a path.
+      // The error's tag, not its cause: a storage error's message can name
+      // a path, and the paths are the user's file names.
       yield* files.remove(paths).pipe(
-        Effect.catch(error => Effect.logError('analysis files not removed', {
-          analysisId,
-          paths: paths.length,
-          error: error._tag,
-        })),
+        Effect.catch(error => Effect.logError('analysis files not removed').pipe(
+          Effect.annotateLogs({ analysisId, paths: paths.length, error: error._tag }),
+        )),
       )
     }
-    return deleted
+    return analysisRows
   })
 }
 

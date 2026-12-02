@@ -1,8 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '../../../../src/runtime/types/database'
-import { Effect } from 'effect'
+import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { AnalysisFiles, RemoveAnalysisFilesError } from '../../../../src/runtime/server/utils/grizzle/analysisFiles'
+import { ServerSupabaseClient } from '../../../../src/runtime/server/utils/grizzle/supabase'
 import { createMockSupabaseClient, expectFailureOf } from '../../fixtures'
 
 function remove(client: ReturnType<typeof createMockSupabaseClient>, paths: string[]) {
@@ -35,5 +36,28 @@ describe('analysisFiles', () => {
     expectFailureOf(exit, RemoveAnalysisFilesError, (error) => {
       expect(error.message).toBe('storage down')
     })
+  })
+
+  // The caller's session, not the service role: the bucket's delete policy
+  // stays a guard beside the history's owner filter.
+  it('removes through the session of the request it is built for', async () => {
+    const client = createMockSupabaseClient({ storageResult: { data: [], error: null } })
+    const event = { path: '/api/db/analyses/1' }
+    const sessions: unknown[] = []
+    const serverSupabaseClient = Layer.succeed(ServerSupabaseClient, ((requestEvent: unknown) => {
+      sessions.push(requestEvent)
+      return Effect.succeed(client)
+    }) as unknown as ServerSupabaseClient['Service'])
+
+    await Effect.gen(function* () {
+      const files = yield* AnalysisFiles
+      return yield* files.remove(['h/d1/out.tsv'])
+    }).pipe(
+      Effect.provide(AnalysisFiles.forRequest(event as never).pipe(Layer.provide(serverSupabaseClient))),
+      Effect.runPromise,
+    )
+
+    expect(sessions).toEqual([event])
+    expect(client.storage.from.mock.results[0]?.value.remove).toHaveBeenCalledWith(['h/d1/out.tsv'])
   })
 })

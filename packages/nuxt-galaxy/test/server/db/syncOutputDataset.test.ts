@@ -7,7 +7,7 @@ import postgres from 'postgres'
 import { afterAll, describe, expect, it } from 'vitest'
 import { syncOutputDatasetEffect } from '../../../src/runtime/server/utils/grizzle/sync/output'
 import { createRoutedGalaxyLayer, mockGalaxyDataset } from '../fixtures'
-import { CLIENT_FALLBACKS, createServiceRoleClient, DATABASE_URL, missingServiceKeyError, resolveServiceKey } from './serviceRole'
+import { CLIENT_FALLBACKS, createServiceRoleClient, DATABASE_URL, missingKeyError, resolveServiceKey } from './supabaseClients'
 
 /**
  * An orphaned output dataset row — a `galaxy.datasets` row whose
@@ -30,7 +30,7 @@ import { CLIENT_FALLBACKS, createServiceRoleClient, DATABASE_URL, missingService
  *
  * The client takes its URL from `SUPABASE_URL` or `NUXT_PUBLIC_SUPABASE_URL`,
  * else the local Supabase's, and its service key from the first variable
- * of `SERVICE_KEY_CHAIN` (`serviceRole.ts`, which the analysis delete's
+ * of `SERVICE_KEY_CHAIN` (`supabaseClients.ts`, which the analysis delete's
  * database test shares) that holds one, in the environment or else in
  * this package's `.env` (gitignored; the file the bins read). That chain
  * is `createServiceRoleSupabaseClient`'s with its two runtime-config
@@ -71,7 +71,7 @@ afterAll(async () => {
 })
 
 // Runs without Postgres, so CI catches the drift R6 found: a variable the
-// client starts reading that `serviceRole.ts` does not look for.
+// client starts reading that `supabaseClients.ts` does not look for.
 describe('the service key chain the database tests read', () => {
   it('holds createServiceRoleSupabaseClient\'s own fallbacks, in its order', () => {
     const source = readFileSync(fileURLToPath(new URL('../../../src/runtime/server/utils/grizzle/supabase.ts', import.meta.url)), 'utf8')
@@ -149,11 +149,9 @@ async function unseed(seeded: Seeded) {
 
 describe.skipIf(!postgresAnswers)('an orphaned output dataset row in Postgres', () => {
   it('is completed by one attempt, not refused by the unique(history_id, galaxy_id) constraint', async () => {
-    // Fails rather than skip: see the head of the file. Names the
-    // variables only, never a value.
     // Fails rather than skip: see the head of the file.
     if (serviceKey === undefined) {
-      throw missingServiceKeyError('the #263 regression test')
+      throw missingKeyError('the #263 regression test')
     }
     const supabase = createServiceRoleClient(serviceKey)
 

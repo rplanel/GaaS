@@ -719,8 +719,9 @@ describe('deleteAnalysis', () => {
     const errors = messages.filter(message => message.startsWith('[ERROR]'))
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('analysis files not removed')
-    expect(errors[0]).toContain('"analysisId":1')
-    expect(errors[0]).toContain('"paths":2')
+    expect(errors[0]).toContain('analysisId=1')
+    expect(errors[0]).toContain('paths=2')
+    expect(errors[0]).toContain('error="RemoveAnalysisFilesError"')
     expect(errors[0]).not.toContain('h/d1')
   })
 
