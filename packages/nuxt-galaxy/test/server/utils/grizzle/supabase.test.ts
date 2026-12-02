@@ -211,9 +211,7 @@ describe('uploadStreamToStorage', () => {
 
     expect(result).toEqual({ id: 'oid', path: 'path' })
     expect(fromSpy).toHaveBeenCalledWith('analysis_files')
-    // An upsert to the same path keeps the object's id (measured on local
-    // Supabase, 2026-12-02), so a retried sync overwrites its own file and
-    // the row's storage_object_id stays valid (#264).
+    // A retried sync overwrites its own file (#264).
     expect(uploadSpy).toHaveBeenCalledWith('folder/file.txt', expect.any(ReadableStream), { upsert: true })
   })
 })

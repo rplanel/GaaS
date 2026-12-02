@@ -6,8 +6,4 @@ describe('datasetStoragePath', () => {
     expect(datasetStoragePath('galaxy-history-1', 'galaxy-dataset-1', 'reads.fastq'))
       .toBe('galaxy-history-1/galaxy-dataset-1/reads.fastq')
   })
-
-  it('answers the same path for the same dataset every time', () => {
-    expect(datasetStoragePath('h', 'd', 'out.txt')).toBe(datasetStoragePath('h', 'd', 'out.txt'))
-  })
 })

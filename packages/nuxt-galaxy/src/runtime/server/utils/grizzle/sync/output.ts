@@ -217,9 +217,7 @@ export function syncOutputDatasetEffect(
         let resultStoragePath: string | null = null
 
         if (stream) {
-          // A fixed path (#264): the upload lands before the dataset row is
-          // written, so an attempt stopped between the two is overwritten by
-          // the next one instead of leaving a file no row points to.
+          // A fixed path, so a retry overwrites this upload (#264).
           const path = datasetStoragePath(historyGalaxyId, galaxyDatasetId, galaxyDataset.name)
           // The upload reads the download as its body, and answers only its
           // own failure ("fetch failed") when the download fails under it.

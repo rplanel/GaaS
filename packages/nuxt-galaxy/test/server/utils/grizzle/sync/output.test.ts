@@ -713,6 +713,10 @@ describe('syncOutputDatasetEffect', () => {
     expectFailureOf(first, SyncOutputError, error => expect(error.message).toContain('insert failed'))
     expect(mockStorageUpload).toHaveBeenCalledTimes(2)
     expect(mockStorageUpload.mock.calls[1]![1]).toBe(mockStorageUpload.mock.calls[0]![1])
+    // An upsert empties the object's owner, so the retry must claim it again.
+    const calls = (retried as any).__calls
+    expect(calls.update[0]).toEqual([{ owner: 'owner-uuid-1' }])
+    expect(calls.updateEq[0]).toEqual(['id', 'storage-id'])
   })
 
   it('fails with SyncOutputError when analysis_outputs insert returns an error', async () => {
