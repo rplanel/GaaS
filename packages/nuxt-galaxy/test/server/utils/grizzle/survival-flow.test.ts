@@ -1,9 +1,11 @@
 import { and, eq } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
 import { analysisMonitoring } from '../../../../src/runtime/server/db/schema/galaxy/analysisMonitoring'
+import { histories } from '../../../../src/runtime/server/db/schema/galaxy/histories'
 import { deleteAnalysis } from '../../../../src/runtime/server/utils/grizzle/analyses'
+import { AnalysisFiles } from '../../../../src/runtime/server/utils/grizzle/analysisFiles'
 import {
   getWorkflowUsage,
   insertAnalysisMonitoringEffect,
@@ -46,9 +48,9 @@ describe('analysis monitoring stats survive workflow deletion (D-07)', () => {
     // distinct tx client so the finalize UPDATE lands on the tx, not the root
     // mock (copies analyses.test.ts distinct-tx pattern L503-527).
     const tx = {
-      // A transaction client exposes the whole query surface; this test only
-      // drives update and delete through it.
-      select: vi.fn(() => createMockDrizzleResult([])),
+      // A transaction client exposes the whole query surface; this test
+      // drives the analysis read, the finalize and the delete through it.
+      select: vi.fn(() => createMockDrizzleResult([mockDbAnalysis])),
       insert: vi.fn(() => createMockDrizzleResult([])),
       update: vi.fn(() => createMockDrizzleResult([{ updatedId: 5 }])),
       delete: vi.fn(() => createMockDrizzleResult([{ id: 1 }])),
@@ -63,10 +65,12 @@ describe('analysis monitoring stats survive workflow deletion (D-07)', () => {
     const deleted = await deleteAnalysis(1, 'owner-uuid-1').pipe(
       Effect.provide(drizzle.layer),
       Effect.provide(galaxyLayer),
+      // the history has no stored file to remove
+      Effect.provide(Layer.succeed(AnalysisFiles, AnalysisFiles.of({ remove: () => Effect.succeed(0) }))),
       Effect.runPromise,
     )
 
-    expect(deleted).toEqual([{ id: 1 }])
+    expect(deleted).toEqual([mockDbAnalysis])
     // Finalize UPDATE lands on the transaction-issued client, not the root mock.
     expect(tx.update).toHaveBeenCalledWith(analysisMonitoring)
     expect(drizzle.mock.update).not.toHaveBeenCalled()
@@ -82,8 +86,10 @@ describe('analysis monitoring stats survive workflow deletion (D-07)', () => {
       eq(analysisMonitoring.ownerId, 'owner-uuid-1'),
       eq(analysisMonitoring.outcome, 'pending'),
     ))
-    // The analysis row is deleted (never the monitoring row).
-    expect(tx.delete).toHaveBeenCalledWith(analyses)
+    // The history row is deleted, taking the analysis with it (#265); never
+    // the monitoring row.
+    expect(tx.delete).toHaveBeenCalledWith(histories)
+    expect(tx.delete).not.toHaveBeenCalledWith(analyses)
     expect(tx.delete).not.toHaveBeenCalledWith(analysisMonitoring)
 
     // ---- Step 3 — QUERY (survive): after deletion the monitoring row remains,

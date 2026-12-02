@@ -67,6 +67,12 @@ vi.mock('../../../../src/runtime/server/utils/grizzle/supabase', () => ({
   GetSupabaseUserError,
 }))
 
+// The storage the delete removes the analysis's files from (#265); the
+// delete itself is mocked below, so nothing reads it.
+vi.mock('../../../../src/runtime/server/utils/grizzle/analysisFiles', () => ({
+  AnalysisFiles: { forRequest: vi.fn(() => Layer.empty) },
+}))
+
 // Mock analyses
 vi.mock('../../../../src/runtime/server/utils/grizzle/analyses', () => ({
   deleteAnalysis: vi.fn(() => Effect.succeed(mockDeleteResult)),
