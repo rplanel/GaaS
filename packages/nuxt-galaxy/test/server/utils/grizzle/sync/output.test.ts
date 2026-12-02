@@ -570,6 +570,32 @@ describe('syncOutputDatasetEffect', () => {
     expect(calls.updateEq).toEqual([['id', 'storage-id'], ['id', 9], ['id', 5]])
   })
 
+  it('claims the owner again when the upload overwrites the object the dataset row already points to (!269, R4)', async () => {
+    // An earlier attempt uploaded to the fixed path, pointed the row to the
+    // object, then failed on the analysis_outputs update. This attempt's
+    // upsert keeps that object's id and empties its owner, so the owner must
+    // be set again even though the row already names the object.
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
+    const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: '23/dataset-uuid-1/terminal.txt' }))
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: 'storage-id', analysis_outputs: [{ id: 5, state: 'running' }] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputUpdateResult: { data: null, error: null },
+    })
+
+    await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 23, 42, 'owner-uuid-1', supabase, layer))
+
+    expect(mockStorageUpload.mock.calls[0]![1]).toBe('23/dataset-uuid-1/terminal.txt')
+    const calls = (supabase as any).__calls
+    expect(calls.update[0]).toEqual([{ owner: 'owner-uuid-1' }])
+    expect(calls.updateEq[0]).toEqual(['id', 'storage-id'])
+  })
+
   it('clears stale storage references when re-syncing an existing non-terminal dataset', async () => {
     const updatedDataset = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState, name: 'renamed.txt', metadata_data_lines: 200, misc_blurb: '200 lines', peek: 'updated peek' }
     const layer = createGalaxyLayer('gdid', updatedDataset, null)
