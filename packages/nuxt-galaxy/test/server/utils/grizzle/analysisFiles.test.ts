@@ -4,7 +4,7 @@ import { Effect, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { AnalysisFiles, RemoveAnalysisFilesError } from '../../../../src/runtime/server/utils/grizzle/analysisFiles'
 import { ServerSupabaseClient } from '../../../../src/runtime/server/utils/grizzle/supabase'
-import { createMockSupabaseClient, expectFailureOf } from '../../fixtures'
+import { createMockSupabaseClient, expectFailureOf, expectSuccess } from '../../fixtures'
 
 function remove(client: ReturnType<typeof createMockSupabaseClient>, paths: string[]) {
   return Effect.gen(function* () {
@@ -17,10 +17,16 @@ function remove(client: ReturnType<typeof createMockSupabaseClient>, paths: stri
 }
 
 describe('analysisFiles', () => {
-  it('removes every path from the analysis_files bucket in one call', async () => {
-    const client = createMockSupabaseClient({ storageResult: { data: [], error: null } })
+  it('removes every path from the analysis_files bucket in one call, and answers how many storage removed', async () => {
+    // storage answers the objects it removed; one of the two was not the
+    // caller's to remove
+    const client = createMockSupabaseClient({ storageResult: { data: [{ name: 'h/d1/out.tsv' }], error: null } })
 
-    await remove(client, ['h/d1/out.tsv', 'h/d2/report.html'])
+    const exit = await remove(client, ['h/d1/out.tsv', 'h/d2/report.html'])
+
+    expectSuccess(exit, (removed) => {
+      expect(removed).toBe(1)
+    })
 
     expect(client.storage.from).toHaveBeenCalledWith('analysis_files')
     const bucket = client.storage.from.mock.results[0]?.value

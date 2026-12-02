@@ -9,16 +9,20 @@ export class RemoveAnalysisFilesError extends Data.TaggedError('RemoveAnalysisFi
   readonly message: string
 }> {}
 
-/** Removes `paths` from the `analysis_files` bucket in one call. */
+/**
+ * Removes `paths` from the `analysis_files` bucket in one call, and answers
+ * how many objects storage removed.
+ */
 function removeFromAnalysisFiles(supabase: SupabaseClient<Database>, paths: readonly string[]) {
   return Effect.gen(function* () {
-    const { error } = yield* Effect.tryPromise({
+    const { data, error } = yield* Effect.tryPromise({
       try: () => supabase.storage.from('analysis_files').remove([...paths]),
       catch: e => new RemoveAnalysisFilesError({ message: `Failed to remove analysis files: ${e}` }),
     })
     if (error) {
       return yield* Effect.fail(new RemoveAnalysisFilesError({ message: error.message }))
     }
+    return data?.length ?? 0
   })
 }
 
@@ -31,11 +35,11 @@ function removeFromAnalysisFiles(supabase: SupabaseClient<Database>, paths: read
  * beside the history's owner filter the paths were read under. The sync
  * sets an output's `owner` to the dataset's owner after it uploads it, and
  * a Datasets-page file is the caller's own upload. Storage answers a
- * removal its policies filter out with no error and nothing removed, so a
- * file with no `owner` would be left in place, not reported.
+ * removal its policies filter out with no error and nothing removed, so
+ * `remove` answers how many it removed, for the caller to compare.
  */
 export class AnalysisFiles extends Context.Service<AnalysisFiles, {
-  readonly remove: (paths: readonly string[]) => Effect.Effect<void, RemoveAnalysisFilesError | ServerSupabaseClientError>
+  readonly remove: (paths: readonly string[]) => Effect.Effect<number, RemoveAnalysisFilesError | ServerSupabaseClientError>
 }>()('nuxt-galaxy/AnalysisFiles') {
   /** The service on the session of the request `event` carries. */
   static forRequest(event: H3Event<EventHandlerRequest>) {

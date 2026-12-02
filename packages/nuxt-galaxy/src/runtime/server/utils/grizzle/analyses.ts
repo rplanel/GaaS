@@ -122,7 +122,7 @@ export class AnalysisNotFoundError extends Data.TaggedError('AnalysisNotFoundErr
 /**
  * Deletes the caller's analysis: its Galaxy history first, then, in one
  * transaction, its monitoring outcome finalized and its history row deleted,
- * then the stored files of its history's datasets.
+ * then the stored files that were the analysis's own.
  *
  * The history row is what goes, not the analysis row (#265): the foreign
  * keys cascade a history delete to its analysis, its jobs, its datasets and
@@ -130,12 +130,16 @@ export class AnalysisNotFoundError extends Data.TaggedError('AnalysisNotFoundErr
  * analysis row left all of them behind. A history belongs to at most one
  * analysis (`analyses.history_id` is unique).
  *
- * The files go after the commit, not before: removing a file cascades to its
- * dataset row, so a transaction that failed after the removal would leave a
- * live analysis with no files. A Datasets-page file an input of the analysis
- * points at is not one of its files: it outlives every analysis it feeds. A
- * failed removal is logged and does not fail the delete, since the analysis
- * is gone either way and leftover files are a leak no user sees.
+ * Its own files are read before Galaxy is asked for anything, so a failed
+ * read leaves both sides as they were. They go after the commit, not before:
+ * removing a file cascades to its dataset row, so a transaction that failed
+ * after the removal would leave a live analysis with no files. A file
+ * anything else points at is not the analysis's own, whatever kind of row
+ * points at it: a Datasets-page file one of its inputs is, and a file a
+ * dataset row of another history names (an input a request took from
+ * another analysis's outputs). A failed removal is logged and does not fail
+ * the delete, since the analysis is gone either way and leftover files are
+ * a leak no user sees.
  *
  * Answers the deleted analysis row, as the endpoint does.
  */
@@ -150,7 +154,6 @@ export function deleteAnalysis(
       return yield* Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' }))
     }
     const historyId = historyAnalysis.histories.id
-    yield* bt.deleteHistoryEffect(historyAnalysis.histories.galaxyId)
     const storedFiles = yield* Effect.tryPromise({
       try: () => useDrizzle
         .select({ storagePath: datasets.storagePath })
@@ -159,9 +162,11 @@ export function deleteAnalysis(
           eq(datasets.historyId, historyId),
           isNotNull(datasets.storagePath),
           sql`not exists (select 1 from ${uploadedDatasets} where ${uploadedDatasets.storageObjectId} = ${datasets.storageObjectId})`,
+          sql`not exists (select 1 from ${datasets} as other where other.storage_object_id = ${datasets.storageObjectId} and other.history_id <> ${historyId})`,
         )),
       catch: error => new DeleteAnalysisError({ message: `Error reading the analysis files: ${error}` }),
     })
+    yield* bt.deleteHistoryEffect(historyAnalysis.histories.galaxyId)
     const paths = [...new Set(storedFiles.flatMap(({ storagePath }) => storagePath ? [storagePath] : []))]
     const { finalizedRow, analysisRows, historyDeleted } = yield* Effect.tryPromise({
       try: () => useDrizzle.transaction(async (tx) => {
@@ -204,6 +209,13 @@ export function deleteAnalysis(
       // The error's tag, not its cause: a storage error's message can name
       // a path, and the paths are the user's file names.
       yield* files.remove(paths).pipe(
+        // Storage removes only what the caller's session may delete and
+        // answers the rest with no error: a file with no `owner` is one.
+        Effect.flatMap(removed => removed < paths.length
+          ? Effect.logWarning('analysis files partly removed').pipe(
+              Effect.annotateLogs({ analysisId, paths: paths.length, removed }),
+            )
+          : Effect.void),
         Effect.catch(error => Effect.logError('analysis files not removed').pipe(
           Effect.annotateLogs({ analysisId, paths: paths.length, error: error._tag }),
         )),

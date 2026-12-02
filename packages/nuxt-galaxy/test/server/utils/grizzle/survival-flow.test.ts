@@ -66,7 +66,7 @@ describe('analysis monitoring stats survive workflow deletion (D-07)', () => {
       Effect.provide(drizzle.layer),
       Effect.provide(galaxyLayer),
       // the history has no stored file to remove
-      Effect.provide(Layer.succeed(AnalysisFiles, AnalysisFiles.of({ remove: () => Effect.void }))),
+      Effect.provide(Layer.succeed(AnalysisFiles, AnalysisFiles.of({ remove: () => Effect.succeed(0) }))),
       Effect.runPromise,
     )
 

@@ -1,5 +1,6 @@
 import { GalaxyFetch } from 'blendtype'
 import { and, eq, sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
@@ -28,6 +29,7 @@ import {
   createMockDrizzle,
   createMockDrizzleResult,
   createMockGalaxyLayer,
+  createRecordingGalaxyLayer,
   expectFailure,
   expectSuccess,
   mockDbAnalysis,
@@ -427,14 +429,15 @@ describe('getHistoryAnalysis', () => {
 
 /**
  * An `AnalysisFiles` that records every `remove` it is asked for, and fails
- * each one with `failure` when it is given one.
+ * each one with `failure` when it is given one. It answers that it removed
+ * every path, or `removed` when it is given that.
  */
-function createRecordingAnalysisFiles(failure?: RemoveAnalysisFilesError) {
+function createRecordingAnalysisFiles(failure?: RemoveAnalysisFilesError, removed?: number) {
   const removals: string[][] = []
   const layer = Layer.succeed(AnalysisFiles, AnalysisFiles.of({
     remove: paths => Effect.suspend(() => {
       removals.push([...paths])
-      return failure ? Effect.fail(failure) : Effect.void
+      return failure ? Effect.fail(failure) : Effect.succeed(removed ?? paths.length)
     }),
   }))
   return { removals, layer }
@@ -668,6 +671,65 @@ describe('deleteAnalysis', () => {
     // the mock takes no arguments in its type, so its calls are typed `[]`
     expect((drizzle.mock.select.mock.calls[1] as unknown[] | undefined)?.[0]).toEqual({ storagePath: datasets.storagePath })
     expect(drizzle.mock.select.mock.results[1]?.value.from).toHaveBeenCalledWith(datasets)
+    // R1: the read is narrowed to the deleted analysis's history, and to
+    // nothing wider such as the owner: those are the caller's own files, so
+    // the bucket's policy would let a wider read remove them all
+    const where = new PgDialect().sqlToQuery(drizzle.mock.select.mock.results[1]?.value.where.mock.calls[0]?.[0])
+    expect(where.sql.startsWith('(("galaxy"."datasets"."history_id" = $1) and ')).toBe(true)
+    expect(where.params[0]).toBe(mockDbHistory.id)
+    expect(where.sql).not.toContain('owner_id')
+  })
+
+  // R3: the read does not depend on the purge, so it runs before it: a read
+  // that fails leaves the Galaxy history as it was, and the analysis too.
+  it('reads the stored files before Galaxy is asked for anything', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
+    const lookup = drizzle.mock.select.getMockImplementation()!
+    let select = 0
+    drizzle.mock.select.mockImplementation(() => select++ === 1
+      ? mockDrizzleSelectRejects(['from', 'where'], new Error('connection reset'))()
+      : lookup())
+    const galaxy = createRecordingGalaxyLayer(() => mockGalaxyHistory)
+
+    const exit = await run(drizzle, galaxy.layer)
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(DeleteAnalysisError)
+    })
+    expect(galaxy.calls).toEqual([])
+    expect(drizzle.mock.transaction).not.toHaveBeenCalled()
+  })
+
+  // Storage answers a removal the caller's session may not make with no
+  // error and nothing removed, so the count is what tells.
+  it('warns when storage removed fewer files than it was asked to', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, {
+      storagePaths: [{ storagePath: 'h/d1/out.tsv' }, { storagePath: 'h/d2/report.html' }],
+    })
+    const files = createRecordingAnalysisFiles(undefined, 1)
+    const messages: string[] = []
+
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer, createLogCaptureLayer(messages))
+
+    expectSuccess(exit, () => {})
+    const warnings = messages.filter(message => message.startsWith('[WARN'))
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('analysis files partly removed')
+    expect(warnings[0]).toContain('paths=2')
+    expect(warnings[0]).toContain('removed=1')
+    expect(warnings[0]).not.toContain('h/d1')
+  })
+
+  it('does not warn when storage removed every file', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, { storagePaths: [{ storagePath: 'h/d1/out.tsv' }] })
+    const messages: string[] = []
+
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), createRecordingAnalysisFiles().layer, createLogCaptureLayer(messages))
+
+    expect(messages.filter(message => message.startsWith('[WARN') || message.startsWith('[ERROR]'))).toEqual([])
   })
 
   it('removes the files after the transaction commits', async () => {
@@ -681,8 +743,9 @@ describe('deleteAnalysis', () => {
       return value
     })
     const files = Layer.succeed(AnalysisFiles, AnalysisFiles.of({
-      remove: () => Effect.sync(() => {
+      remove: paths => Effect.sync(() => {
         order.push('remove')
+        return paths.length
       }),
     }))
 

@@ -57,8 +57,18 @@ export function resolveServiceKey(): string | undefined {
   return firstSet(SERVICE_KEY_CHAIN)
 }
 
-/** What `@nuxtjs/supabase` reads the publishable key from, first set wins. */
-export const PUBLISHABLE_KEY_CHAIN = ['NUXT_PUBLIC_SUPABASE_KEY', 'SUPABASE_KEY']
+/**
+ * What `@nuxtjs/supabase` reads the publishable key from, first set wins.
+ * `deleteAnalysis.test.ts` pins it to the module's own list.
+ */
+export const PUBLISHABLE_KEY_CHAIN = [
+  'NUXT_PUBLIC_SUPABASE_KEY',
+  'SUPABASE_KEY',
+  'SUPABASE_PUBLISHABLE_KEY',
+  'SUPABASE_ANON_KEY',
+  'NUXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+  'NUXT_PUBLIC_SUPABASE_ANON_KEY',
+]
 
 export function resolvePublishableKey(): string | undefined {
   return firstSet(PUBLISHABLE_KEY_CHAIN)
