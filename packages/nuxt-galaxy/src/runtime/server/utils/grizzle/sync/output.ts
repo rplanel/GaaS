@@ -3,6 +3,7 @@ import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
 import { Data, Effect } from 'effect'
+import { datasetStoragePath } from '../storage-path'
 import { logStreamBytes } from '../stream-log'
 import { uploadStreamToStorage } from '../supabase'
 
@@ -216,7 +217,10 @@ export function syncOutputDatasetEffect(
         let resultStoragePath: string | null = null
 
         if (stream) {
-          const path = `${crypto.randomUUID()}/${galaxyDataset.name}`
+          // A fixed path (#264): the upload lands before the dataset row is
+          // written, so an attempt stopped between the two is overwritten by
+          // the next one instead of leaving a file no row points to.
+          const path = datasetStoragePath(historyGalaxyId, galaxyDatasetId, galaxyDataset.name)
           // The upload reads the download as its body, and answers only its
           // own failure ("fetch failed") when the download fails under it.
           // The download's error says why — a body that sent nothing past

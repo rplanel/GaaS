@@ -673,6 +673,48 @@ describe('syncOutputDatasetEffect', () => {
     })
   })
 
+  it('uploads a terminal-ok output to a path fixed by its history and dataset Galaxy ids', async () => {
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
+    const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: `${mockHistoryGalaxyId}/gdid/terminal.txt` }))
+    const supabase = createMockSupabase({
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetInsertResult: { data: { id: 8 }, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+
+    await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer))
+
+    expect(mockStorageUpload).toHaveBeenCalledTimes(1)
+    expect(mockStorageUpload.mock.calls[0]![1]).toBe(`${mockHistoryGalaxyId}/gdid/terminal.txt`)
+  })
+
+  it('uploads a retried output to the path its interrupted attempt used, so no second file is left (#264)', async () => {
+    // The first attempt's upload lands and its dataset row does not: the
+    // retry must overwrite that file rather than add one at a new path.
+    const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: `${mockHistoryGalaxyId}/gdid/terminal.txt` }))
+    const failed = createMockSupabase({
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetInsertResult: { data: null, error: { message: 'insert failed' } },
+    })
+    const retried = createMockSupabase({
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetInsertResult: { data: { id: 8 }, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+
+    const first = await Effect.runPromiseExit(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', failed, createGalaxyLayer('gdid', terminalDataset, createMockStream())))
+    await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', retried, createGalaxyLayer('gdid', terminalDataset, createMockStream())))
+
+    expectFailureOf(first, SyncOutputError, error => expect(error.message).toContain('insert failed'))
+    expect(mockStorageUpload).toHaveBeenCalledTimes(2)
+    expect(mockStorageUpload.mock.calls[1]![1]).toBe(mockStorageUpload.mock.calls[0]![1])
+  })
+
   it('fails with SyncOutputError when analysis_outputs insert returns an error', async () => {
     const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState }
     const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())

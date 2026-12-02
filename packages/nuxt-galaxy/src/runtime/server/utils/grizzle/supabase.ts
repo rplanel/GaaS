@@ -120,7 +120,11 @@ export function uploadStreamToStorage(
 ) {
   return Effect.gen(function* () {
     const { data, error } = yield* Effect.promise(() =>
-      supabase.storage.from('analysis_files').upload(path, stream),
+      // An upsert to a path already stored keeps the object's id (local
+      // Supabase, 2026-12-02), so a retry overwrites its own file and a row
+      // that points to it stays valid (#264). It also empties the object's
+      // owner, which a caller that sets one sets again after every upload.
+      supabase.storage.from('analysis_files').upload(path, stream, { upsert: true }),
     )
     if (error) {
       return yield* Effect.fail(new UploadFileToStorageError({ message: error.message }))
