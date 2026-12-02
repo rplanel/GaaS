@@ -46,15 +46,23 @@ export function syncOutputDatasetEffect(
   galaxyLayer: Layer.Layer<bt.GalaxyFetch>,
 ): Effect.Effect<void, SyncOutputError, never> {
   return Effect.gen(function* () {
+    // The dataset row itself is what tells an existing output from a new one
+    // (#263): an attempt writes it first and the analysis_outputs row second,
+    // and one that stops between the two writes leaves a dataset row a lookup
+    // through analysis_outputs could never see — which sent every later
+    // attempt down the new-dataset path to fail on the
+    // unique(history_id, galaxy_id) constraint, forever. The optional embed
+    // carries the analysis_outputs row for this job when there is one; its
+    // job_id filter keeps another job's output out of it.
     const { data: existing, error: existingError } = yield* Effect.tryPromise({
       try: () =>
         supabase
           .schema('galaxy')
-          .from('analysis_outputs')
-          .select('id, dataset_id, state, datasets!inner(id, galaxy_id, storage_object_id)')
-          .eq('analysis_id', analysisId)
-          .eq('job_id', jobId)
-          .eq('datasets.galaxy_id', galaxyDatasetId)
+          .from('datasets')
+          .select('id, storage_object_id, analysis_outputs!left(id, state)')
+          .eq('history_id', historyId)
+          .eq('galaxy_id', galaxyDatasetId)
+          .eq('analysis_outputs.job_id', jobId)
           .maybeSingle(),
       catch: error =>
         new SyncOutputError({
@@ -68,6 +76,10 @@ export function syncOutputDatasetEffect(
         new SyncOutputError({ message: `Failed to query existing output dataset: ${existingError.message}` }),
       )
     }
+
+    // The analysis_outputs row for this job: absent for a dataset row an
+    // interrupted attempt left orphaned, which is the case #263 heals.
+    const output = existing?.analysis_outputs?.[0] ?? null
 
     const { data: history, error: historyError } = yield* Effect.tryPromise({
       try: () =>
@@ -113,8 +125,46 @@ export function syncOutputDatasetEffect(
         Effect.provide(galaxyLayer),
       )
 
-    if (existing && existing.datasets && existing.datasets.storage_object_id && existing.state === galaxyDataset.state) {
+    if (existing && output && existing.storage_object_id && output.state === galaxyDataset.state) {
       yield* Effect.logDebug('output dataset unchanged, skipping upload', { datasetId: galaxyDatasetId })
+      return
+    }
+
+    // An orphaned row that already holds the stored file and that Galaxy
+    // still reports `ok` needs no download (#263): only an `ok` dataset is
+    // ever uploaded and `ok` is terminal in Galaxy, so the stored file is
+    // already the final content. The missing analysis_outputs row is the
+    // only write left; the dataset row keeps its file as it is. Any other
+    // orphaned row goes through the changed-output path below, like any
+    // other existing dataset.
+    if (existing && !output && existing.storage_object_id && galaxyDataset.state === 'ok') {
+      const { error: outputInsertError } = yield* Effect.tryPromise({
+        try: () =>
+          supabase
+            .schema('galaxy')
+            .from('analysis_outputs')
+            .insert({
+              analysis_id: analysisId,
+              dataset_id: existing.id,
+              job_id: jobId,
+              state: galaxyDataset.state,
+            }),
+        catch: error =>
+          new SyncOutputError({
+            message: `Failed to insert analysis output: ${error instanceof Error ? error.message : String(error)}`,
+          }),
+      })
+
+      if (outputInsertError) {
+        return yield* Effect.fail(
+          new SyncOutputError({ message: `Failed to insert analysis output: ${outputInsertError.message}` }),
+        )
+      }
+
+      yield* Effect.logInfo('orphaned output dataset completed', {
+        datasetId: galaxyDatasetId,
+        reusedStoredFile: true,
+      })
       return
     }
 
@@ -247,7 +297,7 @@ export function syncOutputDatasetEffect(
               storage_object_id: storageObjectId,
               storage_path: storagePath,
             })
-            .eq('id', existing.dataset_id),
+            .eq('id', existing.id),
         catch: error =>
           new SyncOutputError({
             message: `Failed to update dataset: ${error instanceof Error ? error.message : String(error)}`,
@@ -260,23 +310,59 @@ export function syncOutputDatasetEffect(
         )
       }
 
-      const { error: outputUpdateError } = yield* Effect.tryPromise({
-        try: () =>
-          supabase
-            .schema('galaxy')
-            .from('analysis_outputs')
-            .update({ state: galaxyDataset.state })
-            .eq('id', existing.id),
-        catch: error =>
-          new SyncOutputError({
-            message: `Failed to update analysis output: ${error instanceof Error ? error.message : String(error)}`,
-          }),
-      })
+      if (output) {
+        const { error: outputUpdateError } = yield* Effect.tryPromise({
+          try: () =>
+            supabase
+              .schema('galaxy')
+              .from('analysis_outputs')
+              .update({ state: galaxyDataset.state })
+              .eq('id', output.id),
+          catch: error =>
+            new SyncOutputError({
+              message: `Failed to update analysis output: ${error instanceof Error ? error.message : String(error)}`,
+            }),
+        })
 
-      if (outputUpdateError) {
-        return yield* Effect.fail(
-          new SyncOutputError({ message: `Failed to update analysis output: ${outputUpdateError.message}` }),
-        )
+        if (outputUpdateError) {
+          return yield* Effect.fail(
+            new SyncOutputError({ message: `Failed to update analysis output: ${outputUpdateError.message}` }),
+          )
+        }
+      }
+      else {
+        // The dataset row an interrupted attempt left orphaned (#263): its
+        // analysis_outputs row was never written, so this attempt writes it
+        // against the row it just updated instead of failing on the
+        // unique(history_id, galaxy_id) constraint a second dataset insert
+        // would hit.
+        const { error: outputInsertError } = yield* Effect.tryPromise({
+          try: () =>
+            supabase
+              .schema('galaxy')
+              .from('analysis_outputs')
+              .insert({
+                analysis_id: analysisId,
+                dataset_id: existing.id,
+                job_id: jobId,
+                state: galaxyDataset.state,
+              }),
+          catch: error =>
+            new SyncOutputError({
+              message: `Failed to insert analysis output: ${error instanceof Error ? error.message : String(error)}`,
+            }),
+        })
+
+        if (outputInsertError) {
+          return yield* Effect.fail(
+            new SyncOutputError({ message: `Failed to insert analysis output: ${outputInsertError.message}` }),
+          )
+        }
+
+        yield* Effect.logInfo('orphaned output dataset completed', {
+          datasetId: galaxyDatasetId,
+          reusedStoredFile: false,
+        })
       }
 
       yield* Effect.logDebug('dataset upsert complete', { datasetId: galaxyDatasetId, state: galaxyDataset.state })
