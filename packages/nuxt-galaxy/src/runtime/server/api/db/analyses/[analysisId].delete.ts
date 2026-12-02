@@ -5,6 +5,7 @@ import { Drizzle } from '../../../utils/drizzle'
 import { runGalaxyEffect } from '../../../utils/evlog-effect'
 import { useGalaxyLayer } from '../../../utils/galaxy'
 import { deleteAnalysis } from '../../../utils/grizzle/analyses'
+import { AnalysisFiles } from '../../../utils/grizzle/analysisFiles'
 import { getSupabaseUser, GetSupabaseUserError, ServerSupabaseClient } from '../../../utils/grizzle/supabase'
 import { toHttpError } from '../../../utils/httpError'
 
@@ -35,7 +36,7 @@ export default defineEventHandler(async (event) => {
     event,
     program.pipe(
       toGalaxyServiceUnavailable,
-      Effect.provide(Layer.mergeAll(Drizzle.layer, ServerSupabaseClient.layer, useGalaxyLayer())),
+      Effect.provide(Layer.mergeAll(Drizzle.layer, ServerSupabaseClient.layer, AnalysisFiles.layer, useGalaxyLayer())),
       Effect.exit,
     ),
   )

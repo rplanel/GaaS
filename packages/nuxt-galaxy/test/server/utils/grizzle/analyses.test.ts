@@ -4,6 +4,8 @@ import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
 import { analysisMonitoring } from '../../../../src/runtime/server/db/schema/galaxy/analysisMonitoring'
+import { datasets } from '../../../../src/runtime/server/db/schema/galaxy/datasets'
+import { histories } from '../../../../src/runtime/server/db/schema/galaxy/histories'
 import {
   AnalysisNotFoundError,
   deleteAnalysis,
@@ -18,13 +20,16 @@ import {
   MarkSyncRequestedError,
   runAnalysis,
 } from '../../../../src/runtime/server/utils/grizzle/analyses'
+import { AnalysisFiles, RemoveAnalysisFilesError } from '../../../../src/runtime/server/utils/grizzle/analysisFiles'
 import { finalizeAnalysisMonitoringEffect } from '../../../../src/runtime/server/utils/grizzle/analysisMonitoring'
 import {
   createFailingGalaxyLayer,
+  createLogCaptureLayer,
   createMockDrizzle,
   createMockDrizzleResult,
   createMockGalaxyLayer,
   expectFailure,
+  expectSuccess,
   mockDbAnalysis,
   mockDbHistory,
   mockDrizzleInsertRejects,
@@ -420,59 +425,118 @@ describe('getHistoryAnalysis', () => {
   })
 })
 
+/**
+ * An `AnalysisFiles` that records every `remove` it is asked for, and fails
+ * each one with `failure` when it is given one.
+ */
+function createRecordingAnalysisFiles(failure?: RemoveAnalysisFilesError) {
+  const removals: string[][] = []
+  const layer = Layer.succeed(AnalysisFiles, AnalysisFiles.of({
+    remove: paths => Effect.suspend(() => {
+      removals.push([...paths])
+      return failure ? Effect.fail(failure) : Effect.void
+    }),
+  }))
+  return { removals, layer }
+}
+
 describe('deleteAnalysis', () => {
   /**
-   * Configures the drizzle mock so the delete path resolves:
-   * - select -> history+analysis join (getHistoryAnalysis)
-   * - update -> configurable finalize result
-   * - delete -> configurable delete result
-   * The default transaction callback passes the root `mock`, so update/delete
+   * Configures the drizzle mock so the delete path resolves. The selects
+   * answer in the order `deleteAnalysis` makes them:
+   * - the history+analysis join (`getHistoryAnalysis`)
+   * - the storage paths of the history's datasets
+   * - the analysis row, read in the transaction
+   * update answers the monitoring finalize, delete the history delete. The
+   * default transaction callback passes the root `mock`, so update/delete
    * land on `drizzle.mock.update` / `drizzle.mock.delete` unless overridden.
    */
   function setupDeletePath(
     drizzle: ReturnType<typeof createMockDrizzle>,
-    { updateResult = [{ updatedId: 5 }], deleteResult = [{ id: 1 }] }: {
+    {
+      updateResult = [{ updatedId: 5 }],
+      deleteResult = [{ id: 1 }],
+      storagePaths = [] as { storagePath: string }[],
+      analysisRow = [mockDbAnalysis] as unknown[],
+    }: {
       updateResult?: unknown
       deleteResult?: unknown
+      storagePaths?: { storagePath: string }[]
+      analysisRow?: unknown[]
     } = {},
   ) {
-    drizzle.mock.select.mockImplementation(() =>
-      createMockDrizzleResult([{ analyses: mockDbAnalysis, histories: mockDbHistory }]),
-    )
+    const selects = [
+      [{ analyses: mockDbAnalysis, histories: mockDbHistory }],
+      storagePaths,
+      analysisRow,
+    ]
+    let select = 0
+    drizzle.mock.select.mockImplementation(() => createMockDrizzleResult(selects[select++] ?? []))
     drizzle.mock.update.mockImplementation(() => createMockDrizzleResult(updateResult))
     drizzle.mock.delete.mockImplementation(() => createMockDrizzleResult(deleteResult))
   }
 
-  it('should delete Galaxy history then finalize monitoring and delete the DB record in one transaction', async () => {
+  function run(
+    drizzle: ReturnType<typeof createMockDrizzle>,
+    galaxyLayer: Layer.Layer<GalaxyFetch>,
+    files: Layer.Layer<AnalysisFiles> = createRecordingAnalysisFiles().layer,
+    logs: Layer.Layer<never> = Layer.empty,
+  ) {
+    return deleteAnalysis(1, 'owner-uuid-1').pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxyLayer),
+      Effect.provide(files),
+      Effect.provide(logs),
+      Effect.runPromiseExit,
+    )
+  }
+
+  it('deletes the Galaxy history, then finalizes monitoring and deletes the history row in one transaction', async () => {
     const drizzle = createMockDrizzle()
     setupDeletePath(drizzle)
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
-    const result = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
-
-    expect(result).toEqual([{ id: 1 }])
-    // The finalize + delete run inside a single transaction, after the Galaxy delete.
+    expectSuccess(exit, () => {})
     expect(drizzle.mock.transaction).toHaveBeenCalledTimes(1)
     expect(drizzle.mock.update).toHaveBeenCalledWith(analysisMonitoring)
-    expect(drizzle.mock.delete).toHaveBeenCalledWith(analyses)
+    // #265: the analysis goes with its history, by cascade, and not the
+    // other way round — deleting the analysis row left the history behind.
+    expect(drizzle.mock.delete).toHaveBeenCalledWith(histories)
+    expect(drizzle.mock.delete).not.toHaveBeenCalledWith(analyses)
+  })
+
+  it('deletes the history row by its id and the caller as its owner', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
+
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
+
+    const historyDelete = drizzle.mock.delete.mock.results[0]?.value
+    expect(historyDelete.where).toHaveBeenCalledWith(and(
+      eq(histories.id, mockDbHistory.id),
+      eq(histories.ownerId, 'owner-uuid-1'),
+    ))
+  })
+
+  // The endpoint answers what this returns; its answer stays the analysis
+  // row, not the history row the delete now returns.
+  it('answers the deleted analysis row', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, { deleteResult: [mockDbHistory] })
+
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
+
+    expectSuccess(exit, (value) => {
+      expect(value).toEqual([mockDbAnalysis])
+    })
   })
 
   it('should finalize the monitoring row instead of deleting it (migration-survival intent)', async () => {
     const drizzle = createMockDrizzle()
     setupDeletePath(drizzle, { updateResult: [{ updatedId: 5 }] })
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
     // The monitoring row is finalized (updated to cancelled), never deleted.
     expect(drizzle.mock.update).toHaveBeenCalledWith(analysisMonitoring)
@@ -481,7 +545,6 @@ describe('deleteAnalysis', () => {
       outcome: 'cancelled',
       completedAt: expect.any(Date) as unknown,
     })
-    expect(drizzle.mock.delete).toHaveBeenCalledWith(analyses)
     expect(drizzle.mock.delete).toHaveBeenCalledTimes(1)
     expect(drizzle.mock.delete).not.toHaveBeenCalledWith(analysisMonitoring)
   })
@@ -490,20 +553,16 @@ describe('deleteAnalysis', () => {
   it('fails with AnalysisNotFoundError when the caller has no analysis of that id', async () => {
     const drizzle = createMockDrizzle()
     drizzle.setResult([]) // no analysis found
+    const files = createRecordingAnalysisFiles()
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    const exit = await deleteAnalysis(999, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromiseExit,
-    )
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer)
 
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(AnalysisNotFoundError)
       expect((error as AnalysisNotFoundError).message).toBe('Analysis not found')
     })
     expect(drizzle.mock.transaction).not.toHaveBeenCalled()
+    expect(files.removals).toEqual([])
   })
 
   // The server reaches the database without row level security, so the
@@ -513,13 +572,7 @@ describe('deleteAnalysis', () => {
     const drizzle = createMockDrizzle()
     setupDeletePath(drizzle)
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
     const lookup = drizzle.mock.select.mock.results[0]?.value
     expect(lookup.where).toHaveBeenCalledWith(and(
@@ -530,23 +583,21 @@ describe('deleteAnalysis', () => {
 
   // A failed write is the server's fault, unlike an analysis already gone:
   // it keeps its own tag, which the handler answers as a logged 500 (!216, R1).
-  it('fails with DeleteAnalysisError when the transaction fails', async () => {
+  it('fails with DeleteAnalysisError when the transaction fails, and removes no file', async () => {
     const drizzle = createMockDrizzle()
-    setupDeletePath(drizzle)
+    setupDeletePath(drizzle, { storagePaths: [{ storagePath: 'h/d/out.tsv' }] })
     drizzle.mock.transaction.mockImplementation(() => Promise.reject(new Error('connection reset')))
+    const files = createRecordingAnalysisFiles()
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromiseExit,
-    )
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer)
 
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(DeleteAnalysisError)
       expect((error as DeleteAnalysisError).message).toContain('connection reset')
     })
+    // A file removed while its rows stay would leave a live analysis with
+    // no files: removing a file cascades to its dataset row (#265).
+    expect(files.removals).toEqual([])
   })
 
   // #247. The nested `Effect.runPromise` that runs the monitoring finalize
@@ -566,13 +617,7 @@ describe('deleteAnalysis', () => {
       new Error('monitoring update refused'),
     ))
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromiseExit,
-    )
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(DeleteAnalysisError)
@@ -583,36 +628,107 @@ describe('deleteAnalysis', () => {
   })
 
   // Two deletes of one analysis can both find its row; the later one's
-  // transaction then deletes nothing, and the analysis is gone all the same.
-  it('fails with AnalysisNotFoundError when the delete removes no row', async () => {
+  // transaction then deletes no history row, and the analysis is gone all
+  // the same.
+  it('fails with AnalysisNotFoundError when the history delete removes no row, and removes no file', async () => {
     const drizzle = createMockDrizzle()
-    setupDeletePath(drizzle, { deleteResult: [] })
+    setupDeletePath(drizzle, { deleteResult: [], storagePaths: [{ storagePath: 'h/d/out.tsv' }] })
+    const files = createRecordingAnalysisFiles()
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromiseExit,
-    )
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer)
 
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(AnalysisNotFoundError)
       expect((error as AnalysisNotFoundError).message).toBe('Analysis not found')
     })
+    expect(files.removals).toEqual([])
+  })
+
+  it('removes the stored files of the history\'s datasets in one call', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, {
+      storagePaths: [{ storagePath: 'h/d1/out.tsv' }, { storagePath: 'h/d2/report.html' }],
+    })
+    const files = createRecordingAnalysisFiles()
+
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer)
+
+    expectSuccess(exit, () => {})
+    expect(files.removals).toEqual([['h/d1/out.tsv', 'h/d2/report.html']])
+  })
+
+  it('reads the storage paths of the history\'s datasets only', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
+
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
+
+    // which rows are a Datasets-page file is the database's to say; the
+    // database test proves that half (`test/server/db/deleteAnalysis.test.ts`)
+    // the mock takes no arguments in its type, so its calls are typed `[]`
+    expect((drizzle.mock.select.mock.calls[1] as unknown[] | undefined)?.[0]).toEqual({ storagePath: datasets.storagePath })
+    expect(drizzle.mock.select.mock.results[1]?.value.from).toHaveBeenCalledWith(datasets)
+  })
+
+  it('removes the files after the transaction commits', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, { storagePaths: [{ storagePath: 'h/d1/out.tsv' }] })
+    const order: string[] = []
+    const commit = drizzle.mock.transaction.getMockImplementation()!
+    drizzle.mock.transaction.mockImplementation(async (cb) => {
+      const value = await commit(cb)
+      order.push('commit')
+      return value
+    })
+    const files = Layer.succeed(AnalysisFiles, AnalysisFiles.of({
+      remove: () => Effect.sync(() => {
+        order.push('remove')
+      }),
+    }))
+
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files)
+
+    expect(order).toEqual(['commit', 'remove'])
+  })
+
+  it('makes no removal call for a history with no stored file', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, { storagePaths: [] })
+    const files = createRecordingAnalysisFiles()
+
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer)
+
+    expectSuccess(exit, () => {})
+    expect(files.removals).toEqual([])
+  })
+
+  // The analysis is gone either way; leftover files are a leak no user sees.
+  it('logs a failed removal and still succeeds, naming no path', async () => {
+    const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle, {
+      storagePaths: [{ storagePath: 'h/d1/out.tsv' }, { storagePath: 'h/d2/report.html' }],
+    })
+    const files = createRecordingAnalysisFiles(new RemoveAnalysisFilesError({ message: 'storage down at h/d1/out.tsv' }))
+    const messages: string[] = []
+
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory), files.layer, createLogCaptureLayer(messages))
+
+    expectSuccess(exit, (value) => {
+      expect(value).toEqual([mockDbAnalysis])
+    })
+    const errors = messages.filter(message => message.startsWith('[ERROR]'))
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('analysis files not removed')
+    expect(errors[0]).toContain('"analysisId":1')
+    expect(errors[0]).toContain('"paths":2')
+    expect(errors[0]).not.toContain('h/d1')
   })
 
   it('finalizes only a pending row, guarded by outcome + analysisId + ownerId (D-08/D-09)', async () => {
     const drizzle = createMockDrizzle()
     setupDeletePath(drizzle, { updateResult: [{ updatedId: 5 }] })
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
     const whereCall = drizzle.mock.update.mock.results[0]?.value.where.mock.calls[0]?.[0]
     expect(whereCall).toEqual(and(
@@ -637,25 +753,19 @@ describe('deleteAnalysis', () => {
     const drizzle = createMockDrizzle()
     setupDeletePath(drizzle, { updateResult: [] })
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
-    const result = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
-
-    expect(result).toEqual([{ id: 1 }])
+    expectSuccess(exit, (value) => {
+      expect(value).toEqual([mockDbAnalysis])
+    })
     // The update ran (matched 0 rows) and was a no-op — no throw, delete proceeds.
     expect(drizzle.mock.update).toHaveBeenCalledTimes(1)
   })
 
-  it('runs the finalize UPDATE before the analyses DELETE inside the same transaction (D-08)', async () => {
+  it('runs the finalize UPDATE before the history DELETE inside the same transaction (D-08)', async () => {
     const drizzle = createMockDrizzle()
+    setupDeletePath(drizzle)
     const order: string[] = []
-    drizzle.mock.select.mockImplementation(() =>
-      createMockDrizzleResult([{ analyses: mockDbAnalysis, histories: mockDbHistory }]),
-    )
     drizzle.mock.update.mockImplementation(() => {
       order.push('update')
       return createMockDrizzleResult([{ updatedId: 5 }])
@@ -665,16 +775,10 @@ describe('deleteAnalysis', () => {
       return createMockDrizzleResult([{ id: 1 }])
     })
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
-
-    await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
+    await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
     // The finalize must run while `analysis_id` is still set (the ON DELETE SET
-    // NULL FK would otherwise null it after the delete).
+    // NULL FK would otherwise null it after the cascade).
     expect(order).toEqual(['update', 'delete'])
     expect(drizzle.mock.transaction).toHaveBeenCalledTimes(1)
   })
@@ -684,15 +788,9 @@ describe('deleteAnalysis', () => {
     // Row already at a real terminal outcome -> pending-guard matches 0 rows -> no-op.
     setupDeletePath(drizzle, { updateResult: [] })
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
-    const result = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
-
-    expect(result).toEqual([{ id: 1 }])
+    expectSuccess(exit, () => {})
     // The pending guard is what protects a `success` row from being rewritten.
     const setCall = drizzle.mock.update.mock.results[0]?.value.set.mock.calls[0]?.[0]
     expect(setCall).toMatchObject({ outcome: 'cancelled' })
@@ -704,19 +802,12 @@ describe('deleteAnalysis', () => {
     ))
   })
 
-  it('does not finalize or delete when the Galaxy history delete fails (D-07, transaction unreached)', async () => {
+  it('does not finalize, delete or remove files when the Galaxy history delete fails (D-07, transaction unreached)', async () => {
     const drizzle = createMockDrizzle()
-    drizzle.mock.select.mockImplementation(() =>
-      createMockDrizzleResult([{ analyses: mockDbAnalysis, histories: mockDbHistory }]),
-    )
+    setupDeletePath(drizzle, { storagePaths: [{ storagePath: 'h/d/out.tsv' }] })
+    const files = createRecordingAnalysisFiles()
 
-    const galaxyLayer = createFailingGalaxyLayer(new Error('Galaxy down'))
-
-    const exit = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromiseExit,
-    )
+    const exit = await run(drizzle, createFailingGalaxyLayer(new Error('Galaxy down')), files.layer)
 
     // The Galaxy failure propagates; the DB transaction is never entered.
     expectFailure(exit, (error) => {
@@ -725,36 +816,32 @@ describe('deleteAnalysis', () => {
     expect(drizzle.mock.transaction).not.toHaveBeenCalled()
     expect(drizzle.mock.update).not.toHaveBeenCalled()
     expect(drizzle.mock.delete).not.toHaveBeenCalled()
+    expect(files.removals).toEqual([])
   })
 
-  it('runs the finalize on the transaction client, not the root mock (distinct tx, D-04/D-07)', async () => {
+  it('runs the finalize and the deletes on the transaction client, not the root mock (distinct tx, D-04/D-07)', async () => {
     const drizzle = createMockDrizzle()
     const tx = {
-      // A transaction client exposes the whole query surface; this test only
-      // drives update and delete through it.
-      select: vi.fn(() => createMockDrizzleResult([])),
+      // A transaction client exposes the whole query surface; this test
+      // drives the analysis read, the finalize and the delete through it.
+      select: vi.fn(() => createMockDrizzleResult([mockDbAnalysis])),
       insert: vi.fn(() => createMockDrizzleResult([])),
       update: vi.fn(() => createMockDrizzleResult([{ updatedId: 5 }])),
       delete: vi.fn(() => createMockDrizzleResult([{ id: 1 }])),
     }
-    drizzle.mock.select.mockImplementation(() =>
-      createMockDrizzleResult([{ analyses: mockDbAnalysis, histories: mockDbHistory }]),
-    )
+    setupDeletePath(drizzle)
     drizzle.mock.transaction.mockImplementation((cb: (client: typeof tx) => Promise<unknown>) => cb(tx))
 
-    const galaxyLayer = createMockGalaxyLayer(mockGalaxyHistory)
+    const exit = await run(drizzle, createMockGalaxyLayer(mockGalaxyHistory))
 
-    const result = await deleteAnalysis(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(galaxyLayer),
-      Effect.runPromise,
-    )
-
-    expect(result).toEqual([{ id: 1 }])
+    expectSuccess(exit, (value) => {
+      expect(value).toEqual([mockDbAnalysis])
+    })
     // The helper finalizes on the passed tx, never the root mock.
     expect(tx.update).toHaveBeenCalledWith(analysisMonitoring)
     expect(drizzle.mock.update).not.toHaveBeenCalled()
-    expect(tx.delete).toHaveBeenCalledWith(analyses)
+    expect(tx.delete).toHaveBeenCalledWith(histories)
+    expect(drizzle.mock.delete).not.toHaveBeenCalled()
   })
 })
 

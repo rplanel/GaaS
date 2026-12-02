@@ -3,11 +3,14 @@ import type { NewAnalysis } from '../../../types/nuxt-galaxy'
 import type { AnalysisDatamap } from '../analysisBody'
 import type { WorkflowSnapshot } from './analysisMonitoring'
 import * as bt from 'blendtype'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 import { analyses } from '../../db/schema/galaxy/analyses'
+import { datasets } from '../../db/schema/galaxy/datasets'
 import { histories } from '../../db/schema/galaxy/histories'
+import { uploadedDatasets } from '../../db/schema/galaxy/uploadedDatasets'
 import { Drizzle } from '../drizzle'
+import { AnalysisFiles } from './analysisFiles'
 import { finalizeAnalysisMonitoringEffect, insertAnalysisMonitoringEffect } from './analysisMonitoring'
 import { insertAnalysisInputEffect } from './datasets/input'
 import { takeExactlyOne, takeUniqueOrNull } from './helper'
@@ -116,6 +119,26 @@ export class DeleteAnalysisError extends Data.TaggedError('DeleteAnalysisError')
 export class AnalysisNotFoundError extends Data.TaggedError('AnalysisNotFoundError')<{
   readonly message: string
 }> { }
+/**
+ * Deletes the caller's analysis: its Galaxy history first, then, in one
+ * transaction, its monitoring outcome finalized and its history row deleted,
+ * then the stored files of its history's datasets.
+ *
+ * The history row is what goes, not the analysis row (#265): the foreign
+ * keys cascade a history delete to its analysis, its jobs, its datasets and
+ * their input and output links, and never the other way, so deleting the
+ * analysis row left all of them behind. A history belongs to at most one
+ * analysis (`analyses.history_id` is unique).
+ *
+ * The files go after the commit, not before: removing a file cascades to its
+ * dataset row, so a transaction that failed after the removal would leave a
+ * live analysis with no files. A Datasets-page file an input of the analysis
+ * points at is not one of its files: it outlives every analysis it feeds. A
+ * failed removal is logged and does not fail the delete, since the analysis
+ * is gone either way and leftover files are a leak no user sees.
+ *
+ * Answers the deleted analysis row, as the endpoint does.
+ */
 export function deleteAnalysis(
   analysisId: number,
   ownerId: string,
@@ -126,28 +149,47 @@ export function deleteAnalysis(
     if (!historyAnalysis) {
       return yield* Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' }))
     }
+    const historyId = historyAnalysis.histories.id
     yield* bt.deleteHistoryEffect(historyAnalysis.histories.galaxyId)
+    const storedFiles = yield* Effect.tryPromise({
+      try: () => useDrizzle
+        .select({ storagePath: datasets.storagePath })
+        .from(datasets)
+        .where(and(
+          eq(datasets.historyId, historyId),
+          isNotNull(datasets.storagePath),
+          sql`not exists (select 1 from ${uploadedDatasets} where ${uploadedDatasets.storageObjectId} = ${datasets.storageObjectId})`,
+        )),
+      catch: error => new DeleteAnalysisError({ message: `Error reading the analysis files: ${error}` }),
+    })
+    const paths = [...new Set(storedFiles.flatMap(({ storagePath }) => storagePath ? [storagePath] : []))]
     const { finalizedRow, deleted } = yield* Effect.tryPromise({
       try: () => useDrizzle.transaction(async (tx) => {
         // First finalize a stranded `pending` monitoring row to
         // `cancelled` while `analysis_id` is still set (D-08: the
-        // `ON DELETE SET NULL` FK would null it after the delete), then
-        // delete the analysis row — both atomically on this `tx` (D-07).
+        // `ON DELETE SET NULL` FK would null it after the cascade), then
+        // delete the history row, which takes the analysis with it — both
+        // atomically on this `tx` (D-07).
         const finalizedRow = await finalizeAnalysisMonitoringEffect(
           analysisId,
           ownerId,
           tx,
         ).pipe(Effect.runPromise)
-        const deleted = await tx
-          .delete(analyses)
+        const analysisRows = await tx
+          .select()
+          .from(analyses)
           .where(and(eq(analyses.id, analysisId), eq(analyses.ownerId, ownerId)))
-          .returning()
-        return { finalizedRow, deleted }
+        const deletedHistories = await tx
+          .delete(histories)
+          .where(and(eq(histories.id, historyId), eq(histories.ownerId, ownerId)))
+          .returning({ id: histories.id })
+        return { finalizedRow, deleted: deletedHistories.length === 0 ? [] : analysisRows }
       }),
       catch: error => new DeleteAnalysisError({ message: `Error deleting analysis: ${error}` }),
     })
     // Another delete of the same analysis can pass the lookup too, and remove
-    // the row first: then this one deletes nothing, and the analysis is gone.
+    // the history first: then this one deletes nothing, and the analysis is
+    // gone.
     if (deleted.length === 0) {
       return yield* Effect.fail(new AnalysisNotFoundError({ message: 'Analysis not found' }))
     }
@@ -156,6 +198,17 @@ export function deleteAnalysis(
     // when a row was actually finalised (D-09: a no-op stays silent).
     if (finalizedRow) {
       yield* Effect.logInfo('monitoring outcome finalized', { analysisId, ownerId, outcome: 'cancelled' })
+    }
+    if (paths.length > 0) {
+      const files = yield* AnalysisFiles
+      // The tag only: a storage error's message can name a path.
+      yield* files.remove(paths).pipe(
+        Effect.catch(error => Effect.logError('analysis files not removed', {
+          analysisId,
+          paths: paths.length,
+          error: error._tag,
+        })),
+      )
     }
     return deleted
   })

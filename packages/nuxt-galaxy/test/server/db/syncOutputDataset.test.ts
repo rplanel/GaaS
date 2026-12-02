@@ -1,17 +1,13 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
 import type * as bt from 'blendtype'
 import type { Layer } from 'effect'
-import type { Database } from '../../../src/runtime/types/database'
 import { readFileSync } from 'node:fs'
-import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { parseEnv } from 'node:util'
-import { createClient } from '@supabase/supabase-js'
 import { Effect } from 'effect'
 import postgres from 'postgres'
 import { afterAll, describe, expect, it } from 'vitest'
 import { syncOutputDatasetEffect } from '../../../src/runtime/server/utils/grizzle/sync/output'
 import { createRoutedGalaxyLayer, mockGalaxyDataset } from '../fixtures'
+import { CLIENT_FALLBACKS, createServiceRoleClient, DATABASE_URL, missingServiceKeyError, resolveServiceKey } from './serviceRole'
 
 /**
  * An orphaned output dataset row — a `galaxy.datasets` row whose
@@ -34,7 +30,8 @@ import { createRoutedGalaxyLayer, mockGalaxyDataset } from '../fixtures'
  *
  * The client takes its URL from `SUPABASE_URL` or `NUXT_PUBLIC_SUPABASE_URL`,
  * else the local Supabase's, and its service key from the first variable
- * of `SERVICE_KEY_CHAIN` that holds one, in the environment or else in
+ * of `SERVICE_KEY_CHAIN` (`serviceRole.ts`, which the analysis delete's
+ * database test shares) that holds one, in the environment or else in
  * this package's `.env` (gitignored; the file the bins read). That chain
  * is `createServiceRoleSupabaseClient`'s with its two runtime-config
  * sources, `supabase.secretKey` and `supabase.serviceKey`, replaced by the
@@ -53,49 +50,6 @@ import { createRoutedGalaxyLayer, mockGalaxyDataset } from '../fixtures'
  * purpose stays one variable away, as the package `AGENTS.md` says: point
  * `GALAXY_DRIZZLE_DATABASE_URL` at a closed port.
  */
-
-const DATABASE_URL = process.env.GALAXY_DRIZZLE_DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres'
-const SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.NUXT_PUBLIC_SUPABASE_URL ?? 'http://127.0.0.1:54321'
-
-/** What `@nuxtjs/supabase` fills `supabase.secretKey` from, first set wins. */
-const CONFIG_SECRET_KEY = ['NUXT_SUPABASE_SECRET_KEY', 'SUPABASE_SECRET_KEY', 'SUPABASE_SERVICE_ROLE_KEY']
-/** `createServiceRoleSupabaseClient`'s own environment fallbacks, in its order. */
-const CLIENT_FALLBACKS = [
-  'NUXT_SUPABASE_SECRET_KEY',
-  'SUPABASE_SERVICE_KEY',
-  'SUPABASE_SERVICE_ROLE_KEY',
-  'NUXT_SUPABASE_SERVICE_KEY',
-  'NUXT_SUPABASE_SERVICE_ROLE_KEY',
-]
-/** What `@nuxtjs/supabase` fills `supabase.serviceKey` from, first set wins. */
-const CONFIG_SERVICE_KEY = ['NUXT_SUPABASE_SERVICE_KEY', 'SUPABASE_SERVICE_KEY']
-
-/**
- * Every variable the real chain reads a service key from, in the order it
- * reads them: config `secretKey`, the client's fallbacks, config
- * `serviceKey`. A name read twice keeps its first place.
- */
-const SERVICE_KEY_CHAIN = [...new Set([...CONFIG_SECRET_KEY, ...CLIENT_FALLBACKS, ...CONFIG_SERVICE_KEY])]
-
-/** This package's `.env`, read into memory; empty when there is none. */
-function packageEnvFile(): NodeJS.Dict<string> {
-  try {
-    return parseEnv(readFileSync(fileURLToPath(new URL('../../../.env', import.meta.url)), 'utf8'))
-  }
-  catch {
-    return {}
-  }
-}
-
-/**
- * The first non-empty value along `SERVICE_KEY_CHAIN` — empty falls
- * through, as the real chain's `||` does — with a variable set in the
- * environment winning over the file's, as Nuxt loads a `.env`.
- */
-function resolveServiceKey(): string | undefined {
-  const env = { ...packageEnvFile(), ...process.env }
-  return SERVICE_KEY_CHAIN.map(name => env[name]).find(value => value !== undefined && value !== '')
-}
 
 const sql = postgres(DATABASE_URL, { max: 1, connect_timeout: 2, onnotice: () => {} })
 
@@ -117,8 +71,8 @@ afterAll(async () => {
 })
 
 // Runs without Postgres, so CI catches the drift R6 found: a variable the
-// client starts reading that this file does not look for.
-describe('the service key chain this file reads', () => {
+// client starts reading that `serviceRole.ts` does not look for.
+describe('the service key chain the database tests read', () => {
   it('holds createServiceRoleSupabaseClient\'s own fallbacks, in its order', () => {
     const source = readFileSync(fileURLToPath(new URL('../../../src/runtime/server/utils/grizzle/supabase.ts', import.meta.url)), 'utf8')
     const client = source.slice(source.indexOf('export function createServiceRoleSupabaseClient'))
@@ -197,17 +151,11 @@ describe.skipIf(!postgresAnswers)('an orphaned output dataset row in Postgres', 
   it('is completed by one attempt, not refused by the unique(history_id, galaxy_id) constraint', async () => {
     // Fails rather than skip: see the head of the file. Names the
     // variables only, never a value.
+    // Fails rather than skip: see the head of the file.
     if (serviceKey === undefined) {
-      throw new Error(
-        'Postgres answers but no Supabase service key was found, so the #263 regression test cannot run. '
-        + `Set one of ${SERVICE_KEY_CHAIN.join(', ')} in the environment or in packages/nuxt-galaxy/.env `
-        + '(the local Supabase\'s secret key is in `pnpm supabase:status`), or point GALAXY_DRIZZLE_DATABASE_URL '
-        + 'at a closed port to skip the database tests as CI does.',
-      )
+      throw missingServiceKeyError('the #263 regression test')
     }
-    const supabase = createClient<Database>(SUPABASE_URL, serviceKey, {
-      auth: { detectSessionInUrl: false, persistSession: false, autoRefreshToken: false },
-    }) as SupabaseClient<Database>
+    const supabase = createServiceRoleClient(serviceKey)
 
     const seeded = await seed()
     try {
