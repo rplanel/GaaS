@@ -2,7 +2,8 @@ import type * as TusTypes from 'tus-js-client'
 import type { TusUploadError } from '../src/histories'
 import type { CapturedLogEntry } from './fixtures'
 import { Buffer } from 'node:buffer'
-import { Effect, Layer, pipe } from 'effect'
+import { inspect } from 'node:util'
+import { Cause, Effect, Exit, Layer, pipe } from 'effect'
 import { createRequestLogger, initLogger } from 'evlog'
 import { EvlogLogger } from 'evlog/effect'
 import * as tus from 'tus-js-client'
@@ -375,6 +376,95 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
       message: '[uploadFileToHistoryFromUrlEffect] uploaded file to history',
       annotations: { historyId: 'history-id', name: 'file.txt', function: 'uploadFileToHistoryFromUrlEffect' },
     }])
+  })
+
+  // #255. A host passes a signed URL, whose token is an access token no log
+  // may carry, and the failure reaches a log whole: nuxt-galaxy's 500 log is
+  // `Cause.pretty` of it, `[cause]` block included.
+  it('fails without the signed URL\'s token anywhere in the error, and names the file instead', async () => {
+    const token = 'eyJhbGciOiJIUzI1NiJ9.c2lnbmVkLXVybC10b2tlbg.abcdef0123456789'
+    const srcUrl = `https://project.supabase.co/storage/v1/object/sign/analysis_files/reads.fastq?token=${token}`
+    // What ofetch rejects with when Galaxy refuses the upload: the request it
+    // sent under `options`, and Galaxy's own sentence, which can quote the
+    // URL back (`_fetch_util.py`, "Invalid URL [<url>] found in src
+    // definition."), under `data`.
+    const refusal = Object.assign(
+      new Error('[POST] "https://galaxy.example.com/api/tools/fetch": 400 Bad Request'),
+      {
+        statusCode: 400,
+        options: { body: JSON.stringify({ targets: [{ elements: [{ url: srcUrl }] }] }) },
+        data: { err_msg: `Invalid URL [${srcUrl}] found in src definition.`, err_code: 400008 },
+      },
+    )
+    // The upload is refused; the history removal that follows it succeeds,
+    // so the failure the caller gets is the upload's own.
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      if (path === 'api/tools/fetch')
+        throw refusal
+      return {}
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'reads.fastq', srcUrl }).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (!Exit.isFailure(exit))
+      return
+    const error = Cause.squash(exit.cause) as HistoryError
+    expect(error).toBeInstanceOf(HistoryError)
+    // the file is the message's subject, not the URL (R1 on !268)
+    expect(error.message).toMatch(/^Error uploading file reads\.fastq: /)
+    expect(error.message).toContain('Invalid URL')
+    expect(error.statusCode).toBe(400)
+    expect(Cause.pretty(exit.cause)).not.toContain(token)
+    expect(inspect(error, { depth: 10 })).not.toContain(token)
+  })
+
+  // R5 on !268: a redaction that throws would make the upload die rather than
+  // fail, and skip the history removal that hangs off its failure
+  it('fails with a HistoryError, and removes the history, for a URL whose password does not decode', async () => {
+    const srcUrl = 'https://user:pa%zzssword123@example.org/reads.fastq'
+    const paths: string[] = []
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw Object.assign(new Error(`refused ${srcUrl}`), { statusCode: 400 })
+      return {}
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'reads.fastq', srcUrl }).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(HistoryError)
+    expect(paths).toContain('api/histories/history-id')
+    expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain('pa%zzssword123')
+  })
+
+  // R10 on !268: a host's own `GalaxyFetch` can reject with an error whose
+  // fields are not strings
+  it('fails with a HistoryError, and removes the history, for a caught error with a null stack', async () => {
+    const srcUrl = 'https://project.supabase.co/storage/v1/object/sign/reads.fastq?token=eyJhbGciOiJIUzI1NiJ9.abcdef0123456789'
+    const paths: string[] = []
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw Object.assign(new Error(`refused ${srcUrl}`), { stack: null, statusCode: 400 })
+      return {}
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'reads.fastq', srcUrl }).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(HistoryError)
+    expect(paths).toContain('api/histories/history-id')
   })
 })
 

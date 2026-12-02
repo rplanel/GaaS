@@ -77,7 +77,9 @@ const MockDrizzle = mockDrizzleTag({})
 const MockServerSupabaseClient = mockServerSupabaseClientTag(() => Effect.succeed({}))
 
 // Mock blendtype
-vi.mock('blendtype', () => ({
+vi.mock('blendtype', async () => ({
+  // `UrlFetch` (utils/fetch), which the handler provides, redacts with it
+  withoutUrl: (await vi.importActual<typeof import('blendtype')>('blendtype')).withoutUrl,
   toGalaxyServiceUnavailable: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
   makeGalaxyLayer: vi.fn(() => Layer.empty),
   DatasetStates: [

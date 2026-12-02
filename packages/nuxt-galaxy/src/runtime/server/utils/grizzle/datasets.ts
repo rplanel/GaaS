@@ -26,6 +26,17 @@ export class MissingSignedUrlError extends Data.TaggedError('MissingSignedUrlErr
   readonly message: string
 }> {}
 
+/**
+ * An input's storage object that could not be read, to send to Galaxy as a
+ * blob: its fetch failed, its body could not be read, or it was empty. Named
+ * by `storageObjectId`, never by the signed URL it was read through (#255).
+ */
+export class ReadStorageObjectError extends Data.TaggedError('ReadStorageObjectError')<{
+  readonly message: string
+  readonly storageObjectId: string
+  readonly cause?: unknown
+}> {}
+
 export class UnexpectedUploadResultError extends Data.TaggedError('UnexpectedUploadResultError')<{
   readonly message: string
 }> {}
@@ -98,14 +109,22 @@ export function uploadSingleDatasetEffect(params: UploadSingleDatasetParams) {
 
     let historyDatasetEffect: ReturnType<typeof bt.uploadFileToHistoryFromBufferEffect> | ReturnType<typeof bt.uploadFileToHistoryFromUrlEffect>
     if (shouldUseFileUpload) {
+      // The signed URL's query string is an access token, and these failures
+      // reach the start endpoint's 500 log whole, cause included (#255): each
+      // names the storage object, and none of their causes holds the token.
+      // `UrlFetch` already takes it out of its own failure.
+      const readFailure = (message: string, cause?: unknown) =>
+        new ReadStorageObjectError({ message: `${message} storage object ${storageObjectId}`, storageObjectId, cause })
       const fetcher = yield* UrlFetch
-      const response = yield* fetcher(signedUrl)
+      const response = yield* fetcher(signedUrl).pipe(
+        Effect.mapError(fetchError => readFailure('Error fetching', fetchError)),
+      )
       const buffer = yield* Effect.tryPromise({
         try: async () => Buffer.from(await response.arrayBuffer()),
-        catch: _caughtError => new bt.HttpError({ message: `Error fetching dataset from ${signedUrl}: ${_caughtError}` }),
+        catch: caughtError => readFailure('Error reading', bt.withoutUrl(caughtError, signedUrl)),
       })
       if (buffer.length === 0) {
-        return yield* Effect.fail(new bt.HttpError({ message: `Dataset at ${signedUrl} is empty` }))
+        return yield* Effect.fail(readFailure('Empty'))
       }
       historyDatasetEffect = bt.uploadFileToHistoryFromBufferEffect({
         historyId: galaxyHistoryId,

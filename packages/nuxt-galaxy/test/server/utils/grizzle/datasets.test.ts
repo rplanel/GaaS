@@ -1,6 +1,8 @@
-import { BlendTypeConfig, HistoryError, HttpError } from 'blendtype'
-import { Effect, Layer } from 'effect'
-import { describe, expect, it } from 'vitest'
+import { inspect } from 'node:util'
+import { BlendTypeConfig, HistoryError } from 'blendtype'
+import { Cause, Effect, Exit, Layer } from 'effect'
+import { useLogger } from 'evlog'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createFailureLayer, createSuccessLayer } from '../../../../../blendtype/test/fixtures'
 import { UrlFetch } from '../../../../src/runtime/server/utils/fetch'
 import {
@@ -8,11 +10,13 @@ import {
   GetStorageObjectError,
   isDatasetTerminalState,
   MissingStorageObjectIdError,
+  ReadStorageObjectError,
   UnexpectedUploadResultError,
   uploadDatasetsEffect,
   uploadSingleDatasetEffect,
 } from '../../../../src/runtime/server/utils/grizzle/datasets'
 import { CreateSignedUrlError } from '../../../../src/runtime/server/utils/grizzle/supabase'
+import { toHttpError } from '../../../../src/runtime/server/utils/httpError'
 import {
   createMockDrizzle,
   createMockEvent,
@@ -20,6 +24,7 @@ import {
   expectFailure,
   expectFailureOf,
 } from '../../fixtures'
+import { createMockRequestLogger } from '../../setup'
 
 // ============================================================================
 // Test Helpers
@@ -218,29 +223,112 @@ describe('uploadSingleDatasetEffect', () => {
     })
   })
 
-  it('fails when buffer is empty', async () => {
-    const drizzle = createMockDrizzle()
-    drizzle.setResult([{ id: 'storage-object-1', name: 'file.txt' }])
+  // #255. A signed URL's query string is an access token to the storage
+  // object, and these failures reach the 500 log of `POST /api/db/analyses`
+  // whole: `toHttpError` writes `Cause.pretty`, `[cause]` blocks included.
+  // So each names the storage object, and nothing in it holds the token.
+  describe('a storage object it cannot read', () => {
+    const token = 'eyJhbGciOiJIUzI1NiJ9.c2lnbmVkLXVybC10b2tlbg.abcdef0123456789'
+    const signedUrl = `https://project.supabase.co/storage/v1/object/sign/analysis_files/user/file.txt?token=${token}`
 
-    const exit = await uploadSingleDatasetEffect({
-      step: '0',
-      storageObjectId: 'storage-object-1',
-      galaxyHistoryId: 'galaxy-history-1',
-      historyId: 1,
-      ownerId: 'owner-uuid-1',
-      event: mockEvent,
-      shouldUseFileUpload: true,
-    }).pipe(
-      Effect.provide(drizzle.layer),
-      Effect.provide(signedUrlSupabaseLayer()),
-      Effect.provide(createSuccessLayer(mockGalaxyResponse)),
-      Effect.provide(Layer.succeed(BlendTypeConfig, mockBlendTypeConfig)),
-      Effect.provide(createMockUrlFetchLayer(emptyBufferResponse())),
-      Effect.runPromiseExit,
-    )
+    function tokenSignedUrlSupabaseLayer() {
+      return createMockServerSupabaseClientLayer({
+        storageResult: { data: { signedUrl }, error: null },
+      }).layer
+    }
 
-    expectFailureOf(exit, HttpError, (error) => {
-      expect(error.message).toContain('is empty')
+    function uploadByBuffer(urlFetchLayer: Layer.Layer<UrlFetch>) {
+      const drizzle = createMockDrizzle()
+      drizzle.setResult([{ id: 'storage-object-1', name: 'user/file.txt' }])
+      return uploadSingleDatasetEffect({
+        step: '0',
+        storageObjectId: 'storage-object-1',
+        galaxyHistoryId: 'galaxy-history-1',
+        historyId: 1,
+        ownerId: 'owner-uuid-1',
+        event: mockEvent,
+        shouldUseFileUpload: true,
+      }).pipe(
+        Effect.provide(drizzle.layer),
+        Effect.provide(tokenSignedUrlSupabaseLayer()),
+        Effect.provide(createSuccessLayer(mockGalaxyResponse)),
+        Effect.provide(Layer.succeed(BlendTypeConfig, mockBlendTypeConfig)),
+        Effect.provide(urlFetchLayer),
+        Effect.runPromiseExit,
+      )
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('fails naming the object, without the token, when the fetch rejects', async () => {
+      // the production layer, over a fetch that rejects the way undici does
+      // for a URL it cannot parse: quoting the URL
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        throw new TypeError(`Failed to parse URL from ${url}`)
+      }))
+
+      const exit = await uploadByBuffer(UrlFetch.layer)
+
+      expectFailureOf(exit, ReadStorageObjectError, (error) => {
+        expect(error.message).toContain('storage-object-1')
+        expect(error.storageObjectId).toBe('storage-object-1')
+        expect(inspect(error, { depth: 10 })).not.toContain(token)
+      })
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain('Failed to parse URL from')
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain(token)
+    })
+
+    it('fails naming the object, without the token, when reading the body rejects', async () => {
+      const exit = await uploadByBuffer(createMockUrlFetchLayer({
+        arrayBuffer: () => Promise.reject(new Error(`body of ${signedUrl} terminated`)),
+        ok: true,
+      } as Response))
+
+      expectFailureOf(exit, ReadStorageObjectError, (error) => {
+        expect(error.message).toContain('storage-object-1')
+        expect(inspect(error, { depth: 10 })).not.toContain(token)
+      })
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain(token)
+    })
+
+    it('fails naming the object, without the token, when the body is empty', async () => {
+      const exit = await uploadByBuffer(createMockUrlFetchLayer(emptyBufferResponse()))
+
+      expectFailureOf(exit, ReadStorageObjectError, (error) => {
+        expect(error.message).toBe('Empty storage object storage-object-1')
+        expect(inspect(error, { depth: 10 })).not.toContain(token)
+      })
+    })
+
+    // The handler mocks this module away, so its fold is driven here with the
+    // real failure: `POST /api/db/analyses` maps neither tag, so both reach
+    // `toHttpError`'s unmapped branch and its "create analysis handler
+    // failed" log.
+    it.each([
+      ['the fetch rejects', () => {
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+          throw new TypeError(`Failed to parse URL from ${url}`)
+        }))
+        return UrlFetch.layer
+      }],
+      ['the body is empty', () => createMockUrlFetchLayer(emptyBufferResponse())],
+    ])('keeps the token out of the handler\'s 500 log when %s', async (_case, urlFetchLayer) => {
+      const requestLog = createMockRequestLogger()
+      vi.mocked(useLogger).mockReturnValue(requestLog)
+
+      const exit = await uploadByBuffer(urlFetchLayer())
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (!Exit.isFailure(exit))
+        return
+      expect(() => toHttpError(mockEvent, exit.cause, 'create analysis')).toThrow()
+      expect(requestLog.error).toHaveBeenCalledWith(
+        'create analysis handler failed',
+        expect.objectContaining({ cause: expect.stringContaining('storage-object-1') }),
+      )
+      expect(inspect(requestLog.error.mock.calls, { depth: 10 })).not.toContain(token)
     })
   })
 
