@@ -1,7 +1,13 @@
+import type { MockInstance } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import FloatToolParameter from '../../app/components/galaxy/FloatToolParameter.vue'
+
+/** The `Invalid prop` warnings Vue printed through a spied `console.warn`. */
+function propWarnings(warn: MockInstance<typeof console.warn>) {
+  return warn.mock.calls.map(call => String(call[0])).filter(message => message.includes('Invalid prop'))
+}
 
 describe('floatToolParameter', () => {
   it('check props', async () => {
@@ -99,6 +105,28 @@ describe('what a float widget does with the tool\'s declared range', () => {
     for (const saved of ['0.5', '0', '1', '']) {
       const wrapper = await mountFloat(saved)
       expect(wrapper.find('[data-slot="error"]').exists()).toBe(false)
+    }
+  })
+
+  // Galaxy sends `null` for a bound the tool's XML leaves out (#253), and
+  // no recording has a float, so each bound's `null` is written here: the
+  // props must take it without Vue's `Expected Number … got Null`, and the
+  // message under the box must name only the bound that is declared.
+  it.each([
+    { declared: 'only a minimum', bounds: { min: 0, max: null }, saved: '-0.5', message: 'Must be at least 0' },
+    { declared: 'only a maximum', bounds: { min: null, max: 1 }, saved: '1.5', message: 'Must be at most 1' },
+    { declared: 'only a maximum', bounds: { min: null, max: 1 }, saved: '-5', message: undefined },
+    { declared: 'no bound', bounds: { min: null, max: null }, saved: '-5', message: undefined },
+  ])('takes a tool declaring $declared without a prop warning, and says $message for $saved', async ({ bounds, saved, message }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountSuspended(FloatToolParameter, { props: { ...floatProps(saved), ...bounds } })
+      const error = wrapper.find('[data-slot="error"]')
+      expect(error.exists() ? error.text() : undefined).toBe(message)
+      expect(propWarnings(warn)).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
     }
   })
 

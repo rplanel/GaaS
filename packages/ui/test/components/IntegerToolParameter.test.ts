@@ -27,12 +27,18 @@
  * said under the box instead (#244, #252).
  */
 
+import type { MockInstance } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { declaredParameter, FIXTURES, loadFixture, savedValue, toolOfStep } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import IntegerToolParameter from '../../app/components/galaxy/IntegerToolParameter.vue'
 
 const ccqtl = loadFixture(FIXTURES.ccqtlToday)
+
+/** The `Invalid prop` warnings Vue printed through a spied `console.warn`. */
+function propWarnings(warn: MockInstance<typeof console.warn>) {
+  return warn.mock.calls.map(call => String(call[0])).filter(message => message.includes('Invalid prop'))
+}
 
 /** `ccqtl_permutations`'s `n_perm`, as step 4's tool declares it. */
 const nPerm = declaredParameter(ccqtl, '4', 'n_perm', 'integer')
@@ -375,10 +381,42 @@ describe('what an integer widget does with the tool\'s declared range', () => {
     const distThresh = declaredParameter(loadFixture(FIXTURES.conditionalRepeatRuntime), '1', 'dist_thresh', 'integer')
     expect([distThresh.min, distThresh.max]).toEqual([0, null])
 
-    const wrapper = await mountSuspended(IntegerToolParameter, {
-      props: { ...distThresh, modelValue: '-1', variant: 'form' },
-    })
-    expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be at least 0')
+    // Galaxy sends `null` for the bound the tool's XML leaves out, so the
+    // props generated from blendtype's type must take it: Vue checks a
+    // prop's runtime type on mount and warns `Expected Number … got Null`
+    // (#253).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...distThresh, modelValue: '-1', variant: 'form' },
+      })
+      expect(wrapper.get('[data-slot="error"]').text()).toBe('Must be at least 0')
+      expect(propWarnings(warn)).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([
+    { declared: 'only a maximum', bounds: { min: null }, saved: '20001', message: 'Must be at most 20000' },
+    { declared: 'only a maximum', bounds: { min: null }, saved: '-1', message: undefined },
+    { declared: 'no bound', bounds: { min: null, max: null }, saved: '-1', message: undefined },
+  ])('takes a tool declaring $declared without a prop warning, and says $message for $saved', async ({ bounds, saved, message }) => {
+    // No recording has a `null` minimum (only `dist_thresh`'s maximum is
+    // one), so `n_perm` stands in with its bounds dropped (#253, !267 R1).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, ...bounds, modelValue: saved, variant: 'form' },
+      })
+      const error = wrapper.find('[data-slot="error"]')
+      expect(error.exists() ? error.text() : undefined).toBe(message)
+      expect(propWarnings(warn)).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
   })
 
   it('hands the box no bounds, so reka-ui has nothing to clamp to', async () => {
