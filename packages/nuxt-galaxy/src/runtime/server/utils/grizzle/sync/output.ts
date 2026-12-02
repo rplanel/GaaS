@@ -218,7 +218,7 @@ export function syncOutputDatasetEffect(
 
         if (stream) {
           // A fixed path, so a retry overwrites this upload (#264).
-          const path = datasetStoragePath(historyId, galaxyDatasetId, galaxyDataset.name)
+          const path = datasetStoragePath(historyId, galaxyDataset.uuid, galaxyDataset.name)
           // The upload reads the download as its body, and answers only its
           // own failure ("fetch failed") when the download fails under it.
           // The download's error says why — a body that sent nothing past

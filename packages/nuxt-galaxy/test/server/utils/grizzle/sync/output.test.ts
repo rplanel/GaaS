@@ -214,7 +214,7 @@ describe('syncOutputDatasetEffect', () => {
 
     expect(mockStorageUpload).toHaveBeenCalled()
     // The path the sync asked for, not the mock's echo (!269, R1).
-    expect(mockStorageUpload.mock.calls[0]![1]).toBe('23/gdid/terminal.txt')
+    expect(mockStorageUpload.mock.calls[0]![1]).toBe('23/dataset-uuid-1/terminal.txt')
 
     const calls = (supabase as any).__calls
     expect(calls.insert).toBeUndefined()
@@ -404,7 +404,7 @@ describe('syncOutputDatasetEffect', () => {
 
     expect(mockStorageUpload).toHaveBeenCalledTimes(1)
     // The path the sync asked for, not the mock's echo (!269, R1).
-    expect(mockStorageUpload.mock.calls[0]![1]).toBe('7/gdid/now-ok.txt')
+    expect(mockStorageUpload.mock.calls[0]![1]).toBe('7/dataset-uuid-1/now-ok.txt')
     const calls = (supabase as any).__calls
     // The storage object's owner is claimed for the dataset's owner, then
     // the dataset row is updated where it stands with the new file.
@@ -540,7 +540,7 @@ describe('syncOutputDatasetEffect', () => {
 
     expect(mockStorageUpload).toHaveBeenCalled()
     // The path the sync asked for, not the mock's echo (!269, R1).
-    expect(mockStorageUpload.mock.calls[0]![1]).toBe(`23/gdid/${terminalDataset.name}`)
+    expect(mockStorageUpload.mock.calls[0]![1]).toBe(`23/dataset-uuid-1/${terminalDataset.name}`)
     expect(supabase.schema('galaxy').from).toHaveBeenCalledWith('datasets')
     expect(supabase.schema('galaxy').from).toHaveBeenCalledWith('analysis_outputs')
 
@@ -679,12 +679,14 @@ describe('syncOutputDatasetEffect', () => {
     })
   })
 
-  it('uploads a terminal-ok output to a path fixed by its history row id and its Galaxy id', async () => {
+  it('uploads a terminal-ok output to a path fixed by its history row id and its Galaxy uuid', async () => {
     // The history row id (31) differs from the analysis id (1) and from the
-    // history's Galaxy id, so a path built from either fails here (!269, R2).
+    // history's Galaxy id (!269, R2), and the dataset's uuid from its Galaxy
+    // id ('gdid', computable from Galaxy's sequential ids, !269 R3), so a path
+    // built from any of them fails here.
     const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
     const layer = createGalaxyLayer('gdid', terminalDataset, createMockStream())
-    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: '31/gdid/terminal.txt' }))
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: '31/dataset-uuid-1/terminal.txt' }))
     const supabase = createMockSupabase({
       existingOutputResult: { data: null, error: null },
       historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
@@ -695,14 +697,14 @@ describe('syncOutputDatasetEffect', () => {
     await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 31, 42, 'owner-uuid-1', supabase, layer))
 
     expect(mockStorageUpload).toHaveBeenCalledTimes(1)
-    expect(mockStorageUpload.mock.calls[0]![1]).toBe('31/gdid/terminal.txt')
+    expect(mockStorageUpload.mock.calls[0]![1]).toBe('31/dataset-uuid-1/terminal.txt')
   })
 
   it('uploads a retried output to the path its interrupted attempt used, so no second file is left (#264)', async () => {
     // The first attempt's upload lands and its dataset row does not: the
     // retry must overwrite that file rather than add one at a new path.
     const terminalDataset = { ...mockGalaxyDataset, state: 'ok' as bt.DatasetState, name: 'terminal.txt' }
-    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: '1/gdid/terminal.txt' }))
+    mockStorageUpload.mockReturnValue(Effect.succeed({ id: 'storage-id', path: '1/dataset-uuid-1/terminal.txt' }))
     const failed = createMockSupabase({
       existingOutputResult: { data: null, error: null },
       historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
