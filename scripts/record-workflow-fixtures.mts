@@ -14,9 +14,11 @@
  *     set -a && . ./playground/.env && set +a
  *     node scripts/record-workflow-fixtures.mts <workflowId> --name <slug>
  *
- * Node 24 strips the types itself, so this has no dependencies and no build
- * step. Keep it that way: only erasable TypeScript syntax (no enums, no
- * parameter properties, no namespaces).
+ * Node 24 strips the types itself, so this, and the one module it imports
+ * (`record-workflow-fixtures/refusedTool.mts`, apart so that its decision is
+ * tested), have no dependencies and no build step. Keep it that way: only
+ * erasable TypeScript syntax (no enums, no parameter properties, no
+ * namespaces).
  *
  * Usage:
  *   node scripts/record-workflow-fixtures.mts <workflowId> [options]
@@ -45,9 +47,11 @@
  *                             find a candidate in the first place.
  */
 
+import type { RefusedTool } from './record-workflow-fixtures/refusedTool.mts'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import { GalaxyRefused, refusedToolOrThrow } from './record-workflow-fixtures/refusedTool.mts'
 
 // ---------------------------------------------------------------- arguments
 
@@ -143,15 +147,6 @@ async function galaxyGet<T>(base: string, key: string | undefined, pathAndQuery:
     throw new GalaxyRefused(response.status, `GET ${pathAndQuery} answered ${response.status}: ${said.slice(0, 400)}`)
   }
   return await response.json() as T
-}
-
-/** A non-2xx answer, carrying its status so a caller can tell a 404 from the rest. */
-class GalaxyRefused extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
 }
 
 // --------------------------------------------------------------- redaction
@@ -365,10 +360,6 @@ interface ServedTool {
   askedVersion: string
   servedVersion: string
 }
-interface RefusedTool {
-  askedVersion: string
-  status: 404
-}
 type RecordedToolAnswer = ServedTool | RefusedTool
 
 /**
@@ -579,18 +570,10 @@ async function main() {
       )
     }
     catch (error) {
-      // A 404 is Galaxy holding no version of the tool at all, which is a
-      // fact about this Galaxy and the one answer the description endpoint
-      // reads as `not_installed` (#109). It is recorded rather than fatal,
-      // so a revision whose tools are not all installed can be recorded.
-      // Anything else — a 503, a network error — says nothing about the
-      // tool, and a fixture that froze it would replay a passing outage as
-      // a fact, so it still stops the recording.
-      if (error instanceof GalaxyRefused && error.status === 404) {
-        tools[k] = { askedVersion: version, status: 404 }
-        continue
-      }
-      throw error
+      // A 404 is recorded; anything else still stops the recording. Why, in
+      // `refusedToolOrThrow`.
+      tools[k] = refusedToolOrThrow(error, version)
+      continue
     }
     const { value, redacted } = options.keepDatasetOptions
       ? { value: tool, redacted: 0 }
