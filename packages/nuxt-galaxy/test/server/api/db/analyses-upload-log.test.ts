@@ -55,6 +55,7 @@ vi.mock('../../../../src/runtime/server/utils/drizzle.js', async (importOriginal
 })
 
 // Nothing reaches Galaxy before the input is read, and the read is what fails.
+// A test that needs Galaxy to answer hands it a layer of its own (#267).
 vi.mock('../../../../src/runtime/server/utils/galaxy.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../src/runtime/server/utils/galaxy')>(),
   useGalaxyLayer: vi.fn(() => Layer.empty),
@@ -210,6 +211,11 @@ describe('post /api/db/analyses, when Galaxy refuses an input\'s upload', () => 
       parameters: {},
       workflowId: 1,
     })
+  })
+
+  // `vi.clearAllMocks` keeps a `mockReturnValue`, so the layer is put back
+  afterEach(() => {
+    vi.mocked(useGalaxyLayer).mockReturnValue(Layer.empty as never)
   })
 
   it('removes the Galaxy history once, through the discard, and answers with the upload\'s failure', async () => {
