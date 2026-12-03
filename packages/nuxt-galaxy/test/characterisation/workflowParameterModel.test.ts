@@ -29,6 +29,7 @@
  * is the independent reading the normaliser is measured against.
  */
 
+import type { GalaxyTool } from 'blendtype'
 import type { WorkflowFixture } from './fixtures'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -658,8 +659,11 @@ describe('what the endpoint says about a tool it cannot serve', () => {
   })
 
   it('marks the two steps that run them, and refuses the submission on both', async () => {
-    // Step 2 runs the ClipKIT Galaxy holds and is in neither: a step is
-    // marked by its own pin, not by its tool id, which two steps share here.
+    // Step 2 runs the ClipKIT Galaxy holds and is in neither. Steps 2 and 3
+    // run one tool at two versions, but a toolshed id ends in its version, so
+    // their tool ids differ too: this recording cannot tell a step marked by
+    // its pin from one marked by its tool id alone. Two steps sharing one id
+    // at two versions is pinned in useGalaxyWorkflowDescription.test.ts.
     const { unavailableByStep, blockingTools } = await descriptionThroughComposable(availability)
     expect(Object.fromEntries(Object.entries(unavailableByStep.value).map(([stepId, tool]) => [stepId, tool.reason])))
       .toEqual({ 3: 'version_mismatch', 4: 'not_installed' })
@@ -732,9 +736,20 @@ describe('the recordings themselves', () => {
     const readme = readFileSync(path.join(FIXTURE_ROOT, 'README.md'), 'utf-8')
       .replace(/\\\n\s*/g, ' ')
       .replace(/\s+/g, ' ')
+    // One command per recording, found by its own `--name`: two recordings
+    // can share a workflow id (`older-revision` and
+    // `conditional-repeat-runtime`), so the id alone could be met on the
+    // other's line (!277 R5). Every flag its manifest's command passed must
+    // be on that line too, `--revision` included.
+    const commands = readme.split('node scripts/').slice(1)
     for (const slug of Object.values(FIXTURES)) {
-      const { live } = loadFixture(slug)
-      expect(readme, slug).toContain(`record-workflow-fixtures.mts ${live.id}`)
+      const { live, manifest } = loadFixture(slug)
+      const own = commands.filter(command => new RegExp(`--name ${slug}(?:\\s|$)`).test(command))
+      expect(own, slug).toHaveLength(1)
+      expect(own[0], slug).toContain(`record-workflow-fixtures.mts ${live.id} `)
+      for (const flag of manifest.command.match(/--\S+(?: (?!--)\S+)?/g) ?? []) {
+        expect(own[0], `${slug} ${flag}`).toContain(flag)
+      }
     }
   })
 
@@ -767,7 +782,7 @@ describe('the recordings themselves', () => {
     }
   })
 
-  it('say so when they were recorded without tools, rather than look like a Galaxy that holds none', () => {
+  it('say so when they were recorded without tools, rather than look like a Galaxy that holds none', async () => {
     // A tool nobody asked about and a tool Galaxy does not hold are told
     // apart by the manifest, not by the answers: these recordings pin tools
     // and hold no answer for any of them, and `toolsRecorded: false` is what
@@ -778,6 +793,11 @@ describe('the recordings themselves', () => {
       expect(fixture.manifest.toolsRecorded, fixture.slug).toBe(false)
       expect(pinnedKeys(fixture).length, fixture.slug).toBeGreaterThan(0)
       expect(fixture.answers, fixture.slug).toEqual({})
+      // What the manifest makes them mean: served as nothing, not as every
+      // tool unreachable (!277 R2).
+      const answer = await describedAnswer(fixture)
+      expect(answer.tools, fixture.slug).toEqual({})
+      expect(answer.unavailable, fixture.slug).toEqual([])
     }
   })
 
@@ -853,7 +873,9 @@ describe('the recordings themselves', () => {
     // blanks them. Nothing in the derived model reads them.
     for (const fixture of [ccqtl, nested, availability]) {
       expect(fixture.manifest.datasetOptionsRedacted).toBe(true)
-      for (const tool of Object.values(fixture.tools)) {
+      // Every definition the recording wrote, the ones served at another
+      // version included, which `tools` leaves out (!277 R6).
+      for (const tool of Object.values(fixture.answers).filter((answer): answer is GalaxyTool => !('status' in answer))) {
         for (const input of tool.inputs) {
           if (input.type === 'data') {
             expect(input.options.hda).toEqual([])

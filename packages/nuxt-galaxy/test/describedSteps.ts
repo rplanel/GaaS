@@ -88,8 +88,18 @@ export async function describedAnswer(fixture: WorkflowFixture): Promise<ReturnT
   if (!fixture.manifest.toolsRecorded) {
     return { steps, inputs, tools: {}, unavailable: [] }
   }
+  // Checked here rather than in the replay: a fetch that fails is folded by
+  // the split into `unreachable`, so a missing answer would be served as an
+  // outage nobody recorded (!277 R1).
+  const pinned = pinnedToolsOfSteps(Object.values(steps))
+  const unanswered = pinned
+    .map(tool => `${tool.toolId}@${tool.toolVersion}`)
+    .filter(key => fixture.answers[key] === undefined)
+  if (unanswered.length > 0) {
+    throw new Error(`${fixture.slug} recorded no answer for ${unanswered.join(', ')}; re-record it`)
+  }
   const resolved = await resolvePinnedToolsEffect(
-    pinnedToolsOfSteps(Object.values(steps)),
+    pinned,
     rememberingNothing,
     `https://${fixture.manifest.instance}`,
   ).pipe(
