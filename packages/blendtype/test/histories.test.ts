@@ -396,8 +396,6 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
         data: { err_msg: `Invalid URL [${srcUrl}] found in src definition.`, err_code: 400008 },
       },
     )
-    // The upload is refused; the history removal that follows it succeeds,
-    // so the failure the caller gets is the upload's own.
     const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
       if (path === 'api/tools/fetch')
         throw refusal
@@ -422,9 +420,36 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
     expect(inspect(error, { depth: 10 })).not.toContain(token)
   })
 
+  // #267. The caller created the history, so removing it is the caller's
+  // call: nuxt-galaxy already does, and a removal here too sent a second one,
+  // whose own failure then replaced the upload's.
+  it('fails with the upload\'s own error and leaves the history alone, even where its removal would fail', async () => {
+    const paths: string[] = []
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw Object.assign(new Error('Galaxy refused the upload'), { statusCode: 400 })
+      throw Object.assign(new Error('Galaxy is down'), { statusCode: 502 })
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'reads.fastq', srcUrl: 'https://example.org/reads.fastq' }).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (!Exit.isFailure(exit))
+      return
+    const error = Cause.squash(exit.cause) as HistoryError
+    expect(error).toBeInstanceOf(HistoryError)
+    expect(error.message).toMatch(/^Error uploading file reads\.fastq: /)
+    expect(error.statusCode).toBe(400)
+    expect(paths).toEqual(['api/tools/fetch'])
+  })
+
   // R5 on !268: a redaction that throws would make the upload die rather than
-  // fail, and skip the history removal that hangs off its failure
-  it('fails with a HistoryError, and removes the history, for a URL whose password does not decode', async () => {
+  // fail
+  it('fails with a HistoryError for a URL whose password does not decode', async () => {
     const srcUrl = 'https://user:pa%zzssword123@example.org/reads.fastq'
     const paths: string[] = []
     const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
@@ -441,13 +466,13 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
 
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(HistoryError)
-    expect(paths).toContain('api/histories/history-id')
+    expect(paths).toEqual(['api/tools/fetch'])
     expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain('pa%zzssword123')
   })
 
   // R10 on !268: a host's own `GalaxyFetch` can reject with an error whose
   // fields are not strings
-  it('fails with a HistoryError, and removes the history, for a caught error with a null stack', async () => {
+  it('fails with a HistoryError for a caught error with a null stack', async () => {
     const srcUrl = 'https://project.supabase.co/storage/v1/object/sign/reads.fastq?token=eyJhbGciOiJIUzI1NiJ9.abcdef0123456789'
     const paths: string[] = []
     const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
@@ -464,7 +489,7 @@ describe('uploadFileToHistoryFromUrlEffect', () => {
 
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(HistoryError)
-    expect(paths).toContain('api/histories/history-id')
+    expect(paths).toEqual(['api/tools/fetch'])
   })
 })
 
@@ -597,6 +622,38 @@ describe('uploadFileToHistoryFromBufferEffect', () => {
     // The mock's success fires after its 10 ms timer, armed before the effect
     // ran, so the span is a few milliseconds — but never zero.
     expect((event.galaxy as { upload: { durationMs: number } }).upload.durationMs).toBeGreaterThan(0)
+  })
+
+  // #267, as for the URL upload: the history is the caller's to remove
+  it('fails with the upload\'s own error and leaves the history alone, even where its removal would fail', async () => {
+    mockUrl = 'https://galaxy.example.com/api/upload/resumable_upload/session-abc123'
+    setTimeout(() => mockUploadInstance?.triggerSuccess(), 10)
+    const paths: string[] = []
+    const layer = Layer.succeed(GalaxyFetch, (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw Object.assign(new Error('Galaxy refused the upload'), { statusCode: 400 })
+      throw Object.assign(new Error('Galaxy is down'), { statusCode: 502 })
+    }) as never)
+
+    const exit = await uploadFileToHistoryFromBufferEffect({
+      historyId: 'history-id',
+      name: 'reads.fastq',
+      buffer: Buffer.from('ACGTACGT'),
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provide(makeConfigLayer({ apiKey: 'secret-api-key-0123', url: 'https://galaxy.example.com' })),
+      Effect.runPromiseExit,
+    )
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (!Exit.isFailure(exit))
+      return
+    const error = Cause.squash(exit.cause) as HistoryError
+    expect(error).toBeInstanceOf(HistoryError)
+    expect(error.message).toMatch(/^Error uploading file reads\.fastq: /)
+    expect(error.statusCode).toBe(400)
+    expect(paths).toEqual(['api/tools/fetch'])
   })
 
   it('logs the retries and the status an upload gave up on, and not Galaxy\'s response body (!257 R2, R3)', async () => {
