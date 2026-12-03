@@ -24,13 +24,21 @@ import type { StateLook } from './stateLook'
 import { uiColorVar } from './stateLook'
 
 /**
- * The glossary's eight, plus the absence of any.
+ * The glossary's eight, plus the absence of any, plus one mark that is not
+ * a state at all.
  *
  * `unmarked` is not a step state: it is a step that **runs no job of its
  * own** — an input step, or a subworkflow step, whose jobs are the jobs of
  * the steps inside it and are recorded against its index (#119). The
  * glossary says such a step is drawn without a state rather than as Not
  * started, and that is what this member is for.
+ *
+ * `cannotRun` is not a step state either: nothing has run. It is what the
+ * Start form's graph marks on a step that would refuse the submission (#91,
+ * Q10) — a tool Galaxy does not hold at its pinned version, a required
+ * dataset parameter nothing feeds on a release that refuses one, or an input
+ * with no dataset chosen. It lives here because the canvas draws one kind
+ * of mark (Q2'), and no job ever produces it.
  */
 export type StepState
   = | 'unmarked'
@@ -42,15 +50,16 @@ export type StepState
     | 'succeeded'
     | 'failed'
     | 'cancelled'
+    | 'cannotRun'
 
 /**
- * The states a **job** can put a step in: every one except the two that no
+ * The states a **job** can put a step in: every one except the three that no
  * job produces.
  *
  * Named because looking a job state's drawing up has to find one, and these
  * are exactly the members whose drawing is not `null`.
  */
-export type JobStepState = Exclude<StepState, 'unmarked' | 'notStarted'>
+export type JobStepState = Exclude<StepState, 'unmarked' | 'notStarted' | 'cannotRun'>
 
 /** Galaxy's fifteen job states, as the glossary's eight. */
 const JOB_STEP_STATE = {
@@ -118,6 +127,13 @@ const STEP_STATES = {
     icon: 'i-mdi:cancel',
     color: 'neutral',
   },
+  // The words of the Start form's own refusal, "This version cannot be
+  // run", so the node and the alert above Run say one thing.
+  cannotRun: {
+    word: 'Cannot run',
+    icon: 'i-lucide:octagon-x',
+    color: 'error',
+  },
 } as const satisfies Record<StepState, StateLook | null>
 
 /**
@@ -129,6 +145,9 @@ const STEP_STATES = {
  * elements did not run is not a step that ran.
  */
 export const STEP_STATE_RANK = {
+  // Never mixed with a job's state, since no job produces it; first so a
+  // refusal is never outranked if one ever is.
+  cannotRun: 8,
   failed: 7,
   paused: 6,
   running: 5,

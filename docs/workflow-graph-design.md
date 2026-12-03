@@ -7,9 +7,9 @@ both still wait on an explicit ask.
 
 Goal: draw a Galaxy workflow as a graph (Vue Flow), used for two things — to
 **invoke** a workflow with per-step parameters, and to **follow** a running
-invocation. Prototypes live at `playground/app/pages/test/workflow-graph.vue`
-(panel beside the canvas — preferred) and `workflow-graph-in-node.vue` (forms
-inside the nodes — rejected, see below).
+invocation. Two playground prototypes settled the layout — a panel beside the
+canvas, preferred, over forms inside the nodes, rejected (see below) — and
+were deleted by #91 once the Start form drew the real graph.
 
 Verification provenance: `galaxyproject/galaxy@release_26.1` source and
 `https://usegalaxy.eu/openapi.json` (reports Galaxy API 26.1.2.dev0), against
@@ -492,6 +492,32 @@ on later releases, and what the form does about it.
   refused, and from 24.2 Galaxy refuses it after the upload. That follows Q10
   — refuse only what is known — and the step is already marked as
   un-editable.
+
+### Q1, Q2' and Q10 on the Start form (#91)
+
+The Start form opens on the graph, with a switch back to the list it had
+before. Both edit one parameter model and submit through one Run, so what is
+sent cannot depend on the view; a test submits the same choices from each
+and compares the bodies. A step's parameter panel is written once
+(`createReusableTemplate`) and rendered in the accordion or in the graph's
+`#detail` slot, which is a slideover below `lg` as in follow mode (Q9).
+
+The marks are `startMarks`, the Start form's counterpart of `stepMarks`. They
+mark a step **Cannot run** for exactly three things, all read from verdicts
+the form already disables Run by: a tool in `blockingTools`, a step whose
+unconnected inputs `unconnectedInputsRefuseInvocation` says refuse, and an
+input with no dataset chosen, which the form's own schema refuses. An
+unreachable tool or an optional unconnected input is named in the alerts and
+in the step's panel, not on a node. `cannotRun` sits in `StepState` beside
+`unmarked`, as a mark that is not a step state, because the canvas draws one
+kind of mark.
+
+Dataset pickers stay above the graph, where the form renders an input's
+error. Selecting an input node says which dataset is chosen, rather than
+offering a second picker for the same value. The two playground prototypes,
+`/test/workflow-graph` and `/test/workflow-graph-in-node`, are deleted with
+their components, and so are the graph dependencies only they gave the
+playground.
 
 ### Verdict on the refactor
 

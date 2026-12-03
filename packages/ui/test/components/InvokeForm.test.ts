@@ -8,8 +8,24 @@ import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-uti
 
 import { useQuery, useQueryCache } from '@pinia/colada'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { aStep } from '../../../nuxt-galaxy/test/describedSteps'
 import InvokeForm from '../../app/components/galaxy/workflow/InvokeForm.vue'
+
+/**
+ * Which side of the small-screen breakpoint the graph's panel is on (#91):
+ * beside the canvas unless a test says otherwise, as on the desktop
+ * happy-dom's window is.
+ */
+const isSmallDesktopOrMobile = ref(false)
+
+vi.mock('../../app/composables/useDefinedBreakpoints', () => ({
+  useDefinedBreakpoints: () => ({
+    isMobile: ref(false),
+    isSmallDesktopOrMobile,
+    isDesktop: ref(true),
+  }),
+}))
 
 /** The status the analyses endpoint refuses the next submission with. */
 let refuseWith: number | null = null
@@ -423,11 +439,27 @@ const OtherLists = defineComponent({
  * the wrapper, while the stored datamap arrives through the same form state
  * a selection writes to.
  */
-async function mountForm({ analysisId }: { analysisId?: number } = {}) {
-  return mountSuspended({
+async function mountForm({ analysisId, view = 'list' }: { analysisId?: number, view?: 'graph' | 'list' } = {}) {
+  const form = await mountSuspended({
     components: { UApp, InvokeForm },
     template: `<UApp><InvokeForm :workflow-id="1" ${analysisId === undefined ? '' : `:analysis-id="${analysisId}"`} /></UApp>`,
   })
+  // The form opens on the graph (#91). Every suite written against the list
+  // before it switches to the list first, as a reader does.
+  if (view === 'list') {
+    await showParametersAs(form, 'list')
+  }
+  return form
+}
+
+/** Switch the parameters between the graph and the list, by the switch a reader presses. */
+async function showParametersAs(form: Awaited<ReturnType<typeof mountSuspended>>, view: 'graph' | 'list') {
+  const button = form.find(`[data-testid="parameters-view-${view}"]`)
+  if (!button.exists()) {
+    throw new Error(`the form offers no ${view} view of its parameters`)
+  }
+  await button.trigger('click')
+  await nextTick()
 }
 
 /** The field an input's selector and its error are rendered in. */
@@ -1689,5 +1721,287 @@ describe('a dataset input nothing feeds, by Galaxy release', () => {
     await vi.waitFor(() => {
       expect(requestsMade).toBe(1)
     })
+  })
+})
+
+/**
+ * #91. The form opens on the graph: the canvas that follows an analysis,
+ * handed the Start form's marks (Q2'), with each step's parameters in the
+ * panel beside it. What is sent does not change, only how it is gathered.
+ */
+describe('starting an analysis from the graph', () => {
+  /** An input step of the workflow, as the description serves one. */
+  function anInputStep(id: number): DescribedStep {
+    return aStep(id, { type: 'data_input', label: `Input ${id}`, tool_id: null, tool_version: null, tool_inputs: {} })
+  }
+
+  function node(form: Awaited<ReturnType<typeof mountForm>>, stepId: string) {
+    return form.find(`[data-testid="workflow-node-${stepId}"]`)
+  }
+
+  async function selectNode(form: Awaited<ReturnType<typeof mountForm>>, stepId: string) {
+    const found = await vi.waitFor(() => {
+      const candidate = form.find(`.vue-flow__node[data-id="${stepId}"]`)
+      expect(candidate.exists(), `step ${stepId} is on the canvas`).toBe(true)
+      return candidate
+    })
+    await found.trigger('click')
+    await nextTick()
+  }
+
+  function detail(form: Awaited<ReturnType<typeof mountForm>>) {
+    return form.find('[data-testid="graph-detail-panel"]')
+  }
+
+  /**
+   * The form on the graph, unmounted when the test ends. Left mounted, a form
+   * with a step selected opens its own slideover the moment a later test
+   * moves the shared breakpoint below `lg`, and that test reads the wrong
+   * dialog.
+   */
+  async function mountGraph() {
+    const form = await mountForm({ view: 'graph' })
+    onTestFinished(() => form.unmount())
+    return form
+  }
+
+  /** Choose the dataset, set TOOL_B's one parameter to 42, and press Run, in `view`. */
+  async function startIn(view: 'graph' | 'list') {
+    const form = await mountForm({ view })
+    await inputFieldOf(form, '0')
+    await choose(form, '0', DATASETS[0]!)
+    if (view === 'graph') {
+      await selectNode(form, '2')
+    }
+    else {
+      await parametersShownFor(form, TOOL_B)
+    }
+    const widget = await vi.waitFor(() => {
+      const found = form
+        .findAllComponents({ name: 'GalaxyIntegerToolParameter' })
+        .find(candidate => candidate.props('name') === TOOL_B.parameter)
+      expect(found, `the widget for ${TOOL_B.parameter} is rendered`).toBeDefined()
+      return found!
+    })
+    widget.vm.$emit('update:modelValue', 42)
+    await nextTick()
+    const before = requestsMade
+    await submit(form)
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(before + 1)
+    })
+    form.unmount()
+    return lastBody
+  }
+
+  it('opens on the graph, with a node for every step', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    workflowSteps = { 0: anInputStep(0), 1: aToolStep(1, TOOL_A) }
+    const form = await mountGraph()
+
+    await vi.waitFor(() => {
+      expect(node(form, '0').exists()).toBe(true)
+      expect(node(form, '1').exists()).toBe(true)
+    })
+    // The list is not rendered beside it: one view at a time.
+    expect(form.findAllComponents({ name: 'UAccordion' })).toHaveLength(0)
+  })
+
+  it('marks only the steps that would refuse the submission', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    workflowSteps = { 0: anInputStep(0), 1: aToolStep(1, TOOL_A), 2: aToolStep(2, TOOL_B) }
+    unavailableTools = [
+      { toolId: TOOL_A.id, toolVersion: TOOL_A.version, reason: 'not_installed' },
+      { toolId: TOOL_B.id, toolVersion: TOOL_B.version, reason: 'unreachable' },
+    ]
+    const form = await mountGraph()
+
+    await vi.waitFor(() => {
+      expect(node(form, '1').attributes('data-state')).toBe('cannotRun')
+    })
+    // The input has no dataset yet, which refuses as surely as a missing tool.
+    expect(node(form, '0').attributes('data-state')).toBe('cannotRun')
+    // Merely unreachable: Galaxy may be back by the time the reader submits.
+    expect(node(form, '2').attributes('data-state')).toBe('unmarked')
+    expect(form.find('[data-testid="node-mark-1"]').attributes('aria-label')).toBe('Cannot run')
+    // And named before submit, beside Run, whichever view is shown.
+    expect(form.find('[data-testid="blocking-tools"]').text()).toContain(TOOL_A.id)
+
+    await choose(form, '0', DATASETS[0]!)
+    await vi.waitFor(() => {
+      expect(node(form, '0').attributes('data-state')).toBe('unmarked')
+    })
+  })
+
+  // !275 R2: the release reaches the marks, so the node and the disabled Run
+  // agree about a required dataset parameter nothing feeds.
+  it.each([
+    ['24.2', 'cannotRun'],
+    ['22.05', 'unmarked'],
+  ])('on Galaxy %s draws a required dataset parameter nothing feeds as %s', async (release, state) => {
+    const requiresData: AToolStep = {
+      ...TOOL_A,
+      dataParameter: { name: 'sequence', label: 'Replicon file', optional: false },
+    }
+    galaxyRelease = release
+    workflowSteps = { 2: aToolStep(2, requiresData) }
+    servedTools = [requiresData]
+    const form = await mountGraph()
+
+    await vi.waitFor(() => {
+      const [entry] = queryCache!.getEntries({ key: [...GALAXY_INSTANCE_QUERY_KEYS.root] })
+      expect(entry?.state.value.status, 'the release query has settled').toBe('success')
+      expect(node(form, '2').exists()).toBe(true)
+    })
+    await nextTick()
+
+    expect(node(form, '2').attributes('data-state')).toBe(state)
+  })
+
+  // !275 R1: a nested step's index collides with a root step's, and the form
+  // gives a step inside a subworkflow nothing to fill — so drilling in must
+  // not offer the root step of the same index's parameters under its name.
+  it('offers no parameters for a step inside a subworkflow', async () => {
+    workflowSteps = {
+      1: aToolStep(1, TOOL_A),
+      2: aStep(2, {
+        type: 'subworkflow',
+        label: 'Inner',
+        tool_id: null,
+        tool_version: null,
+        tool_inputs: {},
+        subworkflow: { name: 'Inner', steps: { 1: aToolStep(1, TOOL_B) } },
+      }),
+    }
+    const form = await mountGraph()
+
+    // The control: at the root, step 1 is TOOL_A's and offers its parameter.
+    await selectNode(form, '1')
+    await vi.waitFor(() => {
+      expect(detail(form).text()).toContain(TOOL_A.parameterLabel)
+    })
+
+    await form.find('[data-testid="open-subworkflow-2"]').trigger('click')
+    await nextTick()
+    await selectNode(form, '1')
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="graph-step-nested"]').exists(), 'the nested step is selected').toBe(true)
+    })
+
+    expect(detail(form).text()).not.toContain(TOOL_A.parameterLabel)
+  })
+
+  it('opens the selected step\'s parameters in the panel, and only that step\'s', async () => {
+    workflowSteps = { 0: aToolStep(0, TOOL_A), 1: aToolStep(1, TOOL_B) }
+    const form = await mountGraph()
+
+    await selectNode(form, '1')
+
+    await vi.waitFor(() => {
+      expect(detail(form).text()).toContain(TOOL_B.parameterLabel)
+    })
+    expect(detail(form).text()).not.toContain(TOOL_A.parameterLabel)
+  })
+
+  it('says an input step\'s dataset is chosen above, and which one once it is', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    workflowSteps = { 0: anInputStep(0), 1: aToolStep(1, TOOL_A) }
+    const form = await mountGraph()
+
+    await selectNode(form, '0')
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="graph-input-dataset"]').text()).toContain('No dataset chosen')
+    })
+
+    await choose(form, '0', DATASETS[1]!)
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="graph-input-dataset"]').text()).toContain(DATASETS[1]!.dataset_name)
+    })
+  })
+
+  it('submits what the list submits for the same choices and the same edit', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    workflowSteps = { 0: anInputStep(0), 1: aToolStep(1, TOOL_A), 2: aToolStep(2, TOOL_B) }
+
+    const fromList = await startIn('list')
+    await forgetCachedAnswers()
+    const fromGraph = await startIn('graph')
+
+    expect(fromGraph).toEqual(fromList)
+    expect(JSON.stringify(fromGraph)).toContain('42')
+  })
+
+  it('keeps an edit made on the graph when the reader switches to the list, and sends it', async () => {
+    workflowSteps = { 0: aToolStep(0, TOOL_A), 1: aToolStep(1, TOOL_B) }
+    const form = await mountGraph()
+    await selectNode(form, '1')
+    const onGraph = await vi.waitFor(() => {
+      const found = form
+        .findAllComponents({ name: 'GalaxyIntegerToolParameter' })
+        .find(candidate => candidate.props('name') === TOOL_B.parameter)
+      expect(found, 'the widget is in the panel').toBeDefined()
+      return found!
+    })
+    onGraph.vm.$emit('update:modelValue', 42)
+    await nextTick()
+
+    await showParametersAs(form, 'list')
+    await parametersShownFor(form, TOOL_B)
+    const inList = await vi.waitFor(() => {
+      const found = form
+        .findAllComponents({ name: 'GalaxyIntegerToolParameter' })
+        .find(candidate => candidate.props('name') === TOOL_B.parameter)
+      expect(found, 'the widget is in the list').toBeDefined()
+      return found!
+    })
+    expect(inList.props('modelValue')).toBe(42)
+
+    await submit(form)
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(JSON.stringify(lastBody?.parameters)).toContain('42')
+  })
+
+  it('opens the selected step\'s parameters in a slideover below the small-screen breakpoint', async () => {
+    isSmallDesktopOrMobile.value = true
+    workflowSteps = { 0: aToolStep(0, TOOL_A), 1: aToolStep(1, TOOL_B) }
+    const form = await mountSuspended({
+      components: { UApp, InvokeForm },
+      template: '<UApp><InvokeForm :workflow-id="1" /></UApp>',
+    }, { attachTo: document.body })
+    // Unmounting takes the slideover with it. The body is not emptied: the
+    // forms the earlier tests mounted are still alive and portal into it,
+    // and pulling their targets out from under them surfaces as an
+    // unhandled rejection ("reading 'nextSibling'") in a later test.
+    onTestFinished(async () => {
+      form.unmount()
+      await nextTick()
+      isSmallDesktopOrMobile.value = false
+    })
+
+    await selectNode(form, '1')
+
+    expect(detail(form).exists(), 'no column beside the canvas').toBe(false)
+    await vi.waitFor(() => {
+      const dialog = document.body.querySelector('[role="dialog"]')
+      expect(dialog, 'the slideover opened').not.toBeNull()
+      expect(dialog!.textContent).toContain(TOOL_B.parameterLabel)
+    })
+  })
+
+  it('does not submit when the canvas\'s own controls are pressed', async () => {
+    workflowSteps = { 0: aToolStep(0, TOOL_A) }
+    const form = await mountGraph()
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="graph-fit"]').exists()).toBe(true)
+    })
+    await form.find('input[name="name"]').setValue('My analysis')
+
+    await form.find('[data-testid="graph-fit"]').trigger('click')
+    await form.find('[data-testid="graph-direction"]').trigger('click')
+    await nextTick()
+
+    expect(requestsMade).toBe(0)
   })
 })

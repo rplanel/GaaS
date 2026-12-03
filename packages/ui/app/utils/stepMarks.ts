@@ -57,7 +57,11 @@ export type MarkableJob = Pick<JobRow, 'step_id' | 'state'>
 
 /** One step's jobs, as the canvas and the panel beside it read them. */
 export interface StepMark {
-  /** `CONTEXT.md`'s Step state, or `unmarked` for a step that runs no job. */
+  /**
+   * `CONTEXT.md`'s Step state, `unmarked` for a step that runs no job, or —
+   * on the Start form's graph only — `cannotRun` for a step that would refuse
+   * the submission (`startMarks`, #91). Neither of the last two is a step state.
+   */
   readonly state: StepState
   /**
    * Whether an edge leaving this step animates.
@@ -123,6 +127,7 @@ const BADGE_ORDER = {
   queued: 6,
   notStarted: 7,
   unmarked: 8,
+  cannotRun: 9,
 } as const satisfies Record<StepState, number>
 
 /**

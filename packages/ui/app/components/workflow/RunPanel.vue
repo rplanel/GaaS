@@ -18,7 +18,11 @@ const emits = defineEmits(['close'])
     </UDashboardNavbar>
     <GalaxyServiceGuard>
       <div class="flex flex-col sm:flex-row justify-between gap-1 p-4 sm:px-6 border-b border-(--ui-border)">
-        <div class="flex items-start gap-4 sm:my-1.5">
+        <!--
+          The whole width, not the form's own: the workflow's graph (#91) has
+          no width of its own, and shrink-wrapped it draws as a sliver.
+        -->
+        <div class="flex-1 min-w-0 sm:my-1.5">
           <GalaxyWorkflowInvokeForm v-if="workflowId" :workflow-id="workflowId" :analysis-id="analysisId" />
         </div>
       </div>
