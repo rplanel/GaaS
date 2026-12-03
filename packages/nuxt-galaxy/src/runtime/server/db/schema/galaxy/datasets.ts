@@ -29,6 +29,10 @@ import { tags } from './tags'
 export interface GalaxyDatasetMetadata {
   extension: string
   data_lines?: number
+  /** Galaxy's `metadata_column_types`, as Galaxy sent it; absent when Galaxy sent none. */
+  column_types?: string[]
+  /** Galaxy's `metadata_column_names`, as Galaxy sent it; absent when Galaxy sent none. */
+  column_names?: string[]
   misc_blurb?: string
   peek?: string
 }
