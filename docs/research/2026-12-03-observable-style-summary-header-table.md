@@ -2,14 +2,15 @@
 
 Research note, 2026-12-03, for #233. It is read-only groundwork for the grilling the issue asks for, so nothing here is decided.
 
-**The question.** `@gaas/ui` should have one reusable table whose column headers each draw a small plot of their column (a histogram for numbers, value-count bars for categories). Brushing or clicking a plot filters the table, and every other header redraws against the rows that the other filters leave. The maintainer's reference is Observable's data table cell, through the notebook [@tomlarkworthy/data-cell](https://observablehq.com/@tomlarkworthy/data-cell). The glossary (`CONTEXT.md`) has no word for this component yet, so this note calls it **the summary-header table**. Choosing its name is one of the open questions.
+**The question.** `@gaas/ui` should have one reusable table whose column headers each draw a small plot of their column (a histogram for numbers, value-count bars for categories). Brushing or clicking a plot filters the table, and every other header redraws against the rows that the other filters leave. The maintainer's reference is Observable's data table cell, through the notebook [@tomlarkworthy/data-cell](https://observablehq.com/@tomlarkworthy/data-cell). The glossary (`CONTEXT.md`) has no word for this component yet, so this note calls it **the summary-header table**. The earlier note calls the same component the "explorer table". Choosing its name is one of the open questions.
 
-**What this pass adds.** The earlier note, [`docs/design/explorer-table-research.md`](../design/explorer-table-research.md) (2026-11-06, uncommitted), already covers four things: the two in-repo prototypes, Mosaic 0.26 (Selections, `vg.table`, connectors, DuckDB-WASM weight, SSR, licence, churn), a first look at Observable's hosted cell, `@observablehq/inputs` and Plot, and short notes on Perspective, TanStack Table, AG Grid and Glide. This note does not repeat those. It adds:
+**What this pass adds.** The earlier note, [`docs/design/explorer-table-research.md`](../design/explorer-table-research.md) (2026-11-06), already covers four things: the two in-repo prototypes, Mosaic 0.26 (Selections, `vg.table`, connectors, DuckDB-WASM weight, SSR, licence, churn), a first look at Observable's hosted cell, `@observablehq/inputs` and Plot, and short notes on Perspective, TanStack Table, AG Grid and Glide. This note does not repeat those. It adds:
 
 1. the named notebook, read cell by cell;
 2. Observable's own summary-chart behaviour, from first-party docs, and which part of its code is open;
 3. other open implementations of the pattern, with quak first;
-4. a mapping from each behaviour of the reference to the prototypes and to the open sources.
+4. a mapping from each behaviour of the reference to the prototypes and to the open sources;
+5. what GaaS and Galaxy record about the size of the tables GaaS would feed the component, and how that size could be measured (section 6). No size was measured.
 
 **Citation conventions.**
 
@@ -25,6 +26,10 @@ Research note, 2026-12-03, for #233. It is read-only groundwork for the grilling
   | `observablehq/framework` | `85e843e` | 2026-05-15 |
   | `uwdata/mosaic` | `759471b` | 2026-12-02 (0.35.1) |
   | `buckaroo-data/buckaroo` | `f6fbe55` | 2026-10-21 |
+  | `galaxyproject/galaxy` | `fe50ef4` | 2026-10-21 (head of `release_26.1`) |
+  | `galaxyproject/galaxy` | `3e511c1` | 2024-09-20 (head of `release_22.05`) |
+
+  Galaxy is the exception: it was read from an existing full clone of its GitHub upstream, at the heads of the two release branches above, and not run.
 
 - Observable notebooks are cited as `notebook@version:line`, a line in the compiled module that `https://api.observablehq.com/@owner/slug.js?v=4` served on 2026-12-03. Their metadata (licence, dates) comes from `https://api.observablehq.com/document/@owner/slug`, fetched the same day.
 - Registry facts come from `npm view` and the PyPI and JSR JSON APIs, all queried on 2026-12-03.
@@ -267,16 +272,18 @@ Sources by column:
 - **Mosaic proto:** `packages/ui/app/components/plot/Table.vue` and its headers.
 - **Meili proto:** `packages/ui/app/components/meili/index/DataTable.vue` and its headers.
 
+In the table, GaaS component paths are relative to `packages/ui/app/components/`, `composables/…` paths to `packages/ui/app/`, and a bare `:line` in the data-cell column is a line of the notebook's compiled module (section 1).
+
 | Behaviour | Observable cell (docs) | data-cell port | Mosaic proto | Meili proto | Open reference to read |
 |---|---|---|---|---|---|
 | Numeric header plot | Histogram, bin rule undocumented | ≤ 10 equal-width bins (`:679`) | `vg.bin` default 25 steps, grey total behind coloured filtered (`plot/table/header/Histogram.vue:42-61`) | **None**: min/max from `facetStats` driving a `USlider` (`meili/index/filter/plot/ContinuousBuilder.vue:83-101,197`) | quak `Histogram.ts` + `CrossfilterHistogramPlot.ts` (18 steps, total/filtered layers, null bin) |
-| Categorical header plot | One segmented horizontal bar, "N categories" | Top 5 + `other` + `<empty>` segments (`:693`, `:731-733`) | Plot `barX`, filtered share drawn as a gradient inside each bar (`plot/table/header/Category.vue:255-290`, `:341`) | Stacked `barX` of facet hits (`meili/.../CategoryBuilder.vue:214-240`), paged with prev/next | quak `ValueCountsPlot.ts` |
-| Long tail | Undocumented | Fixed top 5, rest → `other`, not clickable | Top 10, then any value ≥ 2.1 %, rest → "Other" (`Category.vue:206-238`; `composables/useFrequencyPartition.ts:10-30`) | Same partition, rest → "Aggregate" (`CategoryBuilder.vue:117-141`), plus facet paging | quak: top 20 + a striped tail segment whose values stay individually selectable; Buckaroo: top 7 + longtail + unique |
+| Categorical header plot | One segmented horizontal bar, "N categories" | Top 5 + `other` + `<empty>` segments (`:693`, `:731-733`) | Plot `barX`, filtered share drawn as a gradient inside each bar (`plot/table/header/Category.vue:255-290`, `:341`) | Stacked `barX` of facet hits (`meili/index/filter/plot/CategoryBuilder.vue:214-240`), paged with prev/next | quak `ValueCountsPlot.ts` |
+| Long tail | Undocumented | Fixed top 5, rest → `other`, not clickable | Top 10, then any value ≥ 2.1 %, rest → "Other" (`Category.vue:206-238`; `composables/useFrequencyPartition.ts:10-30`) | Top 15, then any value ≥ 1.5 %, rest → "Aggregate" (`meili/index/filter/plot/CategoryBuilder.vue:38`, `:117-141`; `Categorical.vue:55-65` overrides neither), plus facet paging | quak: top 20 + a striped tail segment whose values stay individually selectable; Buckaroo: top 7 + longtail + unique |
 | Mostly unique columns | "Descriptive message" for text-like columns | "N unique values" text when all distinct and > 10 (`:727-729`) | Not handled | Not handled | quak folds count-1 values into a "unique" segment |
-| Null / invalid | ∅ bar for invalid values (incl. NaN), clickable | Missing vs invalid counted separately; `<empty>` segment for categories only, no null bar in histograms | No explicit handling found | No explicit handling found | quak: SQL NULL as ∅ bin and "null" segment, both selectable |
+| Null / invalid | ∅ bar for invalid values (incl. NaN), clickable | Missing vs invalid counted separately; `<empty>` segment for categories only, no null bar in histograms | Handled, but wrongly (read, not run): clicking an empty-string segment clears the selection (`plot/table/header/Category.vue:386-405`), and a NULL category becomes the string `'null'` (`:410-414`), which matches no NULL row | No explicit handling found | quak: SQL NULL as ∅ bin and "null" segment, both selectable |
 | Brush a range | Yes, resizable and draggable | **No**; clicking a bin adds `gte`/`lt` | `vg.intervalX` (`Histogram.vue:79`) | Slider | quak `Interval1D` (`Histogram.ts:63-68`) |
 | Click a category | Cmd/Ctrl-click selects; Save → filter | Click → `eq` chip | `clausePoint` toggle (`Category.vue:386-428`) | Facet filter | quak `clausePoint` incl. NULL (`ValueCounts.ts:91-96`) |
-| Other headers redraw | **Unverified** | Yes, but over all filters including the column's own (`:452`) | Depends on the Selection passed in. `playground/app/pages/test/mosaic.vue:189` uses `Selection.crossfilter()` (own clause excluded); `meili-with-mosaic.vue:28-29` uses `Selection.intersect` (own clause included) | Meilisearch facet counts under the query and filters (earlier note) | quak: one `Selection.crossfilter()` (`DataTable.ts:118`) |
+| Other headers redraw | **Unverified** | Yes, but over all filters including the column's own (`:452`) | Depends on the Selection passed in. `playground/app/pages/test/mosaic.vue:189` uses `Selection.crossfilter()` (own clause excluded); `meili-with-mosaic.vue:28-29` uses `Selection.intersect` (own clause included) | Yes, but over all filters including the column's own: a header's `addFilter` reaches its own facet search (`meili/index/DataTable.vue:71`, `:112-119`, `:138`; `meili/index/filter/plot/CategoryBuilder.vue:59-90`) | quak: one `Selection.crossfilter()` (`DataTable.ts:118`) |
 | Hover readout | "n rows of the total, or p%" + value or range | "n rows (p%)" + label (`:750-761`) | "value: count (percent)" (`Category.vue:375-385`); histogram shows a range via `PlotRange` | Pointer label on bars (`CategoryBuilder.vue:222-240`) | quak "N rows (pct)" (`ValueCountsPlot.ts:80-100`) |
 | Row hover → mark highlight | Yes | Yes (`:487-492`, `:762`) | No | No | data-cell (no licence: read only); quak does not do it |
 | Filter state as editable list | Filter rows + Save from selection | Chips + builder, JSON state (`applyState`) | Selection only | Filter builder | stdlib's operation format (ISC) |
@@ -296,29 +303,58 @@ Sources by column:
 | Cross-filter semantics | Unverified | Summaries of the filtered rows (own column included) | n/a | Crossfilter (own clause excluded) | n/a |
 | Latest release | n/a | Notebook @68, 2026-12-02 | Notebook @1948, 2022-12-21 | 0.3.5, 2026-04-16 (PyPI, JSR) | 0.15.11, 2026-10-21 (PyPI, npm) |
 
-## 6. Open questions for the grilling
+## 6. How large the tables get
+
+#233 lists this under "To research" as the item that decides where the data lives and is queried. **No size was measured here.** GaaS has no production deployment, only throwaway development environments (`AGENTS.md:12`), so its own database holds no real analyses to count, and this pass queried no Galaxy server. The only figure in either note, the earlier note's "~10k rows" comparison row, has no source. What follows is what GaaS and Galaxy record about a dataset's size today, which fixes how a size could be measured, and where those records fall short.
+
+### 6.1 What GaaS records and does today
+
+- **A line count, sometimes.** Each dataset row keeps Galaxy's metadata in a `galaxy_metadata` JSONB column whose type has an optional `data_lines` (`packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/datasets.ts:29-34`, `:51`). The sync copies it from Galaxy's `metadata_data_lines`, falling back to `0` when Galaxy sends none (`packages/nuxt-galaxy/src/runtime/server/utils/grizzle/sync/output.ts:295`, `:389`; `packages/nuxt-galaxy/src/runtime/server/utils/grizzle/datasets/input.ts:87`). A dataset uploaded from the Datasets page is stored with `data_lines: 0` (`packages/nuxt-galaxy/src/runtime/server/utils/grizzle/datasets.ts:177-181`). So a stored `0` means either "no lines" or "not known". The analysis page shows the value as "N lines" when it is not zero (`packages/ui/app/components/galaxy/analysis/IoDataset.vue:28`, `:89-90`).
+- **No record count for a FASTA.** GaaS keeps `data_lines` but not Galaxy's `sequences`: neither the `galaxy_metadata` type nor blendtype's `GalaxyDataset` has it (`datasets.ts:29-34`; `packages/blendtype/src/types/dataset.ts:1189-1211`). For a FASTA, `data_lines` counts header and sequence lines together (6.2), so it is not the number of records #60 would list.
+- **A byte size.** The sync streams every output from Galaxy into Supabase Storage (`output.ts:189`, `:232`), and the analysis page reads each stored object's `metadata.size` to show it (`packages/ui/app/components/galaxy/analysis/IoDatasetsList.vue:18-32`).
+- **No row or byte cap in GaaS's code.** A search of `packages/nuxt-galaxy/src`, `packages/ui/app` and `packages/blendtype/src` for size and row limits found none. The one byte ceiling in the repository is the local Supabase CLI's storage setting, `file_size_limit = "50MB"` (`packages/nuxt-galaxy/supabase/config.toml:99-102`); the two buckets are created without a limit of their own (`packages/nuxt-galaxy/src/runtime/server/db/migrations/20260206115542_buckets/migration.sql:3-10`). The upload form turns an HTTP 413 into "File is too large. Please upload a smaller file." (`packages/ui/app/components/dataset/upload.vue:40-41`). **Unverified:** whether that limit also stops the sync's streamed copy of a larger output; it was not run.
+- **How the one results view reads its files.** The only results view in the repository downloads every input and output file of the analysis whole into the browser (`packages/nuxt-galaxy/src/runtime/app/queries/supabase/datasetsBlob.ts:41-66`) and shows each output as text in a `<pre>` (`playground/app/workflows/satelliteFinder/0.11/results.vue:46-61`, `:173`). It parses no tabular output, so no results view today says how many rows one has.
+
+### 6.2 What Galaxy records about a dataset's size
+
+Read at `galaxyproject/galaxy@fe50ef4` (`release_26.1`). The same rules hold at `release_22.05` (`3e511c1`), the release the Pasteur Galaxy ran when `docs/workflow-graph-design.md:21-22` was written; 22.05 line numbers are given where they differ. Releases between the two were not read.
+
+- **`file_size`**, in bytes, is in a dataset's `detailed` view (`lib/galaxy/managers/hdas.py:555`; 22.05 `:358`), which is the default view of `GET /api/histories/{history_id}/contents/{id}` (`lib/galaxy/webapps/galaxy/services/history_contents.py:1236-1246`). That is the call blendtype's `getDatasetEffect` makes (`packages/blendtype/src/datasets.ts:13`).
+- **Metadata** comes in the same response as flat `metadata_<name>` keys (`lib/galaxy/managers/datasets.py:827-840`; 22.05 `:703`). An optional element whose value is `None` is left out of the response (`:740-741`; 22.05 `:610`).
+- **Text datasets: `data_lines`**, optional, the count of non-blank lines that do not start with `#` (`lib/galaxy/datatypes/data.py:1050-1058`, `:1084-1103`).
+- **Tabular datasets: `data_lines`, `columns`, `column_types` and `column_names`** (`lib/galaxy/datatypes/tabular.py:96-117`). The metadata scan stops at `MAX_DATA_LINES = 100000` (`:80`, `:405`). If the file goes on past that line, `data_lines` and `comment_lines` are cleared to `None` (`:540-545`; 22.05 `:43`, `:328`, `:463`). So a tabular dataset with more than 100,000 data lines arrives without `metadata_data_lines`, and GaaS stores `0` for it (6.1). For such a file, when it is over 1 MiB, Galaxy's blurb carries an estimate extrapolated from the first 1 MiB, written "~N lines", followed by the column count (`data.py:1070-1082`, `:1117-1138`; `tabular.py:126-131`). GaaS stores that blurb as `misc_blurb` (`output.ts:296`).
+- **FASTA datasets: `sequences`**, optional, the record count (`lib/galaxy/datatypes/sequence.py:107-109`; 22.05 `:92-94`). It counts every line that starts with `>`, while `data_lines` counts every non-empty line, headers and sequence lines alike (`Fasta.set_meta`, `:374-390`; at 22.05 `Fasta` inherits `Sequence.set_meta`, `:96-113`). Neither has a size cut-off.
+
+### 6.3 How a size could be measured
+
+1. **Pick the datasets.** They are the first consumer's real inputs or outputs (#233 "To grill" item 1): the multi-FASTA files users upload, which #60's open question 6 also asks about ("How large do the uploads and assemblies get?"), or the tabular outputs of the workflow whose results view would hold the component.
+2. **Read Galaxy's record of each** with `GET /api/histories/{history_id}/contents/{id}` on the Galaxy that holds it: `file_size`; for a tabular dataset `metadata_data_lines` and `metadata_columns`, where a missing `metadata_data_lines` means more than 100,000 data lines and `misc_blurb` holds only an estimate; for a FASTA `metadata_sequences`.
+3. **Or count GaaS's copy.** `storage.objects.metadata` gives the bytes; counting the stored file's lines, or its `>` lines, gives rows or records. GaaS's `galaxy_metadata.data_lines` alone does not answer it, for the reasons in 6.1.
+
+## 7. Open questions for the grilling
 
 1. **Cross-filter semantics.** There are three models:
    - **crossfilter:** a header ignores its own filter (Mosaic `Selection.crossfilter`, quak);
-   - **summaries of the result:** every header, its own included, shows the filtered rows (data-cell; `Selection.intersect` in `meili-with-mosaic.vue`);
+   - **summaries of the result:** every header, its own included, shows the filtered rows (data-cell; `Selection.intersect` in `meili-with-mosaic.vue`; the Meilisearch prototype, whose header filters reach their own facet search). Crossfilter on Meilisearch would take one facet search per header that leaves out that header's filter;
    - **both layers:** a total background with a filtered foreground (quak, the Mosaic prototype's histogram).
 
    The issue says "the rows the other columns' filters leave", which describes crossfilter.
 2. **Brush or click for numbers?** Observable's cell, quak and the Mosaic prototype brush. data-cell turns a bin click into `gte`/`lt` filters.
 3. **Selection or filter list.** Observable keeps a transient chart selection apart from saved filter rows. data-cell has only filter chips. quak and the Mosaic prototype have only the selection. Which model, if any, is visible to the user and persisted?
-4. **The long-tail rule.** Options are a fixed top N (5, 7, 20 or 100 in the sources above), the prototypes' frequency threshold (top 10, then ≥ 2.1 %), or quak's tail segment whose values stay selectable. Should a "unique" bucket for count-1 values be split out, as quak and Buckaroo do?
+4. **The long-tail rule.** Options are a fixed top N (5, 7, 20 or 100 in the sources above), the prototypes' frequency thresholds (Mosaic: top 10, then ≥ 2.1 %; Meilisearch: top 15, then ≥ 1.5 %), or quak's tail segment whose values stay selectable. Should a "unique" bucket for count-1 values be split out, as quak and Buckaroo do?
 5. **Null and invalid.** Should an SQL NULL, an empty string, `NaN` and a value that fails its column type be one ∅ category or several? Observable calls the ∅ bar "invalid", data-cell separates missing from invalid, and quak only knows NULL.
 6. **Engine and connector.** quak shows the same Mosaic header clients running over a server-side DuckDB through a custom connector (`widget.ts`, `_widget.py`), and over WASM in its demo. For GaaS that would mean a Nitro endpoint as the connector, with the access-control question the earlier note raised for `rest`/`socket` connectors. Is that a third option beside DuckDB-WASM and Meilisearch facets?
-7. **Mosaic versions.** quak pins Mosaic 0.18, the repo pins 0.26, and the latest is 0.35.1. Borrowing quak's clients means porting them forward. Is a Mosaic upgrade part of this work?
-8. **Reuse or rewrite, and licensing.** quak (MIT), Summary Table (ISC) and stdlib (ISC) can be copied with a `REUSE.toml` entry naming their authors. data-cell cannot, unless its author licenses it. Which of these, if any, is vendored rather than read?
-9. **Row hover highlighting marks.** Observable and data-cell do it, while quak and both prototypes do not. Is it in scope?
-10. **Column kinds in a first version.** This extends issue item 3. The sources summarise dates as histograms (data-cell, quak) and fold booleans into categories (data-cell). None of them summarises lists or free text beyond "N unique values".
-11. **Exposing the view.** quak exposes the view as SQL, Observable offers "Convert to SQL", and data-cell serialises its state as JSON. Does a GaaS consumer need the filter state out of the component, for a URL, a results view or a download?
-12. **Words.**
+7. **Table size.** #233 says the size of the tables decides where the data lives and is queried (#233's second "To research" item, and item 6 above), and no size was measured (section 6). The first consumer (issue item 1) decides which datasets to measure: a multi-FASTA's record count (Galaxy's `metadata_sequences`, which GaaS does not store) or a tabular output's rows and columns. Are they measured before the engine is chosen, with the procedure in 6.3? Is a largest supported table part of the component's contract, and if so, what does the component do with a table past it?
+8. **Mosaic versions.** quak pins Mosaic 0.18, the repo pins 0.26, and the latest is 0.35.1. Borrowing quak's clients means porting them forward. Is a Mosaic upgrade part of this work?
+9. **Reuse or rewrite, and licensing.** quak (MIT), Summary Table (ISC) and stdlib (ISC) can be copied with a `REUSE.toml` entry naming their authors. data-cell cannot, unless its author licenses it. Which of these, if any, is vendored rather than read?
+10. **Row hover highlighting marks.** Observable and data-cell do it, while quak and both prototypes do not. Is it in scope?
+11. **Column kinds in a first version.** This extends issue item 3. The sources summarise dates as histograms (data-cell, quak) and fold booleans into categories (data-cell). None of them summarises lists or free text beyond "N unique values".
+12. **Exposing the view.** quak exposes the view as SQL, Observable offers "Convert to SQL", and data-cell serialises its state as JSON. Does a GaaS consumer need the filter state out of the component, for a URL, a results view or a download?
+13. **Words.**
     - The component needs a glossary name (issue item 5).
     - The glossary's **Bucket** entry lists "bin" under *Avoid*, for intervals of a usage-statistics trend. A histogram bin in this component is a different concept, so user-visible copy should check that it does not collide.
 
-## 7. What could not be verified
+## 8. What could not be verified
 
 - **Observable's docs page on observablehq.com** answered HTTP 429 with a bot check on 2026-12-03. The text above is from Observable's GitHub Pages copy (https://observablehq.github.io/documentation/cells/data-table, marked "This is old"), the 2026-07-19 Internet Archive capture, and Observable's own docs notebook (2023-11-07).
 - **Observable's summary-chart implementation** is in the hosted client and not in any public repository searched (stdlib, notebook-kit, framework, inputs). The docs leave the following undocumented, so they stay unverified:
@@ -329,8 +365,12 @@ Sources by column:
   - performance limits.
 - **data-cell's behaviour at scale.** The notebook was read, not run.
 - **quak's code under Mosaic 0.26 or 0.35.** quak pins 0.18, and its pre-aggregator workaround and null-segment `total` slip were read, not run.
+- **How large the tables get** (#233's third "To research" item). No row, record or byte count of any dataset GaaS would feed the component was measured: GaaS has no production data (`AGENTS.md:12`), and no Galaxy server or database was queried. The earlier note's "~10k rows" row is an illustrative size with no source. Section 6 gives what GaaS and Galaxy record and how a size could be measured. Within it, also unverified:
+  - whether the local 50 MB Storage limit stops the sync's copy of a larger output;
+  - the rules of 6.2 at the Galaxy releases between 22.05 and 26.1, which were not read;
+  - any of those rules at run time: Galaxy's source was read, not run.
 
-## 8. Sources
+## 9. Sources
 
 Fetched or queried 2026-12-03 unless stated otherwise.
 
@@ -353,6 +393,7 @@ Fetched or queried 2026-12-03 unless stated otherwise.
   - https://github.com/manzt/quak
   - https://github.com/uwdata/mosaic
   - https://github.com/buckaroo-data/buckaroo
+  - https://github.com/galaxyproject/galaxy (`release_26.1` and `release_22.05`; files `lib/galaxy/datatypes/{data,tabular,sequence}.py`, `lib/galaxy/managers/{datasets,hdas}.py`, `lib/galaxy/webapps/galaxy/services/history_contents.py`)
 - **Registries:**
   - npm: `@observablehq/stdlib` (5.8.8, 2024-08-06), `@observablehq/notebook-kit` (2.12.0, 2026-11-24), `@observablehq/inputs` (1.0.1, 2026-11-24), `@observablehq/framework` (1.13.4, 2026-03-02), `@uwdata/mosaic-core`, `@uwdata/vgplot` and `@uwdata/mosaic-inputs` (0.35.1, 2026-11-16), `buckaroo-js-core` (0.15.11, 2026-10-21), `quak` (unrelated, 2016), `@manzt/quak` (404)
   - PyPI: `quak` (0.3.5, 2026-04-16), `buckaroo` (0.15.11, 2026-10-21)
@@ -366,3 +407,5 @@ Fetched or queried 2026-12-03 unless stated otherwise.
   - `playground/app/pages/test/{mosaic,meili-with-mosaic}.vue`
   - `node_modules/@observablehq/plot/src/transforms/bin.js` (0.6.17)
   - `node_modules/@uwdata/mosaic-sql/src/transforms/util/bin-step.ts` (0.26.0)
+  - for section 6: `AGENTS.md`, `docs/workflow-graph-design.md`, `packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/datasets.ts`, `packages/nuxt-galaxy/src/runtime/server/utils/grizzle/{datasets,datasets/input,sync/output}.ts`, `packages/nuxt-galaxy/src/runtime/server/db/migrations/20260206115542_buckets/migration.sql`, `packages/nuxt-galaxy/supabase/config.toml`, `packages/nuxt-galaxy/src/runtime/app/queries/supabase/datasetsBlob.ts`, `packages/blendtype/src/{datasets,types/dataset}.ts`, `packages/ui/app/components/galaxy/analysis/{IoDataset,IoDatasetsList}.vue`, `packages/ui/app/components/dataset/upload.vue`, `playground/app/workflows/satelliteFinder/0.11/results.vue`
+- **Issues:** #233 and #60 on the GaaS tracker, read with `glab issue view` on 2026-12-03.
