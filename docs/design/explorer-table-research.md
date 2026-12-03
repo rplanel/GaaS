@@ -2,7 +2,7 @@
 
 Research for a reusable interactive "explorer table" in `@gaas/ui`: every column header shows that column's distribution (histogram for numbers, value-count bars for categories), the header filters the table on click or brush, and every other column's distribution reflects the active filters — faceted-search semantics, like OpenRefine's facets. Researched 2026-11-06 against primary sources only: official documentation, first-party APIs and package source code, at the versions installed in this workspace where possible. This document states facts and trade-offs; it makes no decision.
 
-Local paths cited as `path:line` refer to this checkout, or — for Mosaic — to the shared source download `/home/rplanel/.local/share/opencode/repos/github.com/uwdata/mosaic@v0.26.0` (called *mosaic checkout* below, the exact version `pnpm-lock.yaml` pins). Web sources were fetched 2026-11-06.
+Local paths cited as `path:line` refer to this checkout, or — for Mosaic — to the upstream repository [uwdata/mosaic](https://github.com/uwdata/mosaic) at tag `v0.26.0`, commit `a673991` (called *mosaic checkout* below, the exact version `pnpm-lock.yaml` pins). Web sources were fetched 2026-11-06.
 
 ## What already exists in this repo
 

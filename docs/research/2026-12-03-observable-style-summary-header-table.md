@@ -14,7 +14,7 @@ Research note, 2026-12-03, for #233. It is read-only groundwork for the grilling
 **Citation conventions.**
 
 - GaaS code is cited as `path:line` from the repository root, at `f334c4c2dd`.
-- Cloned source is cited as `repo@sha7:path:line`. Each repository was shallow-cloned on 2026-12-03 into `/tmp/claude-1000/obs-research/src/`, and nothing was built or installed. The commits:
+- Cloned source is cited as `repo@sha7:path:line`. Each repository was read from a shallow clone of its GitHub upstream on 2026-12-03, at the commit below, and nothing was built or installed. The commits:
 
   | Repository | Commit | Commit date |
   |---|---|---|
