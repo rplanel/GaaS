@@ -19,6 +19,9 @@ import { pathToFileURL } from 'node:url'
 
 const ROOT = join(import.meta.dirname, '..', '..')
 const FIX = 'Declare h3 in the root package.json devDependencies ("h3": "catalog:") and lock it to the version nitropack depends on.'
+// The two install checks below fail on a stale tree as well as a missing
+// pin, so their advice covers both.
+const REINSTALL = `If "pins the root h3 to the version nitropack uses" passes, node_modules predates the pin: run \`pnpm install --frozen-lockfile\`. Otherwise: ${FIX}`
 
 /** The real directory of `name`, as Node finds it from the directory `from`. */
 function packageDir(name: string, from: string): string {
@@ -55,7 +58,7 @@ describe('@nuxtjs/supabase runs against Nitro\'s h3', () => {
   it('resolves the same h3 as nitropack', () => {
     const supabaseH3 = h3From(cookies)
     const nitroH3 = h3From(join(nitropack, 'package.json'))
-    assert.equal(supabaseH3, nitroH3, `@nuxtjs/supabase resolves ${supabaseH3}, but nitropack resolves ${nitroH3}. ${FIX}`)
+    assert.equal(supabaseH3, nitroH3, `@nuxtjs/supabase resolves ${supabaseH3}, but nitropack resolves ${nitroH3}. ${REINSTALL}`)
   })
 
   it('sets a cookie on a Nitro request event', async () => {
@@ -68,8 +71,8 @@ describe('@nuxtjs/supabase runs against Nitro\'s h3', () => {
       setCookies(event, [{ name: 'sb-access-token', value: '', options: { maxAge: 0 } }])
     }
     catch (error) {
-      assert.fail(`@nuxtjs/supabase's setCookies throws on a Nitro event: ${(error as Error).message}. ${FIX}`)
+      assert.fail(`@nuxtjs/supabase's setCookies throws on a Nitro event: ${(error as Error).message}. ${REINSTALL}`)
     }
-    assert.match(String(res.getHeader('set-cookie')), /^sb-access-token=;/, `@nuxtjs/supabase's setCookies set no Set-Cookie header. ${FIX}`)
+    assert.match(String(res.getHeader('set-cookie')), /^sb-access-token=;/, `@nuxtjs/supabase's setCookies set no Set-Cookie header. ${REINSTALL}`)
   })
 })
