@@ -4,8 +4,8 @@ import { authenticatedRole } from 'drizzle-orm/supabase'
 import { galaxy } from '../galaxy'
 
 /**
- * Tags. Nothing writes them yet: a results view always gets empty `tags`.
- * A writer would be the sync, through the service role. A label can
+ * Tags. Nothing writes them yet (`insertTags` has no caller), so a results
+ * view gets empty `tags`. A label can
  * carry a sample name, so a reader sees a tag only when a link row they may
  * read names it: the two link tables' own policies decide which, through the
  * reader's datasets. The link tables are named rather than imported, since

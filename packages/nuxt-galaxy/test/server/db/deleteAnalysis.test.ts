@@ -80,6 +80,7 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
     const user = await signInAsNewUser(supabase, publishableKey)
     const owner = user.userId
     const key = `265-${crypto.randomUUID()}`
+    const tagLabel = `name:${key}`
     const uploadedPaths: string[] = []
 
     // Everything after the user is inside the `try`, so a seed that fails
@@ -151,7 +152,7 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
 
       // An input and an output dataset carry a tag, as does the output row,
       // and so does the kept analysis's output, which keeps its link (#268).
-      const [tag] = await sql`insert into galaxy.tags (label) values (${`name:${key}`}) returning id`
+      const [tag] = await sql`insert into galaxy.tags (label) values (${tagLabel}) returning id`
       await sql`insert into galaxy.datasets_to_tags (dataset_id, tag_id) values (${pageInput}, ${tag!.id}), (${output}, ${tag!.id}), (${otherOutput}, ${tag!.id})`
       await sql`insert into galaxy.analysis_outputs_to_tags (analysis_output_id, tag_id) values (${analysisOutput!.id}, ${tag!.id})`
 
@@ -202,10 +203,11 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
     finally {
       if (uploadedPaths.length > 0)
         await supabase.storage.from('analysis_files').remove(uploadedPaths)
-      // the tag links first: before #268 a dataset's link stopped its delete
-      await sql`delete from galaxy.datasets_to_tags where tag_id in (select id from galaxy.tags where label = ${`name:${key}`})`
-      await sql`delete from galaxy.analysis_outputs_to_tags where tag_id in (select id from galaxy.tags where label = ${`name:${key}`})`
-      await sql`delete from galaxy.tags where label = ${`name:${key}`}`
+      // the links before the tag they name, whose foreign keys do not
+      // cascade; and before the histories, in case a link was left behind
+      await sql`delete from galaxy.datasets_to_tags where tag_id in (select id from galaxy.tags where label = ${tagLabel})`
+      await sql`delete from galaxy.analysis_outputs_to_tags where tag_id in (select id from galaxy.tags where label = ${tagLabel})`
+      await sql`delete from galaxy.tags where label = ${tagLabel}`
       await sql`delete from galaxy.analysis_monitoring where owner_id = ${owner}`
       await sql`delete from galaxy.histories where owner_id = ${owner}`
       await sql`delete from galaxy.uploaded_datasets where owner_id = ${owner}`
