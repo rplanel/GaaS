@@ -79,11 +79,29 @@ describe('uploadFileToStorage', () => {
     })
     expect(mockClient.storage.from).toHaveBeenCalledWith('analysis_files')
     const storageChain = mockClient.storage.from.mock.results[0]?.value
+    // under the session's own user, the only folder the bucket lets it create in (#269)
     expect(storageChain.upload).toHaveBeenCalledWith(
-      expect.stringMatching(/^[0-9a-f-]+\/test-file\.txt$/),
+      expect.stringMatching(new RegExp(`^${mockSupabaseUser.id}/[0-9a-f-]{36}/test-file\\.txt$`)),
       expect.any(ReadableStream),
       { upsert: true },
     )
+  })
+
+  it('uploads nothing when the session has no signed-in user', async () => {
+    const { layer, mockClient } = createMockServerSupabaseClientLayer({
+      authUser: { user: null as any },
+    })
+
+    const exit = await uploadFileToStorage(createMockEvent(), 'test-file.txt', new Blob(['x'])).pipe(
+      Effect.provide(layer),
+      Effect.runPromiseExit,
+    )
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(UploadFileToStorageError)
+      expect(error.message).toContain('No signed-in user')
+    })
+    expect(mockClient.storage.from).not.toHaveBeenCalled()
   })
 
   it('should fail with UploadFileToStorageError when upload fails', async () => {

@@ -8,6 +8,7 @@ import { serverSupabaseClient, serverSupabaseUser } from '#supabase/server'
 import { createClient } from '@supabase/supabase-js'
 import { and, eq } from 'drizzle-orm'
 import { Context, Data, Effect, Layer } from 'effect'
+import { userStoragePath } from '../../../shared/userStoragePath'
 import { roles } from '../../db/schema/galaxyRbac/roles'
 import { userRoles } from '../../db/schema/galaxyRbac/userRoles'
 import { Drizzle } from '../drizzle'
@@ -133,11 +134,23 @@ export function uploadStreamToStorage(
   })
 }
 
+/**
+ * Uploads a file through the request's own session, so under the signed-in
+ * user's folder: the bucket lets a session create a file nowhere else
+ * (`userStoragePath`, #269). The user is read off the same session the upload
+ * runs on, so the folder is the one the policy checks.
+ */
 export function uploadFileToStorage(event: H3Event<EventHandlerRequest>, datasetName: string, datasetBlob: Blob) {
   return Effect.gen(function* () {
     const createSupabase = yield* ServerSupabaseClient
     const supabase = yield* createSupabase(event)
-    const path = `${crypto.randomUUID()}/${datasetName}`
+    const { data, error } = yield* Effect.promise(() => supabase.auth.getUser())
+    if (error || !data.user) {
+      return yield* Effect.fail(new UploadFileToStorageError({
+        message: `No signed-in user to upload ${datasetName} for${error ? `: ${error.message}` : ''}`,
+      }))
+    }
+    const path = userStoragePath(data.user.id, datasetName)
     return yield* uploadStreamToStorage(supabase, path, datasetBlob.stream() as ReadableStream<Uint8Array>)
   })
 }
