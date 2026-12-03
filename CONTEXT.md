@@ -138,6 +138,40 @@ _Avoid_: Empty, blank, missing, unset, falsy
 The pages an app publishes under `/wiki` from its own `content/`, with their navigation, search, and a bibliography built from the DOIs a page cites. Part of `@gaas/ui` (ADR 0008), so every app on it has one; `@gaas/ui` itself ships no pages for it.
 _Avoid_: Docs, documentation (that is the GaaS documentation site), knowledge base
 
+## Summary tables
+
+**Summary table**:
+A table of tabular data in which every column carries a column summary, so that reading the headers profiles the data and filtering one column redraws the others.
+_Avoid_: Explorer table, data table cell, profiler, data table
+
+**Column summary**:
+The chart in a column's header that both summarises its column and filters it: a histogram for numbers, filtered by brushing a range; one segmented bar for categories, filtered by picking a value. It draws the column's total behind the rows the *other* columns' filters leave, so a column's own filter never narrows its own summary.
+_Avoid_: Header chart, facet, sparkline
+
+**Bin**:
+One interval of a column summary's histogram, sized from the column's own values. Not a bucket: a bucket is a calendar interval of a usage-statistics trend.
+_Avoid_: Bucket, bar (in anything a user reads)
+
+**Column kind**:
+How a column of a summary table is summarised: as *numbers*, drawn as a histogram, or as *categories*, drawn as one segmented bar. For a Galaxy dataset it follows the column's Galaxy type, which the developer of a results view can override; the type is where a kind comes from, not the kind itself.
+_Avoid_: Type, dtype
+
+**Empty**:
+A cell with no value, or with one that does not fit its column's kind (a word in a column of numbers). A column summary counts every empty cell of its column as one ∅ segment or bar, which can be filtered like any value.
+_Avoid_: Missing, null, NA, invalid
+
+**Tail**:
+The striped segment of a column summary holding every category after the twenty most frequent. Its categories stay individually readable and selectable inside it.
+_Avoid_: Other, rest, long tail
+
+**Unique values**:
+The segment of a column summary holding the categories that occur only once, so a column of identifiers reads as one segment rather than as noise.
+_Avoid_: Singletons
+
+**Filter**:
+What narrows a summary table's rows: a range brushed or typed on a histogram, a category picked in a segmented bar, the text in its search box. Filters combine, and sibling plots on the same page set and follow them too. Nothing keeps them once the page is left.
+_Avoid_: Selection (Mosaic's name for the shared filter state stays in code; in copy it would clash with **Workflow selection**), facet, query
+
 ## Usage statistics
 
 **Monitoring record**:
