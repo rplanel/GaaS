@@ -1,8 +1,10 @@
+import type { AddressInfo } from 'node:net'
+import { createServer } from 'node:http'
 import { inspect } from 'node:util'
 import { BlendTypeConfig, HistoryError } from 'blendtype'
 import { Cause, Effect, Exit, Layer } from 'effect'
 import { useLogger } from 'evlog'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createFailureLayer, createSuccessLayer } from '../../../../../blendtype/test/fixtures'
 import { UrlFetch } from '../../../../src/runtime/server/utils/fetch'
 import {
@@ -237,7 +239,7 @@ describe('uploadSingleDatasetEffect', () => {
       }).layer
     }
 
-    function uploadByBuffer(urlFetchLayer: Layer.Layer<UrlFetch>) {
+    function uploadByBuffer(urlFetchLayer: Layer.Layer<UrlFetch>, galaxyUrl = mockBlendTypeConfig.url) {
       const drizzle = createMockDrizzle()
       drizzle.setResult([{ id: 'storage-object-1', name: 'user/file.txt' }])
       return uploadSingleDatasetEffect({
@@ -252,7 +254,7 @@ describe('uploadSingleDatasetEffect', () => {
         Effect.provide(drizzle.layer),
         Effect.provide(tokenSignedUrlSupabaseLayer()),
         Effect.provide(createSuccessLayer(mockGalaxyResponse)),
-        Effect.provide(Layer.succeed(BlendTypeConfig, mockBlendTypeConfig)),
+        Effect.provide(Layer.succeed(BlendTypeConfig, { ...mockBlendTypeConfig, url: galaxyUrl })),
         Effect.provide(urlFetchLayer),
         Effect.runPromiseExit,
       )
@@ -293,6 +295,41 @@ describe('uploadSingleDatasetEffect', () => {
       expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain(token)
     })
 
+    // #266. `fetch` resolves on an error status, and storage answers an
+    // expired or invalid token, or an object removed since, with an error
+    // status and a JSON body. That body is not empty, so without a status
+    // check it went to Galaxy as the input dataset.
+    //
+    // The file goes to Galaxy by TUS, over tus-js-client's own HTTP stack and
+    // not through `GalaxyFetch`, so a stand-in Galaxy on a local port records
+    // every request made to it. It refuses each with a 403, which tus-js-client
+    // does not retry, so an upload that does start fails at once.
+    it('fails naming the object and the status, uploading nothing, when storage refuses the signed URL', async () => {
+      const galaxyRequests: string[] = []
+      const galaxy = createServer((request, response) => {
+        galaxyRequests.push(`${request.method} ${request.url}`)
+        response.writeHead(403).end()
+      })
+      await new Promise<void>(resolve => galaxy.listen(0, '127.0.0.1', resolve))
+      onTestFinished(() => new Promise<void>(resolve => galaxy.close(() => resolve())))
+      const { port } = galaxy.address() as AddressInfo
+      const refusal = new Response(
+        JSON.stringify({ statusCode: '400', error: 'InvalidJWT', message: '"exp" claim timestamp check failed' }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      )
+
+      const exit = await uploadByBuffer(createMockUrlFetchLayer(refusal), `http://127.0.0.1:${port}`)
+
+      expectFailureOf(exit, ReadStorageObjectError, (error) => {
+        expect(error.storageObjectId).toBe('storage-object-1')
+        expect(error.message).toContain('storage-object-1')
+        expect(error.message).toContain('400')
+        expect(inspect(error, { depth: 10 })).not.toContain(token)
+      })
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain(token)
+      expect(galaxyRequests).toEqual([])
+    })
+
     it('fails naming the object, without the token, when the body is empty', async () => {
       const exit = await uploadByBuffer(createMockUrlFetchLayer(emptyBufferResponse()))
 
@@ -314,6 +351,7 @@ describe('uploadSingleDatasetEffect', () => {
         return UrlFetch.layer
       }],
       ['the body is empty', () => createMockUrlFetchLayer(emptyBufferResponse())],
+      ['storage refuses the signed URL', () => createMockUrlFetchLayer(new Response('{"error":"InvalidJWT"}', { status: 400 }))],
     ])('keeps the token out of the handler\'s 500 log when %s', async (_case, urlFetchLayer) => {
       const requestLog = createMockRequestLogger()
       vi.mocked(useLogger).mockReturnValue(requestLog)
