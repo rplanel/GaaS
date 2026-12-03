@@ -1205,6 +1205,17 @@ export interface GalaxyDataset {
   uuid: string
   metadata_comment_lines: number
   metadata_data_lines: number
+  /**
+   * Galaxy's type for each column, in column order (`str`, `int`, `float`,
+   * `list`…). Only a tabular datatype has the key; Galaxy leaves it out for
+   * any other, and sends `[]` for a tabular dataset whose metadata is unset.
+   */
+  metadata_column_types?: string[]
+  /**
+   * Each column's name, in column order. Only a tabular datatype has the key;
+   * Galaxy sends `[]` when the file names no columns.
+   */
+  metadata_column_names?: string[]
   misc_blurb: string | null
   peek: string | null
 

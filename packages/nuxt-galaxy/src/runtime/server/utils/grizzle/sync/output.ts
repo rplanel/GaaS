@@ -293,6 +293,8 @@ export function syncOutputDatasetEffect(
               galaxy_metadata: {
                 extension: galaxyDataset.extension,
                 data_lines: galaxyDataset.metadata_data_lines || 0,
+                column_types: galaxyDataset.metadata_column_types,
+                column_names: galaxyDataset.metadata_column_names,
                 misc_blurb: galaxyDataset.misc_blurb || undefined,
                 peek: galaxyDataset.peek || undefined,
               },
@@ -387,6 +389,8 @@ export function syncOutputDatasetEffect(
             galaxy_metadata: {
               extension: galaxyDataset.extension,
               data_lines: galaxyDataset.metadata_data_lines || 0,
+              column_types: galaxyDataset.metadata_column_types,
+              column_names: galaxyDataset.metadata_column_names,
               misc_blurb: galaxyDataset.misc_blurb || undefined,
               peek: galaxyDataset.peek || undefined,
             },

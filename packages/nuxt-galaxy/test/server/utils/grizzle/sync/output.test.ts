@@ -899,6 +899,97 @@ describe('syncOutputDatasetEffect', () => {
   })
 })
 
+describe('a dataset\'s column types and column names (#280)', () => {
+  const columnTypes = ['str', 'int', 'float']
+  const columnNames = ['gene', 'count', 'score']
+
+  /** The `galaxy_metadata` a sync of `dataset` wrote to a new dataset row, as stored (JSON). */
+  async function storedMetadataOfNewRow(dataset: bt.GalaxyDataset) {
+    const layer = createGalaxyLayer('gdid', dataset, null)
+    const supabase = createMockSupabase({
+      existingOutputResult: { data: null, error: null },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetInsertResult: { data: { id: 7 }, error: null },
+      outputInsertResult: { data: null, error: null },
+    })
+
+    await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer))
+
+    const calls = (supabase as any).__calls
+    const datasetInsert = calls.insert.find(([payload]: [Record<string, unknown>]) => 'galaxy_metadata' in payload)
+    return JSON.parse(JSON.stringify(datasetInsert[0].galaxy_metadata))
+  }
+
+  /** The `galaxy_metadata` a sync of `dataset` wrote over an existing dataset row, as stored (JSON). */
+  async function storedMetadataOfExistingRow(dataset: bt.GalaxyDataset) {
+    const layer = createGalaxyLayer('gdid', dataset, null)
+    const supabase = createMockSupabase({
+      existingOutputResult: {
+        data: { id: 9, storage_object_id: null, analysis_outputs: [{ id: 5, state: 'queued' }] },
+        error: null,
+      },
+      historyResult: { data: { galaxy_id: mockHistoryGalaxyId }, error: null },
+      datasetUpdateResult: { data: null, error: null },
+      outputUpdateResult: { data: null, error: null },
+    })
+
+    await Effect.runPromise(syncOutputDatasetEffect('gdid', 1, 1, 42, 'owner-uuid-1', supabase, layer))
+
+    const calls = (supabase as any).__calls
+    const datasetUpdate = calls.update.find(([payload]: [Record<string, unknown>]) => 'galaxy_metadata' in payload)
+    return JSON.parse(JSON.stringify(datasetUpdate[0].galaxy_metadata))
+  }
+
+  const running = { ...mockGalaxyDataset, state: 'running' as bt.DatasetState }
+
+  it('stores the column types and column names Galaxy sent on a new output dataset', async () => {
+    const stored = await storedMetadataOfNewRow({ ...running, metadata_column_types: columnTypes, metadata_column_names: columnNames })
+
+    expect(stored.column_types).toEqual(['str', 'int', 'float'])
+    expect(stored.column_names).toEqual(['gene', 'count', 'score'])
+  })
+
+  it('stores the column types and column names Galaxy sent over an existing output dataset', async () => {
+    const stored = await storedMetadataOfExistingRow({ ...running, metadata_column_types: columnTypes, metadata_column_names: columnNames })
+
+    expect(stored.column_types).toEqual(['str', 'int', 'float'])
+    expect(stored.column_names).toEqual(['gene', 'count', 'score'])
+  })
+
+  // Galaxy sends `[]` for a tabular dataset whose metadata is unset or whose
+  // file names no columns (Tabular's `default=[]`, Galaxy 26.1); it is stored
+  // as sent, not taken for absent (R1 of the !279 first review).
+  it('stores the empty column types and column names Galaxy sent on a new output dataset', async () => {
+    const stored = await storedMetadataOfNewRow({ ...running, metadata_column_types: [], metadata_column_names: [] })
+
+    expect(stored.column_types).toEqual([])
+    expect(stored.column_names).toEqual([])
+  })
+
+  it('stores the empty column types and column names Galaxy sent over an existing output dataset', async () => {
+    const stored = await storedMetadataOfExistingRow({ ...running, metadata_column_types: [], metadata_column_names: [] })
+
+    expect(stored.column_types).toEqual([])
+    expect(stored.column_names).toEqual([])
+  })
+
+  // `mockGalaxyDataset` carries neither field, as Galaxy sends a dataset
+  // whose datatype is not tabular.
+  it('stores neither on a new output dataset Galaxy sent neither for', async () => {
+    const stored = await storedMetadataOfNewRow(running)
+
+    expect(stored).not.toHaveProperty('column_types')
+    expect(stored).not.toHaveProperty('column_names')
+  })
+
+  it('stores neither over an existing output dataset Galaxy sent neither for', async () => {
+    const stored = await storedMetadataOfExistingRow(running)
+
+    expect(stored).not.toHaveProperty('column_types')
+    expect(stored).not.toHaveProperty('column_names')
+  })
+})
+
 describe('a dataset download cut off mid-body (#238, R1 of the !255 first review)', () => {
   // The real upload, reading the stream through the Supabase double below,
   // instead of this file's stand-in, which never reads it.
