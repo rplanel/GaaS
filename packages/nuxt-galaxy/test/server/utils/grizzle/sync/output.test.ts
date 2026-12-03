@@ -956,6 +956,23 @@ describe('a dataset\'s column types and column names (#280)', () => {
     expect(stored.column_names).toEqual(['gene', 'count', 'score'])
   })
 
+  // Galaxy sends `[]` for a tabular dataset whose metadata is unset or whose
+  // file names no columns (Tabular's `default=[]`, Galaxy 26.1); it is stored
+  // as sent, not taken for absent (R1 of the !279 first review).
+  it('stores the empty column types and column names Galaxy sent on a new output dataset', async () => {
+    const stored = await storedMetadataOfNewRow({ ...running, metadata_column_types: [], metadata_column_names: [] })
+
+    expect(stored.column_types).toEqual([])
+    expect(stored.column_names).toEqual([])
+  })
+
+  it('stores the empty column types and column names Galaxy sent over an existing output dataset', async () => {
+    const stored = await storedMetadataOfExistingRow({ ...running, metadata_column_types: [], metadata_column_names: [] })
+
+    expect(stored.column_types).toEqual([])
+    expect(stored.column_names).toEqual([])
+  })
+
   // `mockGalaxyDataset` carries neither field, as Galaxy sends a dataset
   // whose datatype is not tabular.
   it('stores neither on a new output dataset Galaxy sent neither for', async () => {

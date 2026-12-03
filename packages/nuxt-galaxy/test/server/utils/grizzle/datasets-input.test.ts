@@ -167,6 +167,15 @@ describe('getOrCreateInputDatasetEffect: a dataset\'s column types and column na
     expect(stored.column_names).toEqual(['gene', 'count'])
   })
 
+  // Galaxy sends `[]` for a tabular dataset with nothing set; it is stored as
+  // sent (R1 of the !279 first review).
+  it('stores the empty column types and column names Galaxy sent on a new input dataset', async () => {
+    const stored = await storedMetadataOfNewInput({ ...okDataset, metadata_column_types: [], metadata_column_names: [] })
+
+    expect(stored.column_types).toEqual([])
+    expect(stored.column_names).toEqual([])
+  })
+
   it('stores neither on a new input dataset Galaxy sent neither for', async () => {
     const stored = await storedMetadataOfNewInput(okDataset)
 
