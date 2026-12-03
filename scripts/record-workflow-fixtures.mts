@@ -14,8 +14,9 @@
  *     set -a && . ./playground/.env && set +a
  *     node scripts/record-workflow-fixtures.mts <workflowId> --name <slug>
  *
- * Node 24 strips the types itself, so this, and the one module it imports
- * (`record-workflow-fixtures/refusedTool.mts`, apart so that its decision is
+ * Node 24 strips the types itself, so this, and the two modules it imports
+ * from `record-workflow-fixtures/` (`galaxyGet.mts` and `refusedTool.mts`,
+ * apart so that the status a refusal carries and what is done with it are
  * tested), have no dependencies and no build step. Keep it that way: only
  * erasable TypeScript syntax (no enums, no parameter properties, no
  * namespaces).
@@ -51,7 +52,8 @@ import type { RefusedTool } from './record-workflow-fixtures/refusedTool.mts'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { GalaxyRefused, refusedToolOrThrow } from './record-workflow-fixtures/refusedTool.mts'
+import { galaxyGet } from './record-workflow-fixtures/galaxyGet.mts'
+import { refusedToolOrThrow } from './record-workflow-fixtures/refusedTool.mts'
 
 // ---------------------------------------------------------------- arguments
 
@@ -122,31 +124,6 @@ function parseArgs(argv: string[]): Options {
     keepDatasetOptions: flags.get('keep-dataset-options') === true,
     censusOnly: flags.get('census-only') === true,
   }
-}
-
-// ------------------------------------------------------------------- galaxy
-
-/**
- * One GET against Galaxy, shaped like `blendtype`'s `GalaxyFetch`: the key
- * travels in `x-api-key`, and a non-2xx answer is an error carrying whatever
- * Galaxy said, because a fixture recorded from a 404 body is worse than no
- * fixture.
- *
- * The key is optional. A public instance serves its *published* workflows to
- * anyone — list, show and export alike — and that is how a shape this
- * account's own workflows do not carry gets found and recorded without
- * anybody's credentials being involved.
- */
-async function galaxyGet<T>(base: string, key: string | undefined, pathAndQuery: string): Promise<T> {
-  const url = `${base.replace(/\/+$/, '')}/${pathAndQuery.replace(/^\/+/, '')}`
-  const response = await fetch(url, {
-    headers: key === undefined ? { accept: 'application/json' } : { 'x-api-key': key, 'accept': 'application/json' },
-  })
-  if (!response.ok) {
-    const said = await response.text().catch(() => '')
-    throw new GalaxyRefused(response.status, `GET ${pathAndQuery} answered ${response.status}: ${said.slice(0, 400)}`)
-  }
-  return await response.json() as T
 }
 
 // --------------------------------------------------------------- redaction

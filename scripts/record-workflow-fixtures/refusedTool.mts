@@ -6,14 +6,7 @@
  * re-recording is the only moment it is exercised against Galaxy.
  */
 
-/** A non-2xx answer, carrying its status so a caller can tell a 404 from the rest. */
-export class GalaxyRefused extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
+import { GalaxyRefused } from './galaxyGet.mts'
 
 /**
  * A tool Galaxy answered 404 for, as `manifest.json` records it under

@@ -801,6 +801,16 @@ describe('the recordings themselves', () => {
     }
   })
 
+  it('refuse to replay a recording made with tools that holds no answer for one of its pins', async () => {
+    // Rather than serve that pin as `unreachable`, an outage nobody
+    // recorded: the split folds a failed fetch into one, so `describedAnswer`
+    // checks the answers before it runs the split (!277 R1, R7). Every
+    // committed recording is complete, so this drops one answer to reach it.
+    const dropped = pinnedKeys(availability)[0]!
+    const incomplete = { ...availability, answers: Object.fromEntries(Object.entries(availability.answers).filter(([key]) => key !== dropped)) }
+    await expect(describedAnswer(incomplete)).rejects.toThrow(`recorded no answer for ${dropped}`)
+  })
+
   it('replay, through the endpoint\'s own split, as every definition they recorded and nothing unavailable', async () => {
     // What `tools` and `unavailable` were written out as by hand until
     // #109, now derived: every tool of these two recordings came back at

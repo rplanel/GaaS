@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { GalaxyRefused, refusedToolOrThrow } from './refusedTool.mts'
+import { GalaxyRefused } from './galaxyGet.mts'
+import { refusedToolOrThrow } from './refusedTool.mts'
 
 describe('refusedToolOrThrow', () => {
   it('records a 404 as Galaxy holding no version of the tool', () => {
