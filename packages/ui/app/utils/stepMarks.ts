@@ -123,6 +123,7 @@ const BADGE_ORDER = {
   queued: 6,
   notStarted: 7,
   unmarked: 8,
+  cannotRun: 9,
 } as const satisfies Record<StepState, number>
 
 /**

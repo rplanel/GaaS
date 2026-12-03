@@ -12,8 +12,10 @@ import type { Props as WorkflowStepProps } from '../../../components/galaxy/work
 import { NuxtErrorBoundary } from '#components'
 import { computed, ref, startAnalysisRefused, startAnalysisSchema, toValue, useGalaxyDecodeParameters, useStartAnalysis } from '#imports'
 
+import { createReusableTemplate } from '@vueuse/core'
 import { log } from 'evlog/client'
 import { useGalaxyToolsInputComponents } from '../../../composables/galaxy/useGalaxyToolInputComponent'
+import { startMarks } from '../../../utils/startMarks'
 // The same naming the graph draws on a node (#89). It was written here first,
 // and twice would be two answers to "what is this tool called" — the version
 // is still read off `tool_version`, never out of the id, since only a
@@ -52,6 +54,23 @@ const supabase = useSupabaseClient<Database>()
 const requestFetch = useRequestFetch()
 
 const queryCache = useQueryCache()
+
+/**
+ * How the steps' parameters are gathered: on the workflow's graph, with the
+ * selected step's parameters in the panel beside it (#91), or in the flat
+ * list the form had before. Both edit one parameter model and submit through
+ * one Run, so which is shown changes how the parameters are gathered and
+ * never what is sent. The graph comes first: it says where a step sits in
+ * the run, which the list cannot.
+ */
+const parametersView = ref<'graph' | 'list'>('graph')
+
+/**
+ * One step's parameter panel, written once and rendered in whichever view is
+ * shown: the accordion's body, or the graph's detail panel. Two copies of it
+ * would be two places a step could say it cannot be edited, and drift.
+ */
+const [DefineStepParameters, StepParameters] = createReusableTemplate<{ stepId: string }>()
 
 /**
  * Rebuilt whenever the workflow arrives, because what it declares is what
@@ -326,6 +345,22 @@ const submissionRefused = computed(() => startAnalysisRefused({
 }))
 
 /**
+ * What the graph marks: only what would refuse the submission (Q10), by the
+ * same verdicts Run is disabled by. Whatever else the form warns about is
+ * named in the alerts above Run and in the step's own panel, not on a node.
+ */
+const graphMarks = computed(() => startMarks({
+  blockingTools: toValue(blockingTools),
+  unavailableByStep: toValue(unavailableByStep),
+  unconnectedInputsByStep: toValue(unconnectedInputsByStep),
+  galaxyRelease: toValue(galaxyInstance)?.version_major,
+  inputs: Object.keys(toValue(workflowInputs)),
+  chosenInputs: state.inputs,
+}))
+
+const hasSteps = computed(() => Object.keys(toValue(workflowSteps)).length > 0)
+
+/**
  * The same sentence, by step, so the panel and the summary cannot word one
  * step's mark two ways — and the same verdict, so the panel colours it as the
  * summary does.
@@ -382,6 +417,62 @@ watch(parameterModelSource, () => {
 </script>
 
 <template>
+  <DefineStepParameters v-slot="{ stepId }">
+    <!--
+      A step whose tool could not be read is un-editable and says so, rather
+      than rendering an empty panel that looks like a tool with no parameters
+      (#96). The retry is the only way back: the description is cached
+      without expiry, so a tool installed since, or a Galaxy that has come
+      back, is picked up when the reader asks for it.
+    -->
+    <UAlert
+      v-if="unavailableByStep[stepId]"
+      :data-testid="`step-unavailable-${stepId}`"
+      role="status"
+      variant="subtle"
+      color="warning"
+      icon="i-lucide:unplug"
+      title="This step cannot be edited"
+      :description="describeUnavailableTool(unavailableByStep[stepId]!)"
+    >
+      <template #actions>
+        <UButton
+          data-testid="retry-workflow-description"
+          size="xs"
+          color="warning"
+          variant="outline"
+          :loading="describingWorkflow"
+          @click="retryDescription()"
+        >
+          Retry
+        </UButton>
+      </template>
+    </UAlert>
+    <template v-else-if="galaxyWorkflowStepProps?.[stepId]">
+      <!--
+        A data parameter nothing feeds (#97). A warning where Galaxy starts
+        the analysis anyway, and coloured as the refusal it is where Galaxy
+        would refuse it (#105) — the summary above Run says which. There is
+        no field to offer either way: a data parameter is fed by a
+        connection, by one of the workflow's own input steps or by a default
+        the workflow gives it, never by a widget on this panel, which is why
+        it is a mark and not a picker.
+      -->
+      <UAlert
+        v-if="unconnectedInputsMark[stepId]"
+        :data-testid="`step-unconnected-${stepId}`"
+        role="status"
+        variant="subtle"
+        :color="unconnectedInputsMark[stepId]?.refuses ? 'error' : 'warning'"
+        icon="i-lucide:unlink"
+        title="An input of this step is not connected"
+        :description="unconnectedInputsMark[stepId]?.description"
+      />
+      <GalaxyWorkflowStep
+        v-bind="galaxyWorkflowStepProps[stepId]" variant="form"
+      />
+    </template>
+  </DefineStepParameters>
   <NuxtErrorBoundary>
     <UForm :schema="schema" :state="state" @submit.prevent="runAnalysis">
       <UFormField label="Name of the analysis" name="analysisName" required>
@@ -427,10 +518,34 @@ watch(parameterModelSource, () => {
       </div>
 
       <USeparator icon="i-lucide:workflow" class="mt-5 mb-3" />
-      <h3 class="font-bold text-lg">
-        Select workflow parameters
-      </h3>
-      <div v-if="workflowStepsToolInfo">
+      <div class="flex items-center justify-between gap-2 mb-2">
+        <h3 class="font-bold text-lg">
+          Select workflow parameters
+        </h3>
+        <UFieldGroup size="xs">
+          <UButton
+            icon="i-lucide:workflow"
+            :variant="parametersView === 'graph' ? 'solid' : 'outline'"
+            color="neutral"
+            :aria-pressed="parametersView === 'graph'"
+            data-testid="parameters-view-graph"
+            @click="parametersView = 'graph'"
+          >
+            Graph
+          </UButton>
+          <UButton
+            icon="i-lucide:list"
+            :variant="parametersView === 'list' ? 'solid' : 'outline'"
+            color="neutral"
+            :aria-pressed="parametersView === 'list'"
+            data-testid="parameters-view-list"
+            @click="parametersView = 'list'"
+          >
+            List
+          </UButton>
+        </UFieldGroup>
+      </div>
+      <div v-if="parametersView === 'list' && workflowStepsToolInfo">
         <UAccordion
           :items="workflowStepsItems" :ui="{
             header:
@@ -459,67 +574,57 @@ watch(parameterModelSource, () => {
           <template #body="{ item: { value: stepId } }">
             <div class="p-2">
               <div class="ring ring-default rounded-[calc(var(--ui-radius)*2)]">
-                <!--
-                  A step whose tool could not be read is un-editable and says
-                  so, rather than rendering an empty panel that looks like a
-                  tool with no parameters (#96). The retry is the only way
-                  back: the description is cached without expiry, so a tool
-                  installed since, or a Galaxy that has come back, is picked
-                  up when the reader asks for it.
-                -->
-                <UAlert
-                  v-if="stepId !== undefined && unavailableByStep[stepId]"
-                  :data-testid="`step-unavailable-${stepId}`"
-                  role="status"
-                  variant="subtle"
-                  color="warning"
-                  icon="i-lucide:unplug"
-                  title="This step cannot be edited"
-                  :description="describeUnavailableTool(unavailableByStep[stepId]!)"
-                >
-                  <template #actions>
-                    <UButton
-                      data-testid="retry-workflow-description"
-                      size="xs"
-                      color="warning"
-                      variant="outline"
-                      :loading="describingWorkflow"
-                      @click="retryDescription()"
-                    >
-                      Retry
-                    </UButton>
-                  </template>
-                </UAlert>
-                <template v-else-if="stepId !== undefined && galaxyWorkflowStepProps?.[stepId]">
-                  <!--
-                    A data parameter nothing feeds (#97). A warning where
-                    Galaxy starts the analysis anyway, and coloured as the
-                    refusal it is where Galaxy would refuse it (#105) — the
-                    summary above Run says which. There is no field to offer
-                    either way: a data parameter is fed by a connection, by
-                    one of the workflow's own input steps or by a default the
-                    workflow gives it, never by a widget on this panel, which
-                    is why it is a mark and not a picker.
-                  -->
-                  <UAlert
-                    v-if="unconnectedInputsMark[stepId]"
-                    :data-testid="`step-unconnected-${stepId}`"
-                    role="status"
-                    variant="subtle"
-                    :color="unconnectedInputsMark[stepId]?.refuses ? 'error' : 'warning'"
-                    icon="i-lucide:unlink"
-                    title="An input of this step is not connected"
-                    :description="unconnectedInputsMark[stepId]?.description"
-                  />
-                  <GalaxyWorkflowStep
-                    v-bind="galaxyWorkflowStepProps[stepId]" variant="form"
-                  />
-                </template>
+                <StepParameters v-if="stepId !== undefined" :step-id="stepId" />
               </div>
             </div>
           </template>
         </UAccordion>
         <USeparator class="mt-5 mb-3" />
+      </div>
+
+      <!--
+        The same steps on the graph (#91): the canvas that follows an
+        analysis, handed the marks that would refuse this submission rather
+        than a running analysis's (Q2', Q10), with the selected step's
+        parameters in the panel beside it — a slideover on small screens
+        (Q9).
+      -->
+      <div v-if="parametersView === 'graph' && hasSteps" class="mb-3">
+        <GalaxyWorkflowGraphView :steps="workflowSteps" :marks="graphMarks">
+          <template #detail="{ selection, openSubworkflow }">
+            <div class="flex flex-col gap-4">
+              <GalaxyWorkflowGraphStepDetails :selection="selection" @open="openSubworkflow" />
+              <!--
+                Only a step of the workflow itself is given anything to fill.
+                A step inside a subworkflow takes no value from this form, in
+                the list or here.
+              -->
+              <template v-if="selection && selection.path.length === 0">
+                <template v-if="workflowInputs[selection.stepId]">
+                  <USeparator label="Dataset" />
+                  <!--
+                    Chosen above, with the other inputs, where the form
+                    renders an input's error: a second picker here would be a
+                    second field for one value, and an input nobody selects on
+                    the canvas would have nowhere to show it was left out.
+                  -->
+                  <p class="text-sm" data-testid="graph-input-dataset">
+                    <template v-if="state.inputs[selection.stepId]">
+                      {{ state.inputs[selection.stepId]?.dataset_name }}
+                    </template>
+                    <template v-else>
+                      No dataset chosen yet. Choose one under {{ workflowInputs[selection.stepId]?.label }}, above.
+                    </template>
+                  </p>
+                </template>
+                <template v-else-if="workflowToolSteps[selection.stepId]">
+                  <USeparator label="Parameters" />
+                  <StepParameters :step-id="selection.stepId" />
+                </template>
+              </template>
+            </div>
+          </template>
+        </GalaxyWorkflowGraphView>
       </div>
 
       <UAlert
