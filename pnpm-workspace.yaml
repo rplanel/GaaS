@@ -148,9 +148,9 @@ catalogs:
   dataviz:
     '@observablehq/plot': ^0.6.17
     '@types/d3': ^7.4.3
-    '@uwdata/mosaic-core': ^0.26.0
-    '@uwdata/mosaic-sql': ^0.26.0
-    '@uwdata/vgplot': ^0.26.0
+    '@uwdata/mosaic-core': ^0.35.1
+    '@uwdata/mosaic-sql': ^0.35.1
+    '@uwdata/vgplot': ^0.35.1
     d3: ^7.9.0
     d3-dsv: ^3.0.1
   nuxt:
