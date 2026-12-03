@@ -98,7 +98,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Composables: useUploadFileToStorage'
   },
   'analysis-row': {
-    text: 'The analysis row holds the analysis\'s state, its datamap and its owner, and — while a sync the page asked for is not yet delivered — the stored sync request. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
+    text: 'The analysis row holds the analysis\'s state, its datamap and its owner, and — while a sync the page asked for is not yet delivered — the stored sync request. A row for each of its inputs holds the state of the dataset the input was given, and that dataset\'s row Galaxy\'s metadata, which the sync keeps up to date. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
     to: '/packages/nuxt-galaxy/server#usage-statistics-endpoints',
     linkText: 'Server: Usage Statistics Endpoints'
   },
@@ -163,6 +163,11 @@ export const lifeOfAnAnalysisExplanations = {
   'set-outcome': {
     text: 'It writes the analysis\'s state on its row. Once the analysis has ended, it sets the outcome on the monitoring record. The row is not marked synced yet: that comes last.',
     ...SYNC_TERMINAL
+  },
+  'update-inputs': {
+    text: 'It reads from Galaxy each dataset the analysis\'s inputs were given whose state has not yet ended, and writes that state and Galaxy\'s metadata for it: line count, column types and names, blurb and peek. A dataset whose state has ended is not read again. It writes no file: the file stays the one on the Datasets page.',
+    to: `${SYNC}#effect-inputs-and-outputs`,
+    linkText: 'Sync contract: Effect inputs and outputs'
   },
   'update-jobs': {
     text: 'For each step, it fetches from Galaxy only the jobs whose state or update time changed since the last sync, or that have no row yet, and writes their rows.',
