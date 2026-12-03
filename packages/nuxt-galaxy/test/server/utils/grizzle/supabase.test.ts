@@ -87,6 +87,21 @@ describe('uploadFileToStorage', () => {
     )
   })
 
+  // a session cannot overwrite a file, so a second upload to the same path would fail (#269)
+  it('gives two uploads of the same name two paths', async () => {
+    const { layer, mockClient } = createMockServerSupabaseClientLayer()
+    const upload = () => uploadFileToStorage(createMockEvent(), 'test-file.txt', new Blob(['x'])).pipe(
+      Effect.provide(layer),
+      Effect.runPromise,
+    )
+
+    await upload()
+    await upload()
+
+    const storageChain = mockClient.storage.from.mock.results[0]?.value
+    expect(storageChain.upload.mock.calls[0][0]).not.toBe(storageChain.upload.mock.calls[1][0])
+  })
+
   it('uploads nothing when the session has no signed-in user', async () => {
     const { layer, mockClient } = createMockServerSupabaseClientLayer({
       authUser: { user: null as any },
