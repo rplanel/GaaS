@@ -28,8 +28,9 @@ export class MissingSignedUrlError extends Data.TaggedError('MissingSignedUrlErr
 
 /**
  * An input's storage object that could not be read, to send to Galaxy as a
- * blob: its fetch failed, its body could not be read, or it was empty. Named
- * by `storageObjectId`, never by the signed URL it was read through (#255).
+ * blob: its fetch failed, storage answered it with an error status, its body
+ * could not be read, or it was empty. Named by `storageObjectId`, never by
+ * the signed URL it was read through (#255).
  */
 export class ReadStorageObjectError extends Data.TaggedError('ReadStorageObjectError')<{
   readonly message: string
@@ -119,6 +120,12 @@ export function uploadSingleDatasetEffect(params: UploadSingleDatasetParams) {
       const response = yield* fetcher(signedUrl).pipe(
         Effect.mapError(fetchError => readFailure('Error fetching', fetchError)),
       )
+      // `fetch` resolves on an error status, and storage answers a token it
+      // refuses, or an object removed since, with one and a JSON body that
+      // would otherwise go to Galaxy as the dataset (#266).
+      if (!response.ok) {
+        return yield* Effect.fail(readFailure(`Status ${response.status} reading`))
+      }
       const buffer = yield* Effect.tryPromise({
         try: async () => Buffer.from(await response.arrayBuffer()),
         catch: caughtError => readFailure('Error reading', bt.withoutUrl(caughtError, signedUrl)),
