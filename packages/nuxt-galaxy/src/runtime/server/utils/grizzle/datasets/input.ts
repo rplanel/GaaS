@@ -1,15 +1,11 @@
-import type { DatasetState } from 'blendtype'
-import type { EventHandlerRequest, H3Event } from 'h3'
-import * as bt from 'blendtype'
+import type { DatasetState, GalaxyDataset } from 'blendtype'
 import { and, eq } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 import { analysisInputs } from '../../../db/schema/galaxy/analysisInputs'
 import { datasets } from '../../../db/schema/galaxy/datasets'
 import { Drizzle } from '../../drizzle'
-import { insertDatasetEffect, isDatasetTerminalState, UpdateDatasetError } from '../datasets'
 import { takeUniqueOrNull } from '../helper'
-import { getHistoryDb } from '../histories'
-import { uploadFileToStorage } from '../supabase'
+import { galaxyMetadataOf } from '../sync/datasetMetadata'
 
 export class GetAnalysisInputError extends Data.TaggedError('GetAnalysisInputError')<{
   readonly message: string
@@ -33,73 +29,6 @@ export function getAllAnalysisInputDatasets(analysisId: number, ownerId: string)
     })
   })
 }
-export function getAnalysisInputDataset(galaxyDatasetId: string, historyId: number, ownerId: string) {
-  return Effect.gen(function* () {
-    const useDrizzle = yield* Drizzle
-    return yield* Effect.tryPromise({
-      try: () => useDrizzle
-        .select()
-        .from(datasets)
-        .innerJoin(analysisInputs, eq(datasets.id, analysisInputs.datasetId))
-        .where(and(
-          eq(datasets.galaxyId, galaxyDatasetId),
-          eq(datasets.historyId, historyId),
-          eq(datasets.ownerId, ownerId),
-        ))
-        .then(takeUniqueOrNull),
-      catch: error => new GetAnalysisInputError({ message: `Error getting dataset:  ${error}` }),
-    },
-    )
-  })
-}
-
-export function getOrCreateInputDatasetEffect(galaxyDatasetId: string, analysisId: number, historyId: number, event: H3Event<EventHandlerRequest>, ownerId: string) {
-  return Effect.gen(function* () {
-    const datasetDb = yield* getAnalysisInputDataset(galaxyDatasetId, historyId, ownerId)
-    if (datasetDb)
-      return datasetDb.analysis_inputs
-
-    const historyDb = yield* getHistoryDb(historyId, ownerId)
-    if (!historyDb) {
-      return
-    }
-    const galaxyDataset = yield* bt.getDatasetEffect(galaxyDatasetId, historyDb.galaxyId)
-    const isDatasetTerminal = isDatasetTerminalState(galaxyDataset.state)
-    if (isDatasetTerminal) {
-      const datasetBlob = yield* bt.downloadDatasetEffect(historyDb.galaxyId, galaxyDatasetId)
-      if (datasetBlob) {
-        const data = yield* uploadFileToStorage(event, galaxyDataset.name, datasetBlob)
-        if (data) {
-          if (!data?.id || !data?.path) {
-            return yield* Effect.fail(new InsertAnalysisInputError({ message: 'Storage upload failed: missing file metadata' }))
-          }
-          const insertedDataset = yield* insertDatasetEffect({
-            galaxyId: galaxyDatasetId,
-            datasetName: galaxyDataset.name,
-            ownerId,
-            storageObjectId: data.id,
-            storagePath: data.path,
-            historyId,
-            uuid: galaxyDataset.uuid,
-            // Phase 2: Write to galaxyMetadata JSONB only
-            galaxyMetadata: {
-              extension: galaxyDataset.extension,
-              data_lines: galaxyDataset.metadata_data_lines || 0,
-              column_types: galaxyDataset.metadata_column_types,
-              column_names: galaxyDataset.metadata_column_names,
-              misc_blurb: galaxyDataset?.misc_blurb || undefined,
-              peek: galaxyDataset?.peek || undefined,
-            },
-          })
-          if (insertedDataset) {
-            return yield* insertAnalysisInputEffect(analysisId, insertedDataset.id, galaxyDataset.state)
-          }
-        }
-      }
-    }
-  })
-}
-
 export class InsertAnalysisInputError extends Data.TaggedError('InsertAnalysisInputError')<{
   readonly message: string
 
@@ -124,72 +53,26 @@ export function insertAnalysisInputEffect(analysisId: number, datasetId: number,
   })
 }
 
-export function updateDatasetBlurbEffect(datasetDbId: number, miscBlurb: string) {
-  return Effect.gen(function* () {
-    const useDrizzle = yield* Drizzle
-    const db = useDrizzle
-
-    // Phase 2: Update galaxyMetadata JSONB
-    return yield* Effect.tryPromise({
-      try: async () => {
-        // Get existing metadata
-        const existing = await db
-          .select({ galaxyMetadata: datasets.galaxyMetadata })
-          .from(datasets)
-          .where(eq(datasets.id, datasetDbId))
-          .limit(1)
-
-        const existingMetadata = existing[0]?.galaxyMetadata
-
-        if (!existingMetadata) {
-          throw new Error('Dataset metadata not found')
-        }
-
-        return await db
-          .update(datasets)
-          .set({
-            galaxyMetadata: {
-              ...existingMetadata,
-              misc_blurb: miscBlurb || undefined,
-            },
-          })
-          .where(eq(datasets.id, datasetDbId))
-          .returning({
-            updatedId: datasets.id,
-            galaxyMetadata: datasets.galaxyMetadata,
-          })
-          .then(takeUniqueOrNull)
-      },
-      catch: (error) => {
-        return new UpdateDatasetError({ message: `Error updating dataset misc_blurb: ${error}` })
-      },
-    })
-  })
-}
-
-export class UpdateAnalysisInputStateError extends Data.TaggedError('UpdateAnalysisInputStateError')<{
+export class UpdateInputDatasetError extends Data.TaggedError('UpdateInputDatasetError')<{
   readonly message: string
 }> {}
 
-export function updateAnalysisInputStateEffect(dataset: bt.GalaxyDataset, inputDatasetDbId: number, datasetDbId: number) {
+/**
+ * Writes Galaxy's metadata of the dataset an input was given onto that
+ * dataset's row, as the start reads it (#291). The row was written at upload
+ * with an extension alone, and the sync reads again only the inputs whose
+ * state has not ended, so an input already `ok` at the start gets its
+ * metadata here or never.
+ */
+export function updateInputDatasetMetadataEffect(datasetId: number, galaxyDataset: GalaxyDataset) {
   return Effect.gen(function* () {
     const useDrizzle = yield* Drizzle
-    const { state, misc_blurb } = dataset
-    yield* updateDatasetBlurbEffect(datasetDbId, misc_blurb || '')
     return yield* Effect.tryPromise({
       try: () => useDrizzle
-        .update(analysisInputs)
-        .set({ state })
-        .where(
-          and(
-            eq(analysisInputs.id, inputDatasetDbId),
-          ),
-        )
-        .returning({ updatedId: analysisInputs.id, state: analysisInputs.state })
-        .then(takeUniqueOrNull),
-      catch: (error) => {
-        return new UpdateAnalysisInputStateError({ message: `Error updating dataset: ${error}` })
-      },
+        .update(datasets)
+        .set({ galaxyMetadata: galaxyMetadataOf(galaxyDataset) })
+        .where(eq(datasets.id, datasetId)),
+      catch: error => new UpdateInputDatasetError({ message: `Error updating the input dataset's metadata: ${error}` }),
     })
   })
 }

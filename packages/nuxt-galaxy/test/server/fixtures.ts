@@ -865,10 +865,12 @@ function parseOrCondition(condition: string): OrCondition {
  * `options.rpc` answers one `rpc` call per entry, in call order, and refuses
  * once the list runs out; without it every call is granted — the `locked_at`
  * the real `acquire_sync_lock` answers — so a sync the double runs takes its
- * lock. `options.failures` makes one write fail, keyed
- * `'<table>:<insert | update | delete>'` and consumed by the first write
- * that matches — keyed by table and action rather than by position, for
- * the same reason as the answers.
+ * lock. `options.failures` makes one query fail, keyed
+ * `'<table>:<select | insert | update | delete>'` and consumed by the first
+ * query that matches — keyed by table and action rather than by position,
+ * for the same reason as the answers. A failed query answers `data: null`
+ * beside its error, as supabase-js does, so a select a caller forgets to
+ * check reads as no rows (!281, R6).
  */
 export function createStatefulSupabase(
   tables: Record<string, SupabaseRow[]>,
@@ -907,12 +909,10 @@ export function createStatefulSupabase(
       && orGroups.every(group => group.some(({ column, satisfies }) => satisfies(rowValue(row, column))))
 
     const run = (): { data: SupabaseRow[] | null, error: unknown } => {
-      if (action !== 'select') {
-        const failure = failures[`${name}:${action}`]
-        if (failure) {
-          delete failures[`${name}:${action}`]
-          return { data: null, error: failure }
-        }
+      const failure = failures[`${name}:${action}`]
+      if (failure) {
+        delete failures[`${name}:${action}`]
+        return { data: null, error: failure }
       }
       const allRows = rowsOf(name)
       switch (action) {

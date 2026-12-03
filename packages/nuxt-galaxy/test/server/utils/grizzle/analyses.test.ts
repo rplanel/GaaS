@@ -1,9 +1,11 @@
+import type { GalaxyDataset } from 'blendtype'
 import { GalaxyFetch } from 'blendtype'
 import { and, eq, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { Effect, Layer } from 'effect'
 import { describe, expect, it, vi } from 'vitest'
 import { analyses } from '../../../../src/runtime/server/db/schema/galaxy/analyses'
+import { analysisInputs } from '../../../../src/runtime/server/db/schema/galaxy/analysisInputs'
 import { analysisMonitoring } from '../../../../src/runtime/server/db/schema/galaxy/analysisMonitoring'
 import { datasets } from '../../../../src/runtime/server/db/schema/galaxy/datasets'
 import { histories } from '../../../../src/runtime/server/db/schema/galaxy/histories'
@@ -23,6 +25,7 @@ import {
 } from '../../../../src/runtime/server/utils/grizzle/analyses'
 import { AnalysisFiles, RemoveAnalysisFilesError } from '../../../../src/runtime/server/utils/grizzle/analysisFiles'
 import { finalizeAnalysisMonitoringEffect } from '../../../../src/runtime/server/utils/grizzle/analysisMonitoring'
+import { UpdateInputDatasetError } from '../../../../src/runtime/server/utils/grizzle/datasets/input'
 import {
   createFailingGalaxyLayer,
   createLogCaptureLayer,
@@ -30,13 +33,16 @@ import {
   createMockDrizzleResult,
   createMockGalaxyLayer,
   createRecordingGalaxyLayer,
+  createRoutedGalaxyLayer,
   expectFailure,
+  expectFailureOf,
   expectSuccess,
   mockDbAnalysis,
   mockDbHistory,
   mockDrizzleInsertRejects,
   mockDrizzleSelectRejects,
   mockDrizzleUpdateRejects,
+  mockGalaxyDataset,
   mockGalaxyHistory,
   mockGalaxyInvocation,
 } from '../../fixtures'
@@ -134,6 +140,100 @@ describe('runAnalysis', () => {
     expect(drizzle.mock.insert).toHaveBeenCalledWith(analyses)
     const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
     expect(analysisValues).toMatchObject({ workflowId: 1, workflowRevision: 3 })
+  })
+})
+
+/**
+ * #291. The start reads from Galaxy the dataset each input was given and
+ * records the input with the state Galaxy reports. The sync reads again only
+ * the inputs whose state has not ended, so a dataset whose upload had already
+ * finished gets Galaxy's metadata here or never.
+ */
+describe('runAnalysis: the inputs', () => {
+  const okTabular: GalaxyDataset = {
+    ...mockGalaxyDataset,
+    state: 'ok',
+    extension: 'tabular',
+    metadata_data_lines: 3,
+    metadata_column_types: ['str', 'int'],
+    metadata_column_names: ['gene', 'count'],
+    misc_blurb: '3 lines',
+    peek: 'gene\tcount',
+  }
+
+  function start(drizzle: ReturnType<typeof createMockDrizzle>) {
+    return runAnalysis(
+      'Test Analysis',
+      'galaxy-history-1',
+      { galaxyId: 'galaxy-wf-1', revision: 3 },
+      1,
+      1,
+      'owner-uuid-1',
+      { 0: { id: 'gd-in', src: 'hda', dbid: 9 } },
+      {},
+      {},
+    ).pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(createRoutedGalaxyLayer({ 'contents/gd-in': okTabular, 'invocations': mockGalaxyInvocation })),
+      Effect.runPromiseExit,
+    )
+  }
+
+  /** The insert of the input row, among the analysis's and its monitoring record's. */
+  function inputInsert(drizzle: ReturnType<typeof createMockDrizzle>) {
+    const index = drizzle.mock.insert.mock.calls.findIndex((call: unknown[]) => call[0] === analysisInputs)
+    return index === -1
+      ? undefined
+      : {
+          values: drizzle.mock.insert.mock.results[index]?.value.values.mock.calls[0]?.[0],
+          order: drizzle.mock.insert.mock.invocationCallOrder[index]!,
+        }
+  }
+
+  it('records Galaxy\'s metadata on the row of the dataset each input was given', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+
+    expectSuccess(await start(drizzle), () => {})
+
+    expect(drizzle.mock.update).toHaveBeenCalledWith(datasets)
+    const datasetUpdate = drizzle.mock.update.mock.results[0]?.value
+    expect(datasetUpdate.set).toHaveBeenCalledWith({
+      galaxyMetadata: {
+        extension: 'tabular',
+        data_lines: 3,
+        column_types: ['str', 'int'],
+        column_names: ['gene', 'count'],
+        misc_blurb: '3 lines',
+        peek: 'gene\tcount',
+      },
+    })
+    expect(datasetUpdate.where).toHaveBeenCalledWith(eq(datasets.id, 9))
+  })
+
+  // As the sync writes the metadata before the state: an input row is never
+  // recorded `ok` over a dataset row that lacks Galaxy's metadata.
+  it('writes the metadata before it records the input with the state Galaxy reports', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+
+    expectSuccess(await start(drizzle), () => {})
+
+    const input = inputInsert(drizzle)
+    expect(input?.values).toEqual({ analysisId: 1, datasetId: 9, state: 'ok' })
+    expect(drizzle.mock.update).toHaveBeenCalledWith(datasets)
+    expect(drizzle.mock.update.mock.invocationCallOrder[0]).toBeLessThan(input!.order)
+  })
+
+  it('fails when the metadata write is refused, recording no input row', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    drizzle.mock.update.mockImplementation(mockDrizzleUpdateRejects(['set', 'where'], new Error('refused')))
+
+    const exit = await start(drizzle)
+
+    expectFailureOf(exit, UpdateInputDatasetError, error => expect(error.message).toMatch(/refused/))
+    expect(inputInsert(drizzle)).toBeUndefined()
   })
 })
 

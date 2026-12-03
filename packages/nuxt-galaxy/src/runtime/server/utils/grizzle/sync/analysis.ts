@@ -4,6 +4,7 @@ import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
 import { Cause, Data, Duration, Effect } from 'effect'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, isInvocationTerminalState } from '../analysisMonitoring'
+import { syncInputDatasetsEffect } from './input'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
 import { acquireSyncLock, releaseSyncLock, SyncLockHeld } from './lock'
 import { syncOutputDatasetEffect } from './output'
@@ -575,6 +576,10 @@ export function syncAnalysisEffect(
         stderr,
       )
     }
+
+    // The inputs' datasets, before any job (#291): their metadata and state
+    // as Galaxy reports them. An input already terminal is not read again.
+    yield* syncInputDatasetsEffect(analysisId, analysis.history_id, supabase, galaxyLayer)
 
     // Read once, before the loop: a mapped step asks after one job per
     // element, and a row-by-row lookup would only move #106's N+1 from

@@ -12,9 +12,11 @@
  * - The name stays last because a download, through a signed URL of the path,
  *   is saved under it.
  *
- * This lives outside `server/` and `app/` because the browser's upload and the
- * server's both write through a session, and both must name the folder the
- * policy checks.
+ * Its one caller is the Datasets page's upload, in the browser
+ * (`uploadFileToStorageEffect`). The server writes no file through a session
+ * since #291 removed its own upload: only the service-role sync writes, at
+ * `datasetStoragePath`. It stays in `shared/` from when both halves named
+ * this folder.
  */
 export function userStoragePath(userId: string, uploadId: string, name: string): string {
   return `${userId}/${uploadId}/${name}`

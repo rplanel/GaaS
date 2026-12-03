@@ -36,14 +36,15 @@ function createStream(): ReadableStream<Uint8Array> {
 
 /**
  * The world one sync runs in: one analysis (or the batch's two), the
- * history it reads its Galaxy history id from, empty jobs, datasets and
- * analysis outputs for it to record into, and the storage object the
+ * history it reads its Galaxy history id from, no input, empty jobs,
+ * datasets and analysis outputs for it to record into, and the storage object the
  * `uploadStreamToStorage` mock hands back, whose owner the sync sets.
  */
 function createSyncWorld(analyses: Array<Record<string, unknown>>) {
   return {
     analyses,
     histories: [{ id: 10, galaxy_id: 'galaxy-history-1' }],
+    analysis_inputs: [],
     jobs: [],
     datasets: [],
     analysis_outputs: [],
@@ -160,6 +161,72 @@ describe('sync-flow integration', () => {
     expect(calls.from).toContainEqual(['datasets'])
     expect(calls.from).toContainEqual(['analysis_outputs'])
     expect(calls.update).toContainEqual([expect.objectContaining({ state: 'ok', is_sync: true })])
+  })
+
+  it('brings an input dataset\'s metadata and state up to date with Galaxy (#291)', async () => {
+    const world = createSyncWorld([
+      { id: 1, state: 'scheduled', galaxy_id: 'galaxy-invocation-1', history_id: 10, owner_id: 'owner-uuid-1', sync_attempts: 0 },
+    ])
+    const { supabase, rows } = createStatefulSupabase({
+      ...world,
+      // As the start endpoint leaves them: the upload's metadata, and the
+      // state Galaxy reported when the analysis started
+      datasets: [{ id: 7, history_id: 10, galaxy_id: 'input-1', galaxy_metadata: { extension: 'tabular', data_lines: 0 } }],
+      analysis_inputs: [{ id: 3, analysis_id: 1, dataset_id: 7, state: 'queued', datasets: { galaxy_id: 'input-1' } }],
+    })
+    const inputDataset: bt.GalaxyDataset = {
+      dataset_id: 'input-1',
+      type: 'tabular',
+      extension: 'tabular',
+      purged: false,
+      deleted: false,
+      name: 'counts.tsv',
+      file_size: 24,
+      tags: [],
+      resubmitted: false,
+      create_time: '2024-01-01T00:00:00.000Z',
+      state: 'ok',
+      creating_job: 'upload-job',
+      visible: true,
+      history_id: 'galaxy-history-1',
+      accessible: true,
+      uuid: 'input-uuid-1',
+      metadata_comment_lines: 0,
+      metadata_data_lines: 2,
+      metadata_column_types: ['str', 'int'],
+      metadata_column_names: ['gene', 'count'],
+      misc_blurb: '2 lines',
+      peek: 'gene\tcount',
+    }
+    mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
+    mockUseSyncGalaxyLayer.mockReturnValue(createRoutedGalaxyLayer({
+      'api/invocations/galaxy-invocation-1': {
+        model_class: 'WorkflowInvocation',
+        id: 'galaxy-invocation-1',
+        state: 'completed',
+        update_time: '2024-01-01T00:00:00.000Z',
+        create_time: '2024-01-01T00:00:00.000Z',
+        workflow_id: 'galaxy-workflow-1',
+        history_id: 'galaxy-history-1',
+        uuid: 'invocation-uuid-1',
+        steps: [],
+      } satisfies bt.GalaxyInvocation,
+      'api/histories/galaxy-history-1/contents/input-1': inputDataset,
+    }))
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 1 }, context: {} })
+
+    expect(result.result!.synced).toBe(1)
+    expect(rows('analysis_inputs')[0]!.state).toBe('ok')
+    expect(JSON.parse(JSON.stringify(rows('datasets')[0]!.galaxy_metadata))).toStrictEqual({
+      extension: 'tabular',
+      data_lines: 2,
+      column_types: ['str', 'int'],
+      column_names: ['gene', 'count'],
+      misc_blurb: '2 lines',
+      peek: 'gene\tcount',
+    })
   })
 
   it('recovers from one 503 Galaxy answer through the per-call retry within a single run', async () => {
@@ -435,6 +502,7 @@ describe('sync-flow integration', () => {
         },
       ],
       histories: [{ id: historyId, galaxy_id: galaxyHistoryId }],
+      analysis_inputs: [],
       jobs: [
         { id: dbJobId, galaxy_id: galaxyJobId, analysis_id: analysisId, state: 'ok', update_time: '2024-01-01T00:00:00.000Z' },
       ],

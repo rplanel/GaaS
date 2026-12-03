@@ -21,23 +21,6 @@ export class GetHistoryError extends Data.TaggedError('GetHistoryError')<{
   readonly message: string
 }> { }
 
-export function getHistoryDb(historyId: number, ownerId: string) {
-  return Effect.gen(function* () {
-    const useDrizzle = yield* Drizzle
-    return yield* Effect.tryPromise({
-      try: () => useDrizzle
-        .select()
-        .from(histories)
-        .where(and(
-          eq(histories.id, historyId),
-          eq(histories.ownerId, ownerId),
-        ))
-        .then(takeUniqueOrNull),
-      catch: error => new GetHistoryError({ message: `Error getting history: ${error}` }),
-    })
-  })
-}
-
 export function getAnalysisHistory(historyId: number, ownerId: string) {
   return Effect.gen(function* () {
     const useDrizzle = yield* Drizzle

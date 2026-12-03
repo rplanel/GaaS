@@ -8,8 +8,6 @@ import {
   deleteHistory,
   discardPreparedHistoryEffect,
   getAnalysisHistory,
-  getHistoryDb,
-  GetHistoryError,
   insertHistory,
   InsertHistoryError,
   isHistoryTerminalState,
@@ -61,46 +59,6 @@ describe('isHistoryTerminalState', () => {
     expect(isHistoryTerminalState('upload')).toBe(false)
     expect(isHistoryTerminalState('empty')).toBe(false)
     expect(isHistoryTerminalState('discarded')).toBe(false)
-  })
-})
-
-describe('getHistoryDb', () => {
-  it('should return a history when found', async () => {
-    const drizzle = createMockDrizzle()
-    drizzle.setResult([mockDbHistory])
-
-    const result = await getHistoryDb(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.runPromise,
-    )
-
-    expect(result).toEqual(mockDbHistory)
-  })
-
-  it('should return null when no history is found', async () => {
-    const drizzle = createMockDrizzle()
-    drizzle.setResult([])
-
-    const result = await getHistoryDb(999, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.runPromise,
-    )
-
-    expect(result).toBeNull()
-  })
-
-  it('should fail with GetHistoryError on database error', async () => {
-    const drizzle = createMockDrizzle()
-    drizzle.mock.select.mockImplementation(mockDrizzleSelectRejects(['from', 'where'], new Error('DB error')))
-
-    const exit = await getHistoryDb(1, 'owner-uuid-1').pipe(
-      Effect.provide(drizzle.layer),
-      Effect.runPromiseExit,
-    )
-
-    expectFailure(exit, (error) => {
-      expect(error).toBeInstanceOf(GetHistoryError)
-    })
   })
 })
 

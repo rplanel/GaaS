@@ -1,8 +1,5 @@
-import { Effect, Layer } from 'effect'
 import postgres from 'postgres'
 import { afterAll, describe, expect, it } from 'vitest'
-import { ServerSupabaseClient, uploadFileToStorage } from '../../../src/runtime/server/utils/grizzle/supabase'
-import { createMockEvent } from '../fixtures'
 import { createServiceRoleClient, DATABASE_URL, missingKeyError, resolvePublishableKey, resolveServiceKey, signInAsNewUser } from './supabaseClients'
 
 /**
@@ -77,33 +74,6 @@ describe.skipIf(!postgresAnswers)('the analysis_files insert policy', () => {
       await service.storage.from('analysis_files').remove(Object.values(attempts))
       await user.deleteUser()
       await other?.deleteUser()
-    }
-  })
-
-  it('lets the server copy a file through the user\'s session, into the user\'s folder', async () => {
-    if (serviceKey === undefined) {
-      throw missingKeyError('the #269 insert policy test')
-    }
-    if (publishableKey === undefined) {
-      throw missingKeyError('the #269 insert policy test', 'publishable')
-    }
-    const service = createServiceRoleClient(serviceKey)
-    const user = await signInAsNewUser(service, publishableKey)
-    const session = Layer.succeed(ServerSupabaseClient, () => Effect.succeed(user.session))
-    let path: string | undefined
-    try {
-      const uploaded = await uploadFileToStorage(createMockEvent(), 'input.txt', new Blob(['an input'])).pipe(
-        Effect.provide(session),
-        Effect.runPromise,
-      )
-      path = uploaded.path
-
-      expect(uploaded.path).toMatch(new RegExp(`^${user.userId}/[0-9a-f-]{36}/input\\.txt$`))
-    }
-    finally {
-      if (path !== undefined)
-        await service.storage.from('analysis_files').remove([path])
-      await user.deleteUser()
     }
   })
 })

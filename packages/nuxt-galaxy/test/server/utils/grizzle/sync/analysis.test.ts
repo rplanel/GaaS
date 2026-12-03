@@ -3,6 +3,7 @@ import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
 import { Cause, Effect, Exit, Fiber, Layer } from 'effect'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { syncInputDatasetsEffect, SyncInputError } from '../../../../../src/runtime/server/utils/grizzle/sync/input'
 import { syncJobEffect, SyncJobError } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import {
   acquireSyncLock,
@@ -31,6 +32,11 @@ vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/lock', async impor
 vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/job', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../../src/runtime/server/utils/grizzle/sync/job')>(),
   syncJobEffect: vi.fn<typeof syncJobEffect>(),
+}))
+
+vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/input', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../../src/runtime/server/utils/grizzle/sync/input')>(),
+  syncInputDatasetsEffect: vi.fn<typeof syncInputDatasetsEffect>(),
 }))
 
 vi.mock('../../../../../src/runtime/server/utils/grizzle/sync/output', async importOriginal => ({
@@ -241,6 +247,7 @@ describe('syncAnalysisEffect', () => {
     vi.mocked(releaseSyncLock).mockReturnValue(Effect.void)
     vi.mocked(syncJobEffect).mockReturnValue(Effect.succeed(42))
     vi.mocked(syncOutputDatasetEffect).mockReturnValue(Effect.void)
+    vi.mocked(syncInputDatasetsEffect).mockReturnValue(Effect.void)
   })
 
   // Shared by every describe below: a mapped step, a subworkflow step and an
@@ -451,6 +458,37 @@ describe('syncAnalysisEffect', () => {
       [{ sync_requested_at: null }],
     ])
     expect(callsTo(calls, 'from').slice(-3)).toEqual([['histories'], ['analyses'], ['analyses']])
+  })
+
+  describe('the input datasets (#291)', () => {
+    const oneJobInvocation = (): bt.GalaxyInvocation => invocationWith([step({ job_id: 'galaxy-job-1' })])
+
+    it('brings them up to date in the analysis\'s history, before any job', async () => {
+      vi.mocked(syncInputDatasetsEffect).mockClear()
+      vi.mocked(syncJobEffect).mockClear()
+      const supabase = createMockSupabase({ analysisSelectResult: { data: baseAnalysisRow, error: null } })
+      const layer = createMockGalaxyLayer(oneJobInvocation())
+
+      await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig))
+
+      expect(syncInputDatasetsEffect).toHaveBeenCalledExactlyOnceWith(analysisId, historyId, supabase, layer)
+      expect(vi.mocked(syncInputDatasetsEffect).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(syncJobEffect).mock.invocationCallOrder[0]!)
+    })
+
+    it('fails the attempt when they cannot be brought up to date, writing no job and saving a backoff', async () => {
+      vi.mocked(syncJobEffect).mockClear()
+      vi.mocked(syncInputDatasetsEffect).mockReturnValue(Effect.fail(new SyncInputError({ message: 'Failed to fetch input dataset from Galaxy: down' })))
+      const supabase = createMockSupabase({ analysisSelectResult: { data: baseAnalysisRow, error: null } })
+      const layer = createMockGalaxyLayer(oneJobInvocation())
+
+      const exit = await Effect.runPromise(syncAnalysisEffect(analysisId, ownerId, supabase, layer, defaultSyncConfig).pipe(Effect.exit))
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(syncJobEffect).not.toHaveBeenCalled()
+      expect(supabase.__calls.update).toContainEqual([expect.objectContaining({ sync_attempts: 1 })])
+      expect(supabase.__calls.update).not.toContainEqual([{ is_sync: true }])
+    })
   })
 
   describe('a step that maps over a collection', () => {

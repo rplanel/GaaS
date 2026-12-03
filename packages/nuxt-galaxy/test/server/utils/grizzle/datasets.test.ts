@@ -10,7 +10,6 @@ import { UrlFetch } from '../../../../src/runtime/server/utils/fetch'
 import {
   getStorageObject,
   GetStorageObjectError,
-  isDatasetTerminalState,
   MissingStorageObjectIdError,
   ReadStorageObjectError,
   UnexpectedUploadResultError,
@@ -549,30 +548,6 @@ describe('uploadDatasetsEffect', () => {
     )
 
     expect(result).toHaveLength(1)
-  })
-})
-
-// ============================================================================
-// Tests: isDatasetTerminalState
-// ============================================================================
-
-describe('isDatasetTerminalState', () => {
-  it('returns true for terminal states', () => {
-    expect(isDatasetTerminalState('ok')).toBe(true)
-    expect(isDatasetTerminalState('error')).toBe(true)
-    expect(isDatasetTerminalState('empty')).toBe(true)
-    expect(isDatasetTerminalState('discarded')).toBe(true)
-    expect(isDatasetTerminalState('failed_metadata')).toBe(true)
-  })
-
-  it('returns false for non-terminal states', () => {
-    expect(isDatasetTerminalState('new')).toBe(false)
-    expect(isDatasetTerminalState('upload')).toBe(false)
-    expect(isDatasetTerminalState('queued')).toBe(false)
-    expect(isDatasetTerminalState('running')).toBe(false)
-    expect(isDatasetTerminalState('setting_metadata')).toBe(false)
-    expect(isDatasetTerminalState('paused')).toBe(false)
-    expect(isDatasetTerminalState('deferred')).toBe(false)
   })
 })
 

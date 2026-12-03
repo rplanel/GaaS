@@ -97,7 +97,7 @@ The form a user fills to start an analysis of one workflow: a dataset for each i
 _Avoid_: Invoke form, run form, launch form
 
 **Sync**:
-The server bringing an analysis up to date with Galaxy: reading its invocation and jobs and copying its output datasets into GaaS, so that what a user reads comes from GaaS and never from Galaxy directly. It runs on a schedule and when the analysis page asks for one.
+The server bringing an analysis up to date with Galaxy: reading its invocation and jobs, bringing the datasets its inputs were given up to date, and copying its output datasets into GaaS, so that what a user reads comes from GaaS and never from Galaxy directly. It runs on a schedule and when the analysis page asks for one.
 _Avoid_: Poll, refresh, update, import
 
 **Sync request**:

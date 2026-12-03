@@ -106,6 +106,7 @@ const SYNC_STEPS = [
   { id: 'take-lock', marker: 'acquireSyncLock(' },
   { id: 'read-invocation', marker: 'fetchInvocationEffect(analysis.galaxy_id' },
   { id: 'set-outcome', marker: 'updateAnalysisMonitoringOutcome(' },
+  { id: 'update-inputs', marker: 'syncInputDatasetsEffect(' },
   { id: 'update-jobs', marker: 'syncJobEffect(' },
   { id: 'copy-outputs', marker: 'syncOutputDatasetEffect(' },
   { id: 'write-history', marker: '.from(\'histories\')' }

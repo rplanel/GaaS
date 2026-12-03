@@ -1,4 +1,3 @@
-import type { DatasetState, DatasetTerminalState } from 'blendtype'
 import type { EventHandlerRequest, H3Event } from 'h3'
 
 import type { NewDataset } from '../../../types/nuxt-galaxy'
@@ -51,10 +50,6 @@ export class NotDefinedInsertedDatasetError extends Data.TaggedError('NotDefined
 }> {}
 
 export class InsertDatasetError extends Data.TaggedError('InsertDatasetError')<{
-  readonly message: string
-}> {}
-
-export class UpdateDatasetError extends Data.TaggedError('UpdateDatasetError')<{
   readonly message: string
 }> {}
 
@@ -237,10 +232,6 @@ export function getStorageObject(storageObjectId: string) {
       catch: error => new GetStorageObjectError({ message: `Error getting storage object: ${error}` }),
     })
   })
-}
-
-export function isDatasetTerminalState(state: DatasetState): boolean {
-  return bt.DatasetsTerminalStates.includes(state as DatasetTerminalState)
 }
 
 export function insertDatasetEffect(dataset: NewDataset) {

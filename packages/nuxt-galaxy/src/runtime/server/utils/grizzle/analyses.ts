@@ -12,7 +12,7 @@ import { uploadedDatasets } from '../../db/schema/galaxy/uploadedDatasets'
 import { Drizzle } from '../drizzle'
 import { AnalysisFiles } from './analysisFiles'
 import { finalizeAnalysisMonitoringEffect, insertAnalysisMonitoringEffect } from './analysisMonitoring'
-import { insertAnalysisInputEffect } from './datasets/input'
+import { insertAnalysisInputEffect, updateInputDatasetMetadataEffect } from './datasets/input'
 import { takeExactlyOne, takeUniqueOrNull } from './helper'
 
 export { isInvocationTerminalState } from './analysisMonitoring'
@@ -92,6 +92,10 @@ export function runAnalysis(
         return Effect.gen(function* () {
           if (dbid) {
             const dataset = yield* bt.getDatasetEffect(galaxyDatasetId, galaxyHistoryId)
+            // The metadata first, as the sync writes it before the state: an
+            // input is never recorded `ok` over a dataset row that lacks it
+            // (#291).
+            yield* updateInputDatasetMetadataEffect(dbid, dataset)
             return yield* insertAnalysisInputEffect(
               insertedAnalysisId,
               dbid,

@@ -44,7 +44,7 @@ function columnX(column: number) {
   return LABEL_WIDTH + column * COLUMN
 }
 
-const LANE_WIDTH = columnX(18) + NODE_WIDTH + 30
+const LANE_WIDTH = columnX(19) + NODE_WIDTH + 30
 
 export const lifeOfAnAnalysisLanes = [
   { id: 'browser', label: 'Browser', y: 0, height: 100 },
@@ -81,7 +81,7 @@ const laneNodes: Node<LifeOfAnAnalysisLaneData>[] = lifeOfAnAnalysisLanes.map((l
   style: { width: `${LANE_WIDTH}px`, height: `${lane.height}px` }
 }))
 
-const ANALYSIS_PAGE_WIDTH = columnX(16) - columnX(10) + NODE_WIDTH
+const ANALYSIS_PAGE_WIDTH = columnX(17) - columnX(10) + NODE_WIDTH
 
 /**
  * A node in the browser lane that spans the server columns `from` to `to`,
@@ -108,10 +108,10 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
     width: ANALYSIS_PAGE_WIDTH,
     bottomHandles: [
       { id: 'sync-request', left: NODE_WIDTH / 2 },
-      { id: 'realtime', left: columnX(16) - columnX(10) + NODE_WIDTH / 2 }
+      { id: 'realtime', left: columnX(17) - columnX(10) + NODE_WIDTH / 2 }
     ]
   }),
-  step('results', 'browser', 'Results view, chosen by rung: exact, name-level, app-wide, else generic', { x: columnX(18), y: ROW_TOP }),
+  step('results', 'browser', 'Results view, chosen by rung: exact, name-level, app-wide, else generic', { x: columnX(19), y: ROW_TOP }),
 
   // GaaS server, in the order the start endpoint runs them
   step('check-user', 'server', 'Check user', { x: columnX(1), y: ROW_TOP }),
@@ -129,8 +129,8 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   step('history-row', 'supabase', 'History row', { x: columnX(6) - 80, y: ROW_TOP }),
   step('input-datasets', 'supabase', 'Datasets in storage, where inputs come from', { x: columnX(7) - 80, y: ROW_TOP }),
   step('analysis-row', 'supabase', 'Analysis row and monitoring record', { x: columnX(9) - 80, y: ROW_TOP }),
-  step('output-datasets', 'supabase', 'Output datasets in storage', { x: columnX(15), y: ROW_TOP }),
-  step('realtime', 'supabase', 'Realtime pushes changed analysis, job and output rows', { x: columnX(16), y: ROW_BOTTOM }),
+  step('output-datasets', 'supabase', 'Output datasets in storage', { x: columnX(16), y: ROW_TOP }),
+  step('realtime', 'supabase', 'Realtime pushes changed analysis, job and output rows', { x: columnX(17), y: ROW_BOTTOM }),
 
   // Galaxy. Each node sits half a node right of the server step that makes
   // it, for the same reason. The nodes sit low in their lane so that the
@@ -141,7 +141,7 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   step('galaxy-invocation', 'galaxy', 'Invocation', { x: columnX(8) + 80, y: 50 }),
   step('galaxy-jobs', 'galaxy', 'Jobs', { x: columnX(12) + 40, y: 90 }),
   // Above the job rows arrow, which runs under it to Realtime
-  step('galaxy-outputs', 'galaxy', 'Output datasets', { x: columnX(15) - 80, y: 30 }),
+  step('galaxy-outputs', 'galaxy', 'Output datasets', { x: columnX(16) - 80, y: 30 }),
 
   // Sync task: two triggers into the same lane, then the steps in the order
   // `syncAnalysisEffect` (`utils/grizzle/sync/analysis.ts`) runs them
@@ -150,11 +150,12 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   step('take-lock', 'sync', 'Take the sync lock', { x: columnX(11), y: ROW_MIDDLE }),
   step('read-invocation', 'sync', 'Read invocation and jobs', { x: columnX(12), y: ROW_MIDDLE }),
   step('set-outcome', 'sync', 'Set the analysis state; once it ends, the outcome on the monitoring record', { x: columnX(13), y: ROW_MIDDLE }),
+  step('update-inputs', 'sync', 'Bring the input datasets up to date', { x: columnX(14), y: ROW_MIDDLE }),
   // For each step of the invocation: its changed jobs, then its outputs
-  step('update-jobs', 'sync', 'For each step: update its changed jobs', { x: columnX(14), y: ROW_MIDDLE }),
-  step('copy-outputs', 'sync', 'Copy its output datasets to storage', { x: columnX(15), y: ROW_MIDDLE }),
-  step('write-history', 'sync', 'Write the history row, then mark the analysis synced', { x: columnX(16), y: ROW_MIDDLE }),
-  step('release-lock', 'sync', 'Release the lock', { x: columnX(17), y: ROW_MIDDLE })
+  step('update-jobs', 'sync', 'For each step: update its changed jobs', { x: columnX(15), y: ROW_MIDDLE }),
+  step('copy-outputs', 'sync', 'Copy its output datasets to storage', { x: columnX(16), y: ROW_MIDDLE }),
+  step('write-history', 'sync', 'Write the history row, then mark the analysis synced', { x: columnX(17), y: ROW_MIDDLE }),
+  step('release-lock', 'sync', 'Release the lock', { x: columnX(18), y: ROW_MIDDLE })
 ]
 
 // Lanes first: a child node must come after its parent.
@@ -235,7 +236,7 @@ export const lifeOfAnAnalysisEdges: Edge[] = [
   edge('sync-request', 't1', 'analysis-row', 'b2', 'request stored'),
   edge('sync-request', 'r', 'take-lock', 'l'),
   edge('schedule', 'r', 'take-lock', 'l'),
-  ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-jobs', 'copy-outputs', 'write-history', 'release-lock'),
+  ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-inputs', 'update-jobs', 'copy-outputs', 'write-history', 'release-lock'),
   // The attempt's finish spends the request it was holding on the row
   // (#237): drawn from the lane's last step, the arrow runs back along it
   edge('release-lock', 't1', 'analysis-row', 'b1', 'request spent'),
@@ -243,6 +244,12 @@ export const lifeOfAnAnalysisEdges: Edge[] = [
   edge('read-invocation', 't1', 'galaxy-invocation', 'b2', 'read'),
   edge('read-invocation', 't3', 'galaxy-jobs', 'b2', 'read'),
   edge('set-outcome', 't2', 'analysis-row', 'b3', 'state, outcome'),
+  // The read curves: a stepped route runs through the Galaxy nodes between.
+  // The write climbs to the analysis row's free right side: a curve into
+  // its bottom runs behind the jobs node, and a stepped route there merges
+  // with the state arrow.
+  edge('update-inputs', 't1', 'galaxy-datasets', 'b3', 'read unsettled', 'default'),
+  edge('update-inputs', 't2', 'analysis-row', 'r', 'input datasets\' state, metadata'),
   edge('update-jobs', 't1', 'galaxy-jobs', 'r', 'read changed'),
   edge('update-jobs', 't2', 'realtime', 'b1'),
   edge('copy-outputs', 't1', 'galaxy-outputs', 'b3', 'download'),
