@@ -461,13 +461,13 @@ describe('uploadSingleDatasetEffect', () => {
       Effect.runPromiseExit,
     )
 
-    // The upload failure reaches the caller wrapped by deleteHistoryEffect,
-    // which also goes through GalaxyFetch: blendtype removes the history
-    // itself when an upload fails, and here that removal fails too, on the
-    // same layer. Nothing in this package wraps it any more — the prepared
-    // analysis is unwound by `POST /api/db/analyses` (#39).
+    // The upload's own failure reaches the caller as it is. Every request on
+    // this layer fails, so a history removal from blendtype would fail too
+    // and its "Error deleting history" would be the error (#267). Nothing in
+    // this package wraps it either — the prepared analysis is unwound by
+    // `POST /api/db/analyses` (#39).
     expectFailureOf(exit, HistoryError, (error) => {
-      expect(error.message).toContain('Upload failed')
+      expect(error.message).toMatch(/^Error uploading file .*Upload failed/)
     })
   })
 })

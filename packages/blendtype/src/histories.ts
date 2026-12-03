@@ -219,6 +219,10 @@ export function deleteHistory(historyId: string, layer: Layer.Layer<GalaxyFetch>
 }
 
 interface UploadFileBaseParams {
+  /**
+   * A failed upload leaves this history as it is. The caller made it, so
+   * removing it is the caller's call (#267).
+   */
   historyId: string
   name: string
 }
@@ -335,11 +339,6 @@ export function uploadFileToHistoryFromBufferEffect(params: uploadFileFromFile) 
         }),
     ).pipe(
       Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromBufferEffect] uploaded file to history')),
-      Effect.catch((error) => {
-        return deleteHistoryEffect(historyId).pipe(
-          Effect.flatMap(() => Effect.fail(error)),
-        )
-      }),
     )
 
     return uploadedDataset
@@ -398,11 +397,6 @@ export function uploadFileToHistoryFromUrlEffect(params: uploadFileFromUrl) {
         }),
     ).pipe(
       Effect.tap(() => Effect.logInfo('[uploadFileToHistoryFromUrlEffect] uploaded file to history')),
-      Effect.catch((error) => {
-        return deleteHistoryEffect(historyId).pipe(
-          Effect.flatMap(() => Effect.fail(error)),
-        )
-      }),
     )
   }).pipe(
     // srcUrl is left out on purpose: a host passes a signed URL here, whose

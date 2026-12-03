@@ -1,10 +1,15 @@
 import type { H3Event } from 'h3'
+import type { AddressInfo } from 'node:net'
+import { createServer } from 'node:http'
 import { inspect } from 'node:util'
 import { useRuntimeConfig } from '#imports'
 import { serverSupabaseClient } from '#supabase/server'
+import { makeConfigLayer } from 'blendtype'
 import { Effect, Layer } from 'effect'
 import { log, useLogger } from 'evlog'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { createUploadRefusingLayer } from '../../../../../blendtype/test/fixtures'
+import { useGalaxyLayer } from '../../../../src/runtime/server/utils/galaxy'
 import { createMockSupabaseClient, mockSupabaseUser } from '../../fixtures'
 import { createMockRequestLogger } from '../../setup'
 import { dataInputStep, workflowDefinition } from '../../workflowDefinition'
@@ -17,6 +22,8 @@ import { dataInputStep, workflowDefinition } from '../../workflowDefinition'
  * `runGalaxyEffect`'s logger. Here the upload is the real one, on the blob
  * path, with `UrlFetch`, `withoutUrl` and `toHttpError` real too; what is
  * mocked is only what stands between the request and the upload.
+ *
+ * #267 uses the same set-up for an upload Galaxy refuses, on both paths.
  */
 
 const STORAGE_OBJECT_ID = 'storage-object-255'
@@ -51,6 +58,7 @@ vi.mock('../../../../src/runtime/server/utils/drizzle.js', async (importOriginal
 })
 
 // Nothing reaches Galaxy before the input is read, and the read is what fails.
+// A test that needs Galaxy to answer hands it a layer of its own (#267).
 vi.mock('../../../../src/runtime/server/utils/galaxy.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../src/runtime/server/utils/galaxy')>(),
   useGalaxyLayer: vi.fn(() => Layer.empty),
@@ -168,5 +176,110 @@ describe('post /api/db/analyses, when an input cannot be read from storage', () 
     // the session user the real `getSupabaseUser` read is the one the
     // analysis was prepared for, so the request did go through it
     expect(mocks.addHistoryEffect).toHaveBeenCalledWith('Test Analysis', mockSupabaseUser.id)
+  })
+})
+
+// #267. blendtype's upload used to remove the history itself when Galaxy
+// refused it, and then the handler's discard removed it again; the second
+// removal failed, and blendtype's own failed removal replaced the upload's
+// error. The history is the handler's, so the handler's discard is the only
+// removal.
+describe('post /api/db/analyses, when Galaxy refuses an input\'s upload', () => {
+  /** Sends the input to Galaxy by blob (TUS) or by signed URL. */
+  function uploadBy(useBlobUpload: boolean) {
+    const config = useRuntimeConfig()
+    vi.mocked(useRuntimeConfig).mockReturnValue({
+      ...config,
+      public: { ...config.public, galaxy: { ...config.public.galaxy, useBlobUpload } },
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(serverSupabaseClient).mockResolvedValue(createMockSupabaseClient({
+      storageResult: { data: { signedUrl }, error: null },
+    }) as any)
+    mocks.checkGalaxyHealthEffect.mockReturnValue(Effect.succeed({ status: 'up', maintenance: null }))
+    mocks.getWorkflowEffect.mockReturnValue(Effect.succeed({
+      id: 1,
+      name: 'Test Workflow',
+      galaxyId: 'galaxy-wf-1',
+      versionKey: '1.0',
+      revision: 0,
+      active: true,
+      definition: workflowDefinition({ 0: dataInputStep(0, 'Input FASTQ') }),
+    }))
+    mocks.addHistoryEffect.mockReturnValue(Effect.succeed({ id: 1, galaxyId: 'galaxy-history-1' }))
+    mocks.discardPreparedHistoryEffect.mockReturnValue(Effect.void)
+    mocks.readBody.mockResolvedValue({
+      name: 'Test Analysis',
+      datamap: { 0: { storage_object_id: STORAGE_OBJECT_ID } },
+      parameters: {},
+      workflowId: 1,
+    })
+  })
+
+  // `vi.clearAllMocks` keeps a `mockReturnValue`, so the layer is put back
+  afterEach(() => {
+    vi.mocked(useGalaxyLayer).mockReturnValue(Layer.empty as never)
+    vi.unstubAllGlobals()
+  })
+
+  it('on the URL path, removes the Galaxy history once, through the discard, and answers with the upload\'s failure', async () => {
+    uploadBy(false)
+    const requestLog = createMockRequestLogger()
+    vi.mocked(useLogger).mockReturnValue(requestLog)
+    // Galaxy refuses the upload, and would refuse a removal too: a removal
+    // from inside the upload would then be the failure the handler logs.
+    const galaxy = createUploadRefusingLayer()
+    vi.mocked(useGalaxyLayer).mockReturnValue(galaxy as never)
+    const handler = await loadHandler()
+
+    await expect(handler(event)).rejects.toMatchObject({ statusCode: 500 })
+
+    expect(galaxy.paths).toEqual(['api/tools/fetch'])
+    expect(mocks.discardPreparedHistoryEffect).toHaveBeenCalledTimes(1)
+    expect(mocks.discardPreparedHistoryEffect).toHaveBeenCalledWith('galaxy-history-1', 1)
+    expect(requestLog.error).toHaveBeenCalledWith(
+      'create analysis handler failed',
+      expect.objectContaining({ cause: expect.stringContaining('Error uploading file') }),
+    )
+    expect(everythingLogged(requestLog)).not.toContain('Error deleting history')
+  })
+
+  // R6 on !274. The blob path sends the file by TUS, over tus-js-client's own
+  // HTTP stack and not through `GalaxyFetch`, so a stand-in Galaxy on a local
+  // port refuses it, with a 403 tus-js-client does not retry. Every request
+  // through `GalaxyFetch` is refused and recorded, so a removal sent from the
+  // blob branch is seen.
+  it('on the blob path, removes the Galaxy history once, through the discard, and answers with the upload\'s failure', async () => {
+    uploadBy(true)
+    const requestLog = createMockRequestLogger()
+    vi.mocked(useLogger).mockReturnValue(requestLog)
+    // storage answers the signed URL with the input's bytes
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('ACGTACGT')))
+    const tusRequests: string[] = []
+    const tus = createServer((request, response) => {
+      tusRequests.push(`${request.method} ${request.url}`)
+      response.writeHead(403).end()
+    })
+    await new Promise<void>(resolve => tus.listen(0, '127.0.0.1', resolve))
+    onTestFinished(() => new Promise<void>(resolve => tus.close(() => resolve())))
+    const { port } = tus.address() as AddressInfo
+    const galaxy = createUploadRefusingLayer()
+    vi.mocked(useGalaxyLayer).mockReturnValue(Layer.merge(
+      galaxy,
+      makeConfigLayer({ url: `http://127.0.0.1:${port}`, apiKey: 'test-api-key' }),
+    ) as never)
+    const handler = await loadHandler()
+
+    await expect(handler(event)).rejects.toMatchObject({ statusCode: 500 })
+
+    // the upload was started, and refused
+    expect(tusRequests).toEqual(['POST /api/upload/resumable_upload/'])
+    expect(galaxy.paths).toEqual([])
+    expect(mocks.discardPreparedHistoryEffect).toHaveBeenCalledTimes(1)
+    expect(mocks.discardPreparedHistoryEffect).toHaveBeenCalledWith('galaxy-history-1', 1)
+    expect(everythingLogged(requestLog)).not.toContain('Error deleting history')
   })
 })
