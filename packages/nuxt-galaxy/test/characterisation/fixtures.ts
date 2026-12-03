@@ -32,8 +32,17 @@ export interface Manifest {
   datasetOptionsRedacted: boolean
   toolsRecorded: boolean
   missingShapes: string[]
-  tools: Record<string, { file: string, askedVersion: string, servedVersion: string }>
+  tools: Record<string, RecordedToolAnswer>
 }
+
+/**
+ * What Galaxy answered for one tool the revision pins, keyed
+ * `<toolId>@<version>` in the manifest: a definition (`file`), at the version
+ * it says, or a 404 (#109). The recorder's own type, read back.
+ */
+export type RecordedToolAnswer
+  = | { file: string, askedVersion: string, servedVersion: string }
+    | { askedVersion: string, status: 404 }
 
 export interface WorkflowFixture {
   /** The directory name, which is also how the suite names the case. */
@@ -51,8 +60,18 @@ export interface WorkflowFixture {
    * since #88.
    */
   exported: Record<string, unknown>
-  /** `GET /api/tools/{id}?io_details=true&tool_version=…`, by `toolId@version`. */
+  /**
+   * `GET /api/tools/{id}?io_details=true&tool_version=…`, by `toolId@version`:
+   * every definition Galaxy served **at the version asked for**. A tool it
+   * served at another version, or refused, is not here; `answers` holds it.
+   */
   tools: Record<string, GalaxyTool>
+  /**
+   * Every answer the recording holds, by `toolId@version`, whatever Galaxy
+   * said: the definition it served — at whichever version — or the status it
+   * refused with. What `describedAnswer` replays.
+   */
+  answers: Record<string, GalaxyTool | { status: 404 }>
 }
 
 function readJson<T>(...segments: string[]): T {
@@ -62,8 +81,17 @@ function readJson<T>(...segments: string[]): T {
 export function loadFixture(slug: string): WorkflowFixture {
   const manifest = readJson<Manifest>(slug, 'manifest.json')
   const tools: Record<string, GalaxyTool> = {}
-  for (const [key, { file }] of Object.entries(manifest.tools)) {
-    tools[key] = readJson<GalaxyTool>(slug, ...file.split('/'))
+  const answers: WorkflowFixture['answers'] = {}
+  for (const [key, answer] of Object.entries(manifest.tools)) {
+    if ('status' in answer) {
+      answers[key] = { status: answer.status }
+      continue
+    }
+    const definition = readJson<GalaxyTool>(slug, ...answer.file.split('/'))
+    answers[key] = definition
+    if (answer.servedVersion === answer.askedVersion) {
+      tools[key] = definition
+    }
   }
   return {
     slug,
@@ -71,6 +99,7 @@ export function loadFixture(slug: string): WorkflowFixture {
     live: readJson<GalaxyWorkflow>(slug, 'workflow.live.json'),
     exported: readJson<Record<string, unknown>>(slug, 'workflow.export.json'),
     tools,
+    answers,
   }
 }
 
@@ -120,6 +149,19 @@ export const FIXTURES = {
    * tool.
    */
   subworkflowNested: 'subworkflow-nested',
+  /**
+   * Revision 0 of the same "Integron finder (MIT)" workflow
+   * `conditionalRepeatRuntime` records at revision 1, its latest (#109).
+   *
+   * The only recording that is not of its workflow's latest revision, which
+   * is the whole of why it is here: in every other one "the revision asked
+   * for" and "the latest revision" are the same uuids, so nothing could tell
+   * a step uuid copied from the right revision from one copied from the
+   * newest. The two revisions differ in nothing but their uuids — the
+   * workflow's and every step's — and the name, so that is all this pins.
+   * Recorded `--no-tools`: the tools are the ones revision 1 already records.
+   */
+  olderRevision: 'older-revision',
 } as const
 
 /**

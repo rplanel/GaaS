@@ -18,10 +18,15 @@
  * the package that depends on the other is the one that may reach into it.
  */
 
+import type { GalaxyTool } from 'blendtype'
+import type { GalaxyCache } from '../src/runtime/server/utils/galaxyCache'
+import type { ResolvedTools } from '../src/runtime/server/utils/grizzle/workflowTools'
 import type { DescribedStep, DescribedWorkflowInput } from '../src/runtime/types/nuxt-galaxy'
 import type { WorkflowFixture } from './characterisation/fixtures'
-import { galaxyWorkflowExportSchema } from 'blendtype'
+import { GalaxyApiError, GalaxyFetch, galaxyWorkflowExportSchema } from 'blendtype'
+import { Effect, Layer } from 'effect'
 import { describedInputsOf, describedStepsOf } from '../src/runtime/server/utils/grizzle/storedDefinition'
+import { pinnedToolsOfSteps, resolvePinnedToolsEffect } from '../src/runtime/server/utils/grizzle/workflowTools'
 import { loadFixture } from './characterisation/fixtures'
 
 /**
@@ -45,6 +50,75 @@ export function describedRevision(fixture: WorkflowFixture): {
 } {
   const steps = describedStepsOf(galaxyWorkflowExportSchema.loose().parse(fixture.exported))
   return { steps, inputs: describedInputsOf(steps) }
+}
+
+/**
+ * The server's `noGalaxyCache`, restated: `galaxyCache.ts` reads Nitro's
+ * `useStorage` from `#imports`, which the app-side suites that read this file
+ * cannot resolve, and only its type crosses over. A cache that remembers
+ * nothing sends every lookup to the replayed Galaxy, which is the point.
+ */
+const rememberingNothing: GalaxyCache = {
+  tool: () => Effect.succeed(undefined),
+  writeTool: () => Effect.void,
+}
+
+/**
+ * One recording's revision as the description endpoint answers it **in
+ * full**: the steps and inputs of `describedRevision`, and the split of the
+ * tools it pins into `tools` and `unavailable` (#109).
+ *
+ * The split is the endpoint's own: `resolvePinnedToolsEffect`, over the pins
+ * `pinnedToolsOfSteps` reads off the described steps, exactly as
+ * `workflowDescriptionEffect` calls them. Only Galaxy is replaced, by one
+ * that answers each tool lookup with what the recording says Galaxy
+ * answered — a definition, at whichever version it served, or a 404 — so
+ * which side a tool lands on is decided by the real code, from a real
+ * answer, and never written out here.
+ *
+ * A recording made `--no-tools` asked Galaxy nothing about its tools, so it
+ * has no answer to replay, and inventing one — every tool missing, or every
+ * tool fine — would be a claim about a Galaxy nobody asked. Its `tools` and
+ * `unavailable` are empty, which is "not recorded", and `toolsRecorded` in
+ * its manifest is what says so. A recording made with tools that holds no
+ * answer for a pin throws, rather than guess: that recording is incomplete.
+ */
+export async function describedAnswer(fixture: WorkflowFixture): Promise<ReturnType<typeof describedRevision> & ResolvedTools> {
+  const { steps, inputs } = describedRevision(fixture)
+  if (!fixture.manifest.toolsRecorded) {
+    return { steps, inputs, tools: {}, unavailable: [] }
+  }
+  const resolved = await resolvePinnedToolsEffect(
+    pinnedToolsOfSteps(Object.values(steps)),
+    rememberingNothing,
+    `https://${fixture.manifest.instance}`,
+  ).pipe(
+    Effect.provide(Layer.succeed(GalaxyFetch, replayingGalaxy(fixture))),
+    Effect.runPromise,
+  )
+  return { steps, inputs, ...resolved }
+}
+
+/**
+ * A Galaxy that answers a tool lookup with what the recording holds for it,
+ * and fails a 404 the way blendtype's own fetch layer fails one.
+ */
+function replayingGalaxy(fixture: WorkflowFixture): GalaxyFetch['Service'] {
+  return (async (url: string) => {
+    const asked = /^api\/tools\/(.+)\?io_details=true&tool_version=(.+)$/.exec(url)
+    if (!asked) {
+      throw new Error(`${fixture.slug}: the replay answers tool lookups only, not ${url}`)
+    }
+    const key = `${asked[1]}@${decodeURIComponent(asked[2]!)}`
+    const answer = fixture.answers[key]
+    if (answer === undefined) {
+      throw new Error(`${fixture.slug} recorded no answer for ${key}; re-record it`)
+    }
+    if ('status' in answer) {
+      throw new GalaxyApiError({ message: `${key} answered ${answer.status}`, statusCode: answer.status })
+    }
+    return answer satisfies GalaxyTool
+  }) as unknown as GalaxyFetch['Service']
 }
 
 /** One recording's stored definition, normalised exactly as the endpoint normalises it. */

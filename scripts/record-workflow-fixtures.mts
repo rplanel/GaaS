@@ -36,7 +36,9 @@
  *                             before committing its payloads.
  *     --no-tools              Record the payloads but no tool definitions.
  *                             For a workflow recorded to pin a connection
- *                             shape rather than a parameter one.
+ *                             shape rather than a parameter one. Without
+ *                             it, a tool Galaxy answers 404 for is recorded
+ *                             as that answer; see `RecordedToolAnswer`.
  *     --survey                 Take no workflow id: report which of the
  *                             shapes #86 needs each stored workflow of the
  *                             account carries, and write nothing. Use it to
@@ -138,9 +140,18 @@ async function galaxyGet<T>(base: string, key: string | undefined, pathAndQuery:
   })
   if (!response.ok) {
     const said = await response.text().catch(() => '')
-    throw new Error(`GET ${pathAndQuery} answered ${response.status}: ${said.slice(0, 400)}`)
+    throw new GalaxyRefused(response.status, `GET ${pathAndQuery} answered ${response.status}: ${said.slice(0, 400)}`)
   }
   return await response.json() as T
+}
+
+/** A non-2xx answer, carrying its status so a caller can tell a 404 from the rest. */
+class GalaxyRefused extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
 }
 
 // --------------------------------------------------------------- redaction
@@ -336,6 +347,29 @@ function reportVerdict(rows: CensusRow[]): Shape[] {
 }
 
 // ------------------------------------------------------------------- write
+
+/**
+ * What Galaxy answered for one tool a revision pins, as `manifest.json`
+ * records it under `<toolId>@<version>`.
+ *
+ * `ServedTool` is a 200: the definition is in `file`, and `servedVersion`
+ * says which version it is — not always the one asked for, because Galaxy's
+ * `get_tool` runs without `exact`. `RefusedTool` is a 404: Galaxy holds no
+ * version of the tool, so there is no definition to write. Together they are
+ * every answer the description endpoint tells apart, so a suite can replay
+ * the recording through the endpoint's own split rather than assume it
+ * (#109).
+ */
+interface ServedTool {
+  file: string
+  askedVersion: string
+  servedVersion: string
+}
+interface RefusedTool {
+  askedVersion: string
+  status: 404
+}
+type RecordedToolAnswer = ServedTool | RefusedTool
 
 /**
  * A filesystem-safe name for a tool, whose id is a toolshed guid full of
@@ -534,13 +568,30 @@ async function main() {
   await rm(root, { recursive: true, force: true })
 
   let redactedTotal = 0
-  const tools: Record<string, { file: string, askedVersion: string, servedVersion: string }> = {}
+  const tools: Record<string, RecordedToolAnswer> = {}
   for (const [k, { toolId, version }] of wanted) {
-    const tool = await galaxyGet<Record<string, unknown>>(
-      base,
-      key,
-      `api/tools/${toolId}?io_details=true&tool_version=${encodeURIComponent(version)}`,
-    )
+    let tool: Record<string, unknown>
+    try {
+      tool = await galaxyGet<Record<string, unknown>>(
+        base,
+        key,
+        `api/tools/${toolId}?io_details=true&tool_version=${encodeURIComponent(version)}`,
+      )
+    }
+    catch (error) {
+      // A 404 is Galaxy holding no version of the tool at all, which is a
+      // fact about this Galaxy and the one answer the description endpoint
+      // reads as `not_installed` (#109). It is recorded rather than fatal,
+      // so a revision whose tools are not all installed can be recorded.
+      // Anything else — a 503, a network error — says nothing about the
+      // tool, and a fixture that froze it would replay a passing outage as
+      // a fact, so it still stops the recording.
+      if (error instanceof GalaxyRefused && error.status === 404) {
+        tools[k] = { askedVersion: version, status: 404 }
+        continue
+      }
+      throw error
+    }
     const { value, redacted } = options.keepDatasetOptions
       ? { value: tool, redacted: 0 }
       : redactDatasetOptions(tool)
@@ -587,12 +638,17 @@ async function main() {
     tools,
   })
 
-  const mismatched = Object.entries(tools).filter(([, t]) => t.askedVersion !== t.servedVersion)
+  const served = Object.entries(tools).filter((entry): entry is [string, ServedTool] => 'file' in entry[1])
   console.log(`\nwrote ${root}`)
-  console.log(`  ${Object.keys(tools).length} tool definition(s)`
+  console.log(`  ${served.length} tool definition(s)`
     + `${options.keepDatasetOptions ? '' : `, ${redactedTotal} dataset option(s) blanked`}`)
-  for (const [k, t] of mismatched) {
-    console.log(`  NOTE: ${k} was served version ${t.servedVersion}; Galaxy lacks the one asked for`)
+  for (const [k, t] of served) {
+    if (t.askedVersion !== t.servedVersion)
+      console.log(`  NOTE: ${k} was served version ${t.servedVersion}; Galaxy lacks the one asked for`)
+  }
+  for (const [k, t] of Object.entries(tools)) {
+    if ('status' in t)
+      console.log(`  NOTE: ${k} answered ${t.status}; Galaxy holds no version of it`)
   }
 }
 

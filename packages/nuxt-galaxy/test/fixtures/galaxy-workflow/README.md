@@ -19,7 +19,7 @@ useless. If a payload needs to change, re-record it.
 | `workflow.live.json` | `GET /api/workflows/{id}` — what the description endpoint read and served verbatim until #88 |
 | `workflow.export.json` | `GET /api/workflows/{id}/download?style=export` — what publishing stores in `galaxy.workflows.definition`, and what the description endpoint describes a revision from since #88 |
 | `revisions.json` | `GET /api/workflows/{id}/versions` |
-| `tools/*.json` | `GET /api/tools/{id}?io_details=true&tool_version=…`, one per distinct `toolId@version` |
+| `tools/*.json` | `GET /api/tools/{id}?io_details=true&tool_version=…`, one per distinct `toolId@version` Galaxy answered 200 for |
 | `manifest.json` | Which instance, which Galaxy version, which revision, which command, and the shape census |
 
 The calls are spelled exactly as `blendtype` spells them (`getWorkflowEffect`,
@@ -43,6 +43,7 @@ the normaliser changes.
 | `conditional-repeat-runtime` | usegalaxy.eu | 26.1 | 5 | A conditional inside a repeat, a conditional inside a section, a repeat, a `RuntimeValue`. Recorded from "Integron finder (MIT)" (`276b7b574733c79b`), rebuilt for GaaS under MIT (ADR 0007) once the original recording turned out to be from a workflow whose author set no licence. |
 | `fan-in` | usegalaxy.eu | 26.1 | 23 | An input fed by two upstream outputs, keyed `batchmode\|input_fastas`. Export only — a fan-in lives in the connections and never reaches a tool definition. |
 | `subworkflow-nested` | usegalaxy.eu | 26.1 | 14 | A subworkflow step, and a subworkflow inside that subworkflow (#89). Export only, as `fan-in` is. |
+| `older-revision` | usegalaxy.eu | 26.1 | 5 | Revision 0 of the workflow `conditional-repeat-runtime` records at revision 1, its latest: the one recording that is not of its workflow's latest revision (#109). Export only. |
 
 **What `subworkflow-nested` was recorded for.** The export schema *refused* a
 subworkflow step outright: Galaxy omits `content_id`, `tool_state`,
@@ -57,6 +58,16 @@ subworkflow step the live payload writes `tool_inputs: null`, and the saved
 state of the two `__APPLY_RULES__` steps *inside* its subworkflows holds lists
 of plain objects carrying no `__index__` — so only the export shows them, the
 live payload having nothing to say about a subworkflow's own steps at all.
+
+**What `older-revision` was recorded for.** Every other recording is of its
+workflow's latest revision, so in each of them "the revision asked for" and
+"the latest revision" are the same uuids, and nothing could tell a step uuid
+taken from the right revision from one taken from the newest — which is the
+difference #88 stopped reading the live payload for, and what
+`StoredDefinitionStale` turns on. Revision 0 and revision 1 of "Integron
+finder (MIT)" differ in nothing but their uuids, the workflow's and every
+step's, and the name, so the suite pins exactly that and nothing else. It is
+GaaS's own workflow, so the recording needs no licence entry of its own.
 
 **Why two instances.** No workflow in Pasteur's account carries a conditional,
 a repeat or a fan-in; a survey of 160 published workflows on usegalaxy.eu found
@@ -76,13 +87,15 @@ set -a && . ./playground/.env && set +a
 # the Pasteur baseline
 node scripts/record-workflow-fixtures.mts 0bd41bf44b0f6f7d --name ccqtl-today
 
-# the three public ones — no key needed, published workflows are public
+# the public ones — no key needed, published workflows are public
 node scripts/record-workflow-fixtures.mts 276b7b574733c79b \
   --instance https://usegalaxy.eu --name conditional-repeat-runtime
 node scripts/record-workflow-fixtures.mts 5a30e01ff719f396 \
   --instance https://usegalaxy.eu --name fan-in --no-tools
 node scripts/record-workflow-fixtures.mts 3975af16fc2a407e \
   --instance https://usegalaxy.eu --name subworkflow-nested --no-tools
+node scripts/record-workflow-fixtures.mts 276b7b574733c79b \
+  --instance https://usegalaxy.eu --revision 0 --no-tools --name older-revision
 ```
 
 Each directory's `manifest.json` carries the command that reproduces it,
