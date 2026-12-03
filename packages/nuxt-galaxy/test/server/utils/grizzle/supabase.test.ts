@@ -12,7 +12,6 @@ import {
   getSupabaseUser,
   GetSupabaseUserError,
   requireRole,
-  uploadFileToStorage,
   UploadFileToStorageError,
   uploadStreamToStorage,
 } from '../../../../src/runtime/server/utils/grizzle/supabase'
@@ -53,90 +52,6 @@ describe('getSupabaseUser', () => {
     expectFailure(exit, (error) => {
       expect(error).toBeInstanceOf(GetSupabaseUserError)
       expect(error.message).toContain('Failed to get auth user')
-    })
-  })
-})
-
-describe('uploadFileToStorage', () => {
-  it('should upload a file and return id and path', async () => {
-    const { layer, mockClient } = createMockServerSupabaseClientLayer({
-      storageResult: {
-        data: { id: 'uploaded-id', path: 'uuid/test-file.txt' },
-        error: null,
-      },
-    })
-    const event = createMockEvent()
-    const blob = new Blob(['test content'], { type: 'text/plain' })
-
-    const result = await uploadFileToStorage(event, 'test-file.txt', blob).pipe(
-      Effect.provide(layer),
-      Effect.runPromise,
-    )
-
-    expect(result).toEqual({
-      id: 'uploaded-id',
-      path: 'uuid/test-file.txt',
-    })
-    expect(mockClient.storage.from).toHaveBeenCalledWith('analysis_files')
-    const storageChain = mockClient.storage.from.mock.results[0]?.value
-    // under the session's own user, the only folder the bucket lets it create in (#269)
-    expect(storageChain.upload).toHaveBeenCalledWith(
-      expect.stringMatching(new RegExp(`^${mockSupabaseUser.id}/[0-9a-f-]{36}/test-file\\.txt$`)),
-      expect.any(ReadableStream),
-      { upsert: true },
-    )
-  })
-
-  // a session cannot overwrite a file, so a second upload to the same path would fail (#269)
-  it('gives two uploads of the same name two paths', async () => {
-    const { layer, mockClient } = createMockServerSupabaseClientLayer()
-    const upload = () => uploadFileToStorage(createMockEvent(), 'test-file.txt', new Blob(['x'])).pipe(
-      Effect.provide(layer),
-      Effect.runPromise,
-    )
-
-    await upload()
-    await upload()
-
-    const storageChain = mockClient.storage.from.mock.results[0]?.value
-    expect(storageChain.upload.mock.calls[0][0]).not.toBe(storageChain.upload.mock.calls[1][0])
-  })
-
-  it('uploads nothing when the session has no signed-in user', async () => {
-    const { layer, mockClient } = createMockServerSupabaseClientLayer({
-      authUser: { user: null as any },
-    })
-
-    const exit = await uploadFileToStorage(createMockEvent(), 'test-file.txt', new Blob(['x'])).pipe(
-      Effect.provide(layer),
-      Effect.runPromiseExit,
-    )
-
-    expectFailure(exit, (error) => {
-      expect(error).toBeInstanceOf(UploadFileToStorageError)
-      expect(error.message).toContain('No signed-in user')
-    })
-    expect(mockClient.storage.from).not.toHaveBeenCalled()
-  })
-
-  it('should fail with UploadFileToStorageError when upload fails', async () => {
-    const { layer } = createMockServerSupabaseClientLayer({
-      storageResult: {
-        data: null,
-        error: { message: 'Bucket not found' },
-      },
-    })
-    const event = createMockEvent()
-    const blob = new Blob(['test content'])
-
-    const exit = await uploadFileToStorage(event, 'test-file.txt', blob).pipe(
-      Effect.provide(layer),
-      Effect.runPromiseExit,
-    )
-
-    expectFailure(exit, (error) => {
-      expect(error).toBeInstanceOf(UploadFileToStorageError)
-      expect(error.message).toContain('Bucket not found')
     })
   })
 })
@@ -246,6 +161,21 @@ describe('uploadStreamToStorage', () => {
     expect(fromSpy).toHaveBeenCalledWith('analysis_files')
     // A retried sync overwrites its own file (#264).
     expect(uploadSpy).toHaveBeenCalledWith('folder/file.txt', expect.any(ReadableStream), { upsert: true })
+  })
+
+  it('fails with UploadFileToStorageError when storage refuses the upload', async () => {
+    const supabase = {
+      storage: {
+        from: () => ({ upload: () => Promise.resolve({ data: null, error: { message: 'Bucket not found' } }) }),
+      },
+    } as any
+
+    const exit = await Effect.runPromiseExit(uploadStreamToStorage(supabase, 'folder/file.txt', new ReadableStream()))
+
+    expectFailure(exit, (error) => {
+      expect(error).toBeInstanceOf(UploadFileToStorageError)
+      expect(error.message).toContain('Bucket not found')
+    })
   })
 })
 

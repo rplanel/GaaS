@@ -41,6 +41,15 @@ describe('galaxyMetadataOf', () => {
     expect(stored({ ...mockGalaxyDataset, extension: 'txt', metadata_data_lines: 7, misc_blurb: null, peek: null })).toStrictEqual({ extension: 'txt', data_lines: 7 })
   })
 
+  // GalaxyDataset types the count as always sent; a dataset Galaxy has not
+  // counted reads as no lines, as the output sync stored it before (R4 of
+  // the !281 first review).
+  it('stores no lines when Galaxy sends no line count', () => {
+    const { metadata_data_lines: _lines, ...uncounted } = mockGalaxyDataset
+
+    expect(stored(uncounted as bt.GalaxyDataset).data_lines).toBe(0)
+  })
+
   it('leaves out an empty blurb and an empty peek', () => {
     const metadata = stored({ ...mockGalaxyDataset, misc_blurb: '', peek: '' })
 

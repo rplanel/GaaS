@@ -34,11 +34,12 @@ function isGoneFromGalaxy(error: unknown): boolean {
  * Brings the dataset of each of the analysis's inputs up to date with Galaxy
  * (#291): its `galaxy_metadata`, and the input's state.
  *
- * Starting an analysis links each input to the dataset row written at
- * upload, which holds only an extension and the state Galaxy reported then;
- * nothing else reads the dataset from Galaxy again. An input whose state is
- * terminal in GaaS is not read: Galaxy runs no job before its inputs are
- * `ok`, so the inputs settle early and later syncs cost nothing here.
+ * Starting an analysis records each input's state, and Galaxy's metadata of
+ * the dataset it was given, as Galaxy reported them then (`runAnalysis`). An
+ * input whose state is terminal in GaaS is not read again: the start or an
+ * earlier sync wrote what Galaxy reported once its state had ended. Galaxy
+ * runs no job before its inputs are `ok`, so the inputs settle early and
+ * later syncs cost nothing here.
  *
  * Only the metadata and the state are written, never storage: an input's
  * file is the Datasets page's (#264, #265). The metadata is written before

@@ -3,8 +3,8 @@ import type { GalaxyDatasetMetadata } from '../../../db/schema/galaxy/datasets'
 
 /**
  * A dataset row's `galaxy_metadata`, from the dataset Galaxy answered: the
- * one place it is built, for the output sync and the input sync alike
- * (#291).
+ * one place it is built, for the output sync, the input sync and the start's
+ * record of each input alike (#291).
  *
  * Column types and column names are stored as Galaxy sent them: absent
  * stays absent, and `[]`, which Galaxy sends for a tabular dataset with

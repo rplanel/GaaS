@@ -83,7 +83,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'blendtype: Invoking a Workflow'
   },
   'record': {
-    text: 'The analysis and its monitoring record are written together, then a row for each of its inputs. The endpoint answers with the analysis id.',
+    text: 'The analysis and its monitoring record are written together. Then, for each of its inputs, Galaxy\'s metadata of the dataset the input was given is written on that dataset\'s row, and a row for the input holds the dataset\'s state, both as Galaxy reports them then. The endpoint answers with the analysis id.',
     ...SERVER_START
   },
 
@@ -98,7 +98,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Composables: useUploadFileToStorage'
   },
   'analysis-row': {
-    text: 'The analysis row holds the analysis\'s state, its datamap and its owner, and — while a sync the page asked for is not yet delivered — the stored sync request. A row for each of its inputs holds the state of the dataset the input was given, and that dataset\'s row Galaxy\'s metadata, which the sync keeps up to date. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
+    text: 'The analysis row holds the analysis\'s state, its datamap and its owner, and — while a sync the page asked for is not yet delivered — the stored sync request. A row for each of its inputs holds the state of the dataset the input was given, and that dataset\'s row Galaxy\'s metadata, which the start records and the sync brings up to date. Its monitoring record holds when it started, when it finished and its outcome, and outlives the analysis for usage statistics.',
     to: '/packages/nuxt-galaxy/server#usage-statistics-endpoints',
     linkText: 'Server: Usage Statistics Endpoints'
   },
@@ -165,7 +165,7 @@ export const lifeOfAnAnalysisExplanations = {
     ...SYNC_TERMINAL
   },
   'update-inputs': {
-    text: 'It reads from Galaxy each dataset the analysis\'s inputs were given whose state has not yet ended, and writes that state and Galaxy\'s metadata for it: line count, column types and names, blurb and peek. A dataset whose state has ended is not read again. It writes no file: the file stays the one on the Datasets page.',
+    text: 'It reads from Galaxy each dataset the analysis\'s inputs were given whose recorded state has not yet ended, and writes that state and Galaxy\'s metadata for it: line count, column types and names, blurb and peek. A dataset whose state had ended, at the start or at an earlier sync, already holds what Galaxy reported and is not read again. It writes no file: the file stays the one on the Datasets page.',
     to: `${SYNC}#effect-inputs-and-outputs`,
     linkText: 'Sync contract: Effect inputs and outputs'
   },

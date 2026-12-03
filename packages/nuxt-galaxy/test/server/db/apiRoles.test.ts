@@ -602,7 +602,7 @@ describe.skipIf(!live)('the API roles across the schema', () => {
 
 describe.skipIf(!live)('the writes a user makes through their own session', () => {
   // The Datasets page uploads to storage in the browser, then records the
-  // upload. The dataset-input route uploads through the session too.
+  // upload.
   it('lets an owner upload a file, read it back and record it as their dataset', async () => {
     await withRollback(async (tx) => {
       await twoOwners(tx)
