@@ -13,14 +13,14 @@ catalogs:
       specifier: ^7.4.3
       version: 7.4.3
     '@uwdata/mosaic-core':
-      specifier: ^0.26.0
-      version: 0.26.0
+      specifier: ^0.35.1
+      version: 0.35.1
     '@uwdata/mosaic-sql':
-      specifier: ^0.26.0
-      version: 0.26.0
+      specifier: ^0.35.1
+      version: 0.35.1
     '@uwdata/vgplot':
-      specifier: ^0.26.0
-      version: 0.26.0
+      specifier: ^0.35.1
+      version: 0.35.1
     d3:
       specifier: ^7.9.0
       version: 7.9.0
@@ -695,13 +695,13 @@ importers:
         version: 7.4.3
       '@uwdata/mosaic-core':
         specifier: catalog:dataviz
-        version: 0.26.0
+        version: 0.35.1
       '@uwdata/mosaic-sql':
         specifier: catalog:dataviz
-        version: 0.26.0
+        version: 0.35.1
       '@uwdata/vgplot':
         specifier: catalog:dataviz
-        version: 0.26.0
+        version: 0.35.1
       '@vue-flow/background':
         specifier: 'catalog:'
         version: 1.3.2(@vue-flow/core@1.48.2(vue@3.5.44(typescript@5.9.3)))(vue@3.5.44(typescript@5.9.3))
@@ -1233,8 +1233,8 @@ packages:
   '@drizzle-team/brocli@0.11.0':
     resolution: {integrity: sha512-hD3pekGiPg0WPCCGAZmusBBJsDqGUR66Y452YgQsZOnkdQ7ViEPKuyP4huUGEZQefp8g34RRodXYmJ2TbCH+tg==}
 
-  '@duckdb/duckdb-wasm@1.33.1-dev45.0':
-    resolution: {integrity: sha512-ETlrjhiGQzNdaOhpro/Y9u/RCcK+iyuczLy7uOn0kG5Mqlj8C+gTuhBXjs4JpK9ocdUgr3oT8zYYIbUnFD9AYA==}
+  '@duckdb/duckdb-wasm@1.33.1-dev114.0':
+    resolution: {integrity: sha512-0sk+bv9iY7GuDQ0n0BlXBO6FucZ8PPVzGswOJh6kXoGuPe0SJRc49oyn+PNcz2JNE2XmD+Wi60fRUjTloHn6bw==}
 
   '@dxup/nuxt@0.5.10':
     resolution: {integrity: sha512-54Vehb7LmR7qYpC6KFwjDTSm6CB1CayBu+JXdHrPLrIjjr5xAgb43jvgOU+mnB+tsRh414fSsEy0QjBMKILQ8g==}
@@ -5253,23 +5253,31 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@uwdata/flechette@2.5.0':
-    resolution: {integrity: sha512-NSB9xIPVsxpEcnEvtLfbvH/tEqZWiD4bfdz/yBUAUBEe0Z0C3zmA/Y4GOCsLZe4ChxiHaedFBZzVdUxQ+NVcMA==}
+  '@uwdata/flechette@2.8.1':
+    resolution: {integrity: sha512-HhmSXANXwSIGWxZjbom325agKhe0FWNE7pr1JAjtU6UjcXFf8amA48VHCwVgptfyv+ALStZhyCqDrVVvm/nTsw==}
 
-  '@uwdata/mosaic-core@0.26.0':
-    resolution: {integrity: sha512-7HLC/0Rb56e9T+paaYR2XofzC0h75tld/6nLC6e4njkZVyxu3VGsPKIQ9QBi5xjGzJSbUZMZ28/qPphIMHQ2Xw==}
+  '@uwdata/mosaic-core@0.35.1':
+    resolution: {integrity: sha512-92oN5JJ+YlS4X75eIhPYzC3rCLKADUtekO/HpqtkGpv6xKiOPi578/hWi4MVFDVyzReSVheyFYnG7ulBHkolcQ==}
+    peerDependencies:
+      '@uwdata/mosaic-duckdb': ^0.35.1
+    peerDependenciesMeta:
+      '@uwdata/mosaic-duckdb':
+        optional: true
 
-  '@uwdata/mosaic-inputs@0.26.0':
-    resolution: {integrity: sha512-zVHQLFGYFXwPCemao65VNxC2kuBYVkMjOpii7bx0BlMAboGLsu5LSLxGk44vIDbEDYY/jblrNBb8+papMTJKRA==}
+  '@uwdata/mosaic-inputs@0.35.1':
+    resolution: {integrity: sha512-lh337mBpM9KBH3OyWa6dVrRNxHOrOmZFlVH1hRhIq3KN/rDznIFNhOXqjU9Ue2Zz3EOGKiUK3F+iAMLprid9Og==}
 
-  '@uwdata/mosaic-plot@0.26.0':
-    resolution: {integrity: sha512-O23/JspopPto4sJbgck5BRc1dyRfMxj6FQNgAZxAedij7FyLzrttNOy5nInx9SKQDQ/U8GXNY98f7ohoPmBf7Q==}
+  '@uwdata/mosaic-plot@0.35.1':
+    resolution: {integrity: sha512-Shi05W4xtI96COCusBFxfkIgM00HzgK/f8zQ7U1aW+RZ9fEOAquxyt3Y8hnE4vpJbJ6hljOSxUZRxPaKzdi3gg==}
 
-  '@uwdata/mosaic-sql@0.26.0':
-    resolution: {integrity: sha512-a0ehTWTeAvmySGNqnOqOXjjGCw388/3F2vbuNYFCjCXvmHC4hP2TZDyfged6oqDStDoPZn53UwHlk/MTe4HLGw==}
+  '@uwdata/mosaic-sql@0.35.1':
+    resolution: {integrity: sha512-/0v4+yJnP3rLDNDmNlFOI+5fnURcrurD28GFhMt8zRD2sicSP18wn/KlRTitX6CwC1c0ImpaW5BcbqDnPCM8Zw==}
 
-  '@uwdata/vgplot@0.26.0':
-    resolution: {integrity: sha512-+vFpUWyT1PdfHlRX6L/k63OKU2QiU1FQ89WDXYpwd7d8sUValIhBv0gnlqDwdxW6IVbQZtbrDWsByZ+Y2rQcXA==}
+  '@uwdata/vgplot@0.35.1':
+    resolution: {integrity: sha512-+sFzit4hbKJVwTXAOMI75udtY6f+pKNvALWxYjiav2MYrghnjf2Jngl4xrYkr7WIxMKsekYTkACdcX2P5uemFw==}
+
+  '@uwdata/wk-geojson@0.0.1':
+    resolution: {integrity: sha512-4RpnKbdrphwzP+BwgzuGRqA/s03oT1rzHAKdU43Ozn8J1BCTwS+2iAGQ7YQAnrCkCi213WtQ7VYaFjVtvZotPQ==}
 
   '@valibot/to-json-schema@1.7.1':
     resolution: {integrity: sha512-3qkmU6KXWh8GIThEAW3kuRHPQBMjWkKy+Ppz3WkUucx53DTpOa6siMn4xDGSOhlVyMrDaJTCTMLYPZVAIk1P0A==}
@@ -12637,7 +12645,7 @@ snapshots:
 
   '@drizzle-team/brocli@0.11.0': {}
 
-  '@duckdb/duckdb-wasm@1.33.1-dev45.0':
+  '@duckdb/duckdb-wasm@1.33.1-dev114.0':
     dependencies:
       apache-arrow: 17.0.0
       qs: 6.15.3
@@ -19755,35 +19763,39 @@ snapshots:
   '@unrs/resolver-binding-win32-x64-msvc@1.12.2':
     optional: true
 
-  '@uwdata/flechette@2.5.0': {}
-
-  '@uwdata/mosaic-core@0.26.0':
+  '@uwdata/flechette@2.8.1':
     dependencies:
-      '@duckdb/duckdb-wasm': 1.33.1-dev45.0
-      '@uwdata/flechette': 2.5.0
-      '@uwdata/mosaic-sql': 0.26.0
+      '@uwdata/wk-geojson': 0.0.1
 
-  '@uwdata/mosaic-inputs@0.26.0':
+  '@uwdata/mosaic-core@0.35.1':
     dependencies:
-      '@uwdata/mosaic-core': 0.26.0
-      '@uwdata/mosaic-sql': 0.26.0
+      '@duckdb/duckdb-wasm': 1.33.1-dev114.0
+      '@uwdata/flechette': 2.8.1
+      '@uwdata/mosaic-sql': 0.35.1
 
-  '@uwdata/mosaic-plot@0.26.0':
+  '@uwdata/mosaic-inputs@0.35.1':
+    dependencies:
+      '@uwdata/mosaic-core': 0.35.1
+      '@uwdata/mosaic-sql': 0.35.1
+
+  '@uwdata/mosaic-plot@0.35.1':
     dependencies:
       '@observablehq/plot': 0.6.17
-      '@uwdata/flechette': 2.5.0
-      '@uwdata/mosaic-core': 0.26.0
-      '@uwdata/mosaic-sql': 0.26.0
+      '@uwdata/flechette': 2.8.1
+      '@uwdata/mosaic-core': 0.35.1
+      '@uwdata/mosaic-sql': 0.35.1
       d3: 7.9.0
 
-  '@uwdata/mosaic-sql@0.26.0': {}
+  '@uwdata/mosaic-sql@0.35.1': {}
 
-  '@uwdata/vgplot@0.26.0':
+  '@uwdata/vgplot@0.35.1':
     dependencies:
-      '@uwdata/mosaic-core': 0.26.0
-      '@uwdata/mosaic-inputs': 0.26.0
-      '@uwdata/mosaic-plot': 0.26.0
-      '@uwdata/mosaic-sql': 0.26.0
+      '@uwdata/mosaic-core': 0.35.1
+      '@uwdata/mosaic-inputs': 0.35.1
+      '@uwdata/mosaic-plot': 0.35.1
+      '@uwdata/mosaic-sql': 0.35.1
+
+  '@uwdata/wk-geojson@0.0.1': {}
 
   '@valibot/to-json-schema@1.7.1(valibot@1.4.2(typescript@5.9.3))':
     dependencies:
