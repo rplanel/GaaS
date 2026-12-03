@@ -1,0 +1,65 @@
+{
+  "recordedAt": "2026-12-03",
+  "instance": "usegalaxy.eu",
+  "toolsRecorded": false,
+  "galaxyVersion": "26.1.3.dev0",
+  "workflowId": "276b7b574733c79b",
+  "workflowName": "Integron finder (MIT) (imported from uploaded file)",
+  "revision": 0,
+  "command": "node scripts/record-workflow-fixtures.mts 276b7b574733c79b --instance https://usegalaxy.eu --revision 0 --no-tools --name older-revision",
+  "datasetOptionsRedacted": true,
+  "shapes": {
+    "live": {
+      "0": [
+        "data_input"
+      ],
+      "1": [
+        "ConnectedValue",
+        "RuntimeValue"
+      ],
+      "2": [
+        "ConnectedValue",
+        "conditional",
+        "repeat"
+      ],
+      "3": [
+        "ConnectedValue",
+        "conditional",
+        "repeat"
+      ],
+      "4": [
+        "ConnectedValue",
+        "conditional",
+        "repeat"
+      ]
+    },
+    "export": {
+      "0": [
+        "data_input"
+      ],
+      "1": [
+        "ConnectedValue",
+        "RuntimeValue"
+      ],
+      "2": [
+        "ConnectedValue",
+        "conditional",
+        "repeat"
+      ],
+      "3": [
+        "ConnectedValue",
+        "conditional",
+        "repeat"
+      ],
+      "4": [
+        "ConnectedValue",
+        "conditional",
+        "repeat"
+      ]
+    }
+  },
+  "missingShapes": [
+    "fan-in"
+  ],
+  "tools": {}
+}

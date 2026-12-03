@@ -29,6 +29,7 @@
  * is the independent reading the normaliser is measured against.
  */
 
+import type { GalaxyTool } from 'blendtype'
 import type { WorkflowFixture } from './fixtures'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -36,7 +37,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { describe, expect, it } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { useGalaxyWorkflowDescription } from '../../src/runtime/app/composables/galaxy/useGalaxyWorkflowDescription'
-import { describedRevision } from '../describedSteps'
+import { describedAnswer, describedRevision } from '../describedSteps'
 import { FIXTURE_ROOT, FIXTURES, loadFixture } from './fixtures'
 import {
   declaredParameterNames,
@@ -51,19 +52,24 @@ import {
 const ccqtl = loadFixture(FIXTURES.ccqtlToday)
 const nested = loadFixture(FIXTURES.conditionalRepeatRuntime)
 const fanIn = loadFixture(FIXTURES.fanIn)
+const older = loadFixture(FIXTURES.olderRevision)
+const availability = loadFixture(FIXTURES.toolAvailability)
 
 /**
  * Every recorded payload served as the one endpoint the application now
  * reads (#87): a revision's steps, its inputs and the definitions of the
  * tools it pins, in one answer.
  *
- * The steps and inputs are the recorded **export** taken through
- * `describedStepsOf` and `describedInputsOf` — the server's own normalisers,
- * the ones the endpoint itself calls (#88). Nothing is spelled out per field
- * here: a stub that patches the fields its assertions happen to need can
- * only answer "did I mean to change this" about those fields, and #97 found
- * that the hard way — one assertion silently could not run, and a field
- * nothing asserts on yet would not have announced itself (#103).
+ * The whole answer is the endpoint's own, built by `describedAnswer`: the
+ * recorded **export** taken through `describedStepsOf` and
+ * `describedInputsOf` — the server's own normalisers, the ones the endpoint
+ * itself calls (#88) — and the tools split into `tools` and `unavailable` by
+ * the endpoint's own `resolvePinnedToolsEffect`, replaying what Galaxy
+ * answered when the recording was made (#109). Nothing is spelled out per
+ * field here: a stub that patches the fields its assertions happen to need
+ * can only answer "did I mean to change this" about those fields, and #97
+ * found that the hard way — one assertion silently could not run, and a
+ * field nothing asserts on yet would not have announced itself (#103).
  *
  * Reaching the normalisers is settled and not a reach into `runtime/server/`
  * by path: both are published from `nuxt-galaxy`'s own entry, for the
@@ -79,30 +85,22 @@ const fanIn = loadFixture(FIXTURES.fanIn)
  * registered one. No tool id travels in a path any more, so none of that
  * applies; the `+` is inside the JSON body, where nothing decodes it.
  */
-for (const fixture of [ccqtl, nested, fanIn]) {
-  // Normalised once per fixture rather than inside the handler: the real
+for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
+  // Built once per fixture rather than inside the handler: the real
   // endpoint reads one row that never changes, so every request for this
   // revision is answered from the same description.
-  const { steps, inputs } = describedRevision(fixture)
+  const answer = await describedAnswer(fixture)
   registerEndpoint(
     `/api/galaxy/workflows/${fixture.manifest.workflowId}/revisions/${fixture.manifest.revision}/description`,
-    () => ({
-      steps,
-      inputs,
-      // The half of the answer a recording cannot supply. The endpoint
-      // splits the tools a revision pins into the ones Galaxy resolved and
-      // the ones it did not, and which side a tool falls on depends on what
-      // that Galaxy holds when the question is asked — not on the revision.
-      // So `tools` is every definition the recording captured, and
-      // `unavailable` is empty because a recording has no way to say
-      // otherwise. `@gaas/ui`'s `test/components/InvokeForm.test.ts` is where an
-      // unresolved tool is exercised; nothing here can pin that pairing, and
-      // the test below asserting that the recorded tools are exactly the
-      // pins the definition declares is as close as a recording gets.
-      tools: fixture.tools,
-      unavailable: [],
-    }),
+    () => answer,
   )
+}
+
+/** The `<toolId>@<version>` of every tool a recording's stored definition pins, as the endpoint reads them. */
+function pinnedKeys(fixture: WorkflowFixture): string[] {
+  return Object.values(describedRevision(fixture).steps)
+    .filter(step => step.type === 'tool' && step.tool_id !== null && step.tool_version !== null)
+    .map(step => `${step.tool_id}@${step.tool_version}`)
 }
 
 /**
@@ -134,19 +132,19 @@ async function inSetup<T>(use: () => T): Promise<T> {
  * them; every assertion below is the one it was.
  */
 async function descriptionThroughComposable(fixture: WorkflowFixture) {
-  const { workflowSteps, workflowInputs, workflowParametersModel, toolsObj, toolInputParameters, unconnectedInputsByStep } = await inSetup(() =>
+  const description = await inSetup(() =>
     useGalaxyWorkflowDescription(ref(fixture.manifest.workflowId), ref(fixture.manifest.revision)),
   )
-  await expect.poll(() => Object.keys(workflowSteps.value).length).toBeGreaterThan(0)
+  await expect.poll(() => Object.keys(description.workflowSteps.value).length).toBeGreaterThan(0)
 
   // One entry per `<toolId>@<version>` the endpoint served. It used to be
   // one per distinct tool *id*, because the composable dropped the version
   // on the way past and two versions of one tool collapsed into one entry
   // (#100). Only how a test reaches a tool moved; nothing it asserts about
   // what is rendered did.
-  await expect.poll(() => Object.keys(toolsObj.value).length).toBe(Object.keys(fixture.tools).length)
+  await expect.poll(() => Object.keys(description.toolsObj.value).length).toBe(Object.keys(fixture.tools).length)
 
-  return { workflowSteps, workflowInputs, workflowParametersModel, toolInputParameters, toolsObj, unconnectedInputsByStep }
+  return description
 }
 
 describe('the model the invoke form derives, per recorded workflow', () => {
@@ -310,7 +308,7 @@ describe('the model the invoke form derives, per recorded workflow', () => {
 })
 
 describe('the live payload and the stored definition, read side by side', () => {
-  for (const fixture of [ccqtl, nested]) {
+  for (const fixture of [ccqtl, nested, older, availability]) {
     it(`${fixture.slug}: derive the same parameter model`, () => {
       // The design doc left this open — "where does Q12 change widget
       // defaults?" — because one probe on one workflow could not settle it.
@@ -329,7 +327,7 @@ describe('the live payload and the stored definition, read side by side', () => 
   }
 
   it('agree on which steps are tool steps', () => {
-    for (const fixture of [ccqtl, nested, fanIn]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       expect(toolStepIds(fixture.exported.steps as Record<string, never>))
         .toEqual(toolStepIds(fixture.live.steps))
     }
@@ -575,11 +573,10 @@ describe('what the endpoint says that the live payload cannot', () => {
     // #103 a served step had no uuid whatsoever, and that is the regression
     // this catches.
     //
-    // It does **not** show that the uuid belongs to the revision requested
-    // rather than to the latest: `describedStepsOf` copies the export's
-    // uuid straight through, and all three recordings are of the latest
-    // revision, so the two answers coincide here. Telling them apart needs
-    // a recording of an older revision, which no fixture is.
+    // It does not show that the uuid belongs to the revision requested
+    // rather than to the latest: `ccqtl-today` is of its latest revision, so
+    // the two answers coincide. The test below, on the one recording that
+    // is not, is what shows that.
     const { workflowSteps } = await descriptionThroughComposable(ccqtl)
     const exported = ccqtl.exported.steps as Record<string, { uuid: string }>
     const served = Object.entries(workflowSteps.value)
@@ -589,6 +586,25 @@ describe('what the endpoint says that the live payload cannot', () => {
     }
     expect(new Set(served.map(([, step]) => step.uuid)).size).toBe(served.length)
     expect(served.map(([, step]) => step.uuid)).not.toContain(ccqtl.live.latest_workflow_uuid)
+  })
+
+  it('gives each step the uuid of the revision asked for, not of the latest revision', async () => {
+    // #109. The difference #88 stopped reading the live payload for: it
+    // carries one `latest_workflow_uuid`, the newest revision's whichever
+    // revision was asked for, and `StoredDefinitionStale` and Q11's refusal
+    // turn on telling one revision's uuids from another's. Revision 0 and
+    // revision 1 of "Integron finder (MIT)" share no uuid at all, so a step
+    // served with the latest revision's uuid fails here by name.
+    const { workflowSteps } = await descriptionThroughComposable(older)
+    const askedFor = older.exported.steps as Record<string, { uuid: string }>
+    const latest = nested.exported.steps as Record<string, { uuid: string }>
+    const served = Object.entries(workflowSteps.value)
+
+    expect(served.map(([stepId]) => stepId)).toEqual(Object.keys(latest))
+    for (const [stepId, step] of served) {
+      expect(step.uuid, stepId).toBe(askedFor[stepId]!.uuid)
+      expect(step.uuid, stepId).not.toBe(latest[stepId]!.uuid)
+    }
   })
 
   it('carries the outputs a step declares, which is what an output handle is drawn for', async () => {
@@ -610,9 +626,83 @@ describe('what the endpoint says that the live payload cannot', () => {
   })
 })
 
+/**
+ * What the endpoint says about a tool it cannot serve, from a Galaxy that
+ * really answered so (#109).
+ *
+ * `tool-availability` pins one tool usegalaxy.eu holds, an older version of
+ * that same tool, which Galaxy answers 200 for at the version it does hold,
+ * and a tool it answers 404 for. Nothing here is written out by hand: the
+ * replay hands those three answers to the endpoint's own
+ * `resolvePinnedToolsEffect`, so which list a tool lands in, and with which
+ * reason, is the endpoint's call.
+ */
+describe('what the endpoint says about a tool it cannot serve', () => {
+  const CLIPKIT = 'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit'
+  const ALERAX = 'toolshed.g2.bx.psu.edu/repos/iuc/alerax/alerax/1.4.0+galaxy0'
+
+  it('serves the tool Galaxy holds, and only that one, as a definition', async () => {
+    const { toolsObj } = await descriptionThroughComposable(availability)
+    expect(Object.keys(toolsObj.value)).toEqual([`${CLIPKIT}/2.16.2+galaxy0@2.16.2+galaxy0`])
+  })
+
+  it('names an older version Galaxy lacks, with the one it served instead, and a tool it does not hold', async () => {
+    // The 200 at another version is the case a status code cannot tell
+    // apart: Galaxy's `get_tool` runs without `exact`, so only reading the
+    // version back says the definition is not the one pinned.
+    const { unavailableTools } = await descriptionThroughComposable(availability)
+    expect(unavailableTools.value).toEqual(expect.arrayContaining([
+      { toolId: `${CLIPKIT}/2.12.2+galaxy0`, toolVersion: '2.12.2+galaxy0', reason: 'version_mismatch', servedVersion: '2.16.2+galaxy0' },
+      { toolId: ALERAX, toolVersion: '1.4.0+galaxy0', reason: 'not_installed' },
+    ]))
+    expect(unavailableTools.value).toHaveLength(2)
+  })
+
+  it('marks the two steps that run them, and refuses the submission on both', async () => {
+    // Step 2 runs the ClipKIT Galaxy holds and is in neither. Steps 2 and 3
+    // run one tool at two versions, but a toolshed id ends in its version, so
+    // their tool ids differ too: this recording cannot tell a step marked by
+    // its pin from one marked by its tool id alone. Two steps sharing one id
+    // at two versions is pinned in useGalaxyWorkflowDescription.test.ts.
+    const { unavailableByStep, blockingTools } = await descriptionThroughComposable(availability)
+    expect(Object.fromEntries(Object.entries(unavailableByStep.value).map(([stepId, tool]) => [stepId, tool.reason])))
+      .toEqual({ 3: 'version_mismatch', 4: 'not_installed' })
+    expect(blockingTools.value.map(tool => tool.toolId).sort()).toEqual([ALERAX, `${CLIPKIT}/2.12.2+galaxy0`])
+  })
+
+  it('skips a step whose tool is unavailable when it looks for unfed data parameters', async () => {
+    // What this pins is narrow. Steps 3 and 4 have no definition to judge by,
+    // and the derivation reads a definition's `inputs`, so without the skip
+    // the whole description throws here. Every data parameter of theirs is
+    // fed, so the answer would be `{}` whether they were skipped or judged;
+    // this cannot tell those two apart, only that the missing case is handled.
+    // Step 2, whose only data parameter an edge feeds, has nothing to report.
+    const { unconnectedInputsByStep } = await descriptionThroughComposable(availability)
+    expect(unconnectedInputsByStep.value).toEqual({})
+  })
+})
+
 describe('the recordings themselves', () => {
+  it('hold one revision that is not its workflow\'s latest, beside the latest of the same workflow', () => {
+    // What the uuid test above stands on, checked rather than assumed: the
+    // two recordings are one workflow, `older-revision` is not its latest
+    // and `conditional-repeat-runtime` is. Galaxy says which is the latest
+    // twice — the revision list, and the live payload's
+    // `latest_workflow_uuid`, which names the newest revision whichever one
+    // was asked for — and both are read. A re-recording that moved the
+    // latest on would leave the uuid test comparing against a revision that
+    // is no longer the newest, and this would say so first.
+    expect(older.manifest.workflowId).toBe(nested.manifest.workflowId)
+    const revisions = (JSON.parse(readFileSync(path.join(FIXTURE_ROOT, older.slug, 'revisions.json'), 'utf-8')) as { version: number }[])
+      .map(revision => revision.version)
+    expect(older.manifest.revision).toBeLessThan(Math.max(...revisions))
+    expect(nested.manifest.revision).toBe(Math.max(...revisions))
+    expect(older.live.latest_workflow_uuid).toBe(nested.exported.uuid)
+    expect(older.exported.uuid).not.toBe(nested.exported.uuid)
+  })
+
   it('name the instance, version and revision they came from', () => {
-    for (const fixture of [ccqtl, nested, fanIn]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       expect(fixture.manifest.instance).toBeTruthy()
       expect(fixture.manifest.galaxyVersion).toBeTruthy()
       expect(fixture.manifest.command).toContain('record-workflow-fixtures')
@@ -646,9 +736,20 @@ describe('the recordings themselves', () => {
     const readme = readFileSync(path.join(FIXTURE_ROOT, 'README.md'), 'utf-8')
       .replace(/\\\n\s*/g, ' ')
       .replace(/\s+/g, ' ')
+    // One command per recording, found by its own `--name`: two recordings
+    // can share a workflow id (`older-revision` and
+    // `conditional-repeat-runtime`), so the id alone could be met on the
+    // other's line (!277 R5). Every flag its manifest's command passed must
+    // be on that line too, `--revision` included.
+    const commands = readme.split('node scripts/').slice(1)
     for (const slug of Object.values(FIXTURES)) {
-      const { live } = loadFixture(slug)
-      expect(readme, slug).toContain(`record-workflow-fixtures.mts ${live.id}`)
+      const { live, manifest } = loadFixture(slug)
+      const own = commands.filter(command => new RegExp(`--name ${slug}(?:\\s|$)`).test(command))
+      expect(own, slug).toHaveLength(1)
+      expect(own[0], slug).toContain(`record-workflow-fixtures.mts ${live.id} `)
+      for (const flag of manifest.command.match(/--\S+(?: (?!--)\S+)?/g) ?? []) {
+        expect(own[0], `${slug} ${flag}`).toContain(flag)
+      }
     }
   })
 
@@ -657,7 +758,7 @@ describe('the recordings themselves', () => {
     // endpoint serves (#103). Measured on both releases rather than read off
     // Galaxy's source: `_workflow_to_dict_instance` writes none of the
     // three, so a suite fed the live payload could not observe them at all.
-    for (const fixture of [ccqtl, nested, fanIn]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       for (const [stepId, step] of Object.entries(fixture.live.steps)) {
         const keys = Object.keys(step)
         expect(keys, `${fixture.slug} step ${stepId}`).not.toContain('label')
@@ -667,24 +768,69 @@ describe('the recordings themselves', () => {
     }
   })
 
-  it('hold a tool definition for exactly the tools their stored definition pins', () => {
+  it('hold an answer from Galaxy for exactly the tools their stored definition pins', () => {
     // The recorder reads the pins off the **live** payload and the endpoint
-    // reads them off the export, so the keys the stub serves its `tools`
-    // under are only the right ones while the two agree. Asserted rather
-    // than assumed: a recording whose export pinned a version the recorder
-    // never fetched would serve a step no definition at all, and the panel
-    // would render empty for a reason no test names.
-    for (const fixture of [ccqtl, nested]) {
-      const pinned = Object.values(describedRevision(fixture).steps)
-        .filter(step => step.type === 'tool' && step.tool_id !== null && step.tool_version !== null)
-        .map(step => `${step.tool_id}@${step.tool_version}`)
-      expect(new Set(Object.keys(fixture.tools)), fixture.slug).toEqual(new Set(pinned))
+    // reads them off the export, so the answers the stub replays are keyed
+    // right only while the two agree. Asserted rather than assumed: a
+    // recording whose export pinned a version the recorder never asked for
+    // would have no answer to replay, and `describedAnswer` would throw for
+    // it rather than guess. An answer is a definition or a refusal (#109),
+    // so this holds for a recording whose tools are not all installed too.
+    for (const fixture of [ccqtl, nested, availability]) {
+      expect(fixture.manifest.toolsRecorded, fixture.slug).toBe(true)
+      expect(new Set(Object.keys(fixture.answers)), fixture.slug).toEqual(new Set(pinnedKeys(fixture)))
     }
-    // `fan-in` was recorded `--no-tools`, so it pins tools and holds none.
-    // That is the recording saying so, and it is why `unavailable` cannot be
-    // derived from one: nothing here distinguishes a tool nobody recorded
-    // from a tool Galaxy does not have.
-    expect(Object.keys(fanIn.tools)).toEqual([])
+  })
+
+  it('say so when they were recorded without tools, rather than look like a Galaxy that holds none', async () => {
+    // A tool nobody asked about and a tool Galaxy does not hold are told
+    // apart by the manifest, not by the answers: these recordings pin tools
+    // and hold no answer for any of them, and `toolsRecorded: false` is what
+    // makes that "not asked" (#109). `describedAnswer` reads it and serves
+    // nothing about their tools — neither a definition nor an unavailable
+    // tool — which is the only thing a recording that asked nothing can say.
+    for (const fixture of [fanIn, older]) {
+      expect(fixture.manifest.toolsRecorded, fixture.slug).toBe(false)
+      expect(pinnedKeys(fixture).length, fixture.slug).toBeGreaterThan(0)
+      expect(fixture.answers, fixture.slug).toEqual({})
+      // What the manifest makes them mean: served as nothing, not as every
+      // tool unreachable (!277 R2).
+      const answer = await describedAnswer(fixture)
+      expect(answer.tools, fixture.slug).toEqual({})
+      expect(answer.unavailable, fixture.slug).toEqual([])
+    }
+  })
+
+  it('refuse to replay a recording made with tools that holds no answer for one of its pins', async () => {
+    // Rather than serve that pin as `unreachable`, an outage nobody
+    // recorded: the split folds a failed fetch into one, so `describedAnswer`
+    // checks the answers before it runs the split (!277 R1, R7). Every
+    // committed recording is complete, so this drops one answer to reach it.
+    const dropped = pinnedKeys(availability)[0]!
+    const incomplete = { ...availability, answers: Object.fromEntries(Object.entries(availability.answers).filter(([key]) => key !== dropped)) }
+    await expect(describedAnswer(incomplete)).rejects.toThrow(`recorded no answer for ${dropped}`)
+  })
+
+  it('replay, through the endpoint\'s own split, as every definition they recorded and nothing unavailable', async () => {
+    // What `tools` and `unavailable` were written out as by hand until
+    // #109, now derived: every tool of these two recordings came back at
+    // the version asked for, so the endpoint's split puts each in `tools`
+    // and none in `unavailable`. Pinned so that the replay is seen to run
+    // the split rather than pass the recording through.
+    //
+    // By key and version, not by equality: the split also takes each
+    // definition through `withoutDatasetOptions`, so a data parameter's
+    // `options` is served `{}` where the recording holds the recorder's
+    // emptied `{ hda: [], hdca: [] }`. The hand-written stub served the
+    // latter — a shape the endpoint never sends — and nothing noticed.
+    for (const fixture of [ccqtl, nested]) {
+      const answer = await describedAnswer(fixture)
+      expect(answer.unavailable, fixture.slug).toEqual([])
+      expect(Object.keys(answer.tools).sort(), fixture.slug).toEqual(Object.keys(fixture.tools).sort())
+      for (const [key, definition] of Object.entries(answer.tools)) {
+        expect(definition, `${fixture.slug} ${key}`).toMatchObject({ id: fixture.tools[key]!.id, version: fixture.tools[key]!.version })
+      }
+    }
   })
 
   it('were served the tool versions they asked for', () => {
@@ -695,9 +841,21 @@ describe('the recordings themselves', () => {
     // reads them back.
     for (const fixture of [ccqtl, nested]) {
       for (const [key, tool] of Object.entries(fixture.manifest.tools)) {
-        expect(tool.servedVersion, `${fixture.slug} ${key}`).toBe(tool.askedVersion)
+        expect(tool, `${fixture.slug} ${key}`).toMatchObject({ servedVersion: tool.askedVersion })
       }
     }
+  })
+
+  it('hold, in one of them, a tool served at another version and a tool Galaxy refused', () => {
+    // The tests above stand on these answers, so they are checked rather
+    // than assumed: a re-recording after usegalaxy.eu installs ClipKIT
+    // 2.12.2 or AleRax would turn the split into "everything available"
+    // and the tests on it would fail for a reason that is not the code's.
+    expect(availability.manifest.tools).toEqual({
+      'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.16.2+galaxy0@2.16.2+galaxy0': expect.objectContaining({ servedVersion: '2.16.2+galaxy0' }),
+      'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.12.2+galaxy0@2.12.2+galaxy0': expect.objectContaining({ askedVersion: '2.12.2+galaxy0', servedVersion: '2.16.2+galaxy0' }),
+      'toolshed.g2.bx.psu.edu/repos/iuc/alerax/alerax/1.4.0+galaxy0@1.4.0+galaxy0': { askedVersion: '1.4.0+galaxy0', status: 404 },
+    })
   })
 
   it('carry the step keys a stored definition is told apart by', () => {
@@ -708,7 +866,7 @@ describe('the recordings themselves', () => {
     // 22.05 and 26.1, rather than taken from reading its source. If a future
     // Galaxy stops writing both, that check starts refusing every row, and
     // this is where it says so first.
-    for (const fixture of [ccqtl, nested, fanIn]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       const steps = Object.values(fixture.exported.steps as Record<string, Record<string, unknown>>)
       expect(steps.length, fixture.slug).toBeGreaterThan(0)
       for (const step of steps) {
@@ -723,9 +881,11 @@ describe('the recordings themselves', () => {
     // history the recording account touched last. Those are real dataset
     // names and they change between two runs an hour apart, so the recorder
     // blanks them. Nothing in the derived model reads them.
-    for (const fixture of [ccqtl, nested]) {
+    for (const fixture of [ccqtl, nested, availability]) {
       expect(fixture.manifest.datasetOptionsRedacted).toBe(true)
-      for (const tool of Object.values(fixture.tools)) {
+      // Every definition the recording wrote, the ones served at another
+      // version included, which `tools` leaves out (!277 R6).
+      for (const tool of Object.values(fixture.answers).filter((answer): answer is GalaxyTool => !('status' in answer))) {
         for (const input of tool.inputs) {
           if (input.type === 'data') {
             expect(input.options.hda).toEqual([])

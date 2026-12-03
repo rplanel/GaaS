@@ -1,0 +1,283 @@
+{
+  "model_class": "StoredWorkflow",
+  "id": "276b7b574733c79b",
+  "create_time": "2026-11-09T09:37:41.609338",
+  "update_time": "2026-11-09T09:47:12.735710",
+  "name": "Integron finder (MIT) (imported from uploaded file)",
+  "url": "/api/workflows/276b7b574733c79b",
+  "published": true,
+  "annotations": null,
+  "tags": [],
+  "deleted": false,
+  "hidden": false,
+  "owner": "rplanel",
+  "latest_workflow_uuid": "c114d0b5-4521-41a8-ab17-38a3fbc8d4cc",
+  "number_of_steps": null,
+  "show_in_tool_panel": null,
+  "annotation": "Rebuilt for GaaS to replace the unlicensed workflow this fixture was recorded from (https://gitlab.pasteur.fr/gaas/GaaS, ADR 0007). Same steps, tools and settings; Institut Pasteur, MIT.",
+  "license": "MIT",
+  "version": 0,
+  "inputs": {
+    "0": {
+      "label": "genoma",
+      "value": "",
+      "uuid": "ec44c054-010b-4d2d-a2e0-903eb580fddb"
+    }
+  },
+  "creator": [
+    {
+      "class": "Organization",
+      "name": "Institut Pasteur",
+      "address": null,
+      "alternateName": null,
+      "email": null,
+      "faxNumber": null,
+      "identifier": null,
+      "image": null,
+      "telephone": null,
+      "url": null,
+      "familyName": null,
+      "givenName": null,
+      "honorificPrefix": null,
+      "honorificSuffix": null,
+      "jobTitle": null
+    }
+  ],
+  "creator_deleted": false,
+  "doi": null,
+  "steps": {
+    "0": {
+      "id": 0,
+      "annotation": null,
+      "input_steps": {},
+      "when": null,
+      "tool_id": null,
+      "tool_uuid": null,
+      "tool_version": null,
+      "tool_inputs": {
+        "optional": false,
+        "tag": null
+      },
+      "type": "data_input"
+    },
+    "1": {
+      "id": 1,
+      "annotation": null,
+      "input_steps": {
+        "sequence": {
+          "source_step": 0,
+          "step_output": "output"
+        }
+      },
+      "when": null,
+      "tool_id": "toolshed.g2.bx.psu.edu/repos/iuc/integron_finder/integron_finder/2.0.5+galaxy1",
+      "tool_uuid": null,
+      "tool_version": "2.0.5+galaxy1",
+      "tool_inputs": {
+        "__page__": 0,
+        "__rerun_remap_job_id__": null,
+        "gbk": true,
+        "local_max": true,
+        "no_logfile": false,
+        "pdf": true,
+        "promoter_attI": true,
+        "sequence": {
+          "__class__": "ConnectedValue"
+        },
+        "settings": {
+          "attc_settings": {
+            "calin_threshold": "2",
+            "covar_matrix": {
+              "__class__": "RuntimeValue"
+            },
+            "dist_thresh": "4000",
+            "keep_palindromes": false,
+            "max_attc_size": "200",
+            "min_attc_size": "40"
+          },
+          "protein_settings": {
+            "func_annot": false,
+            "no_proteins": false,
+            "union_integrases": false
+          }
+        },
+        "topology_file": {
+          "__class__": "RuntimeValue"
+        },
+        "type_replicon": null
+      },
+      "type": "tool"
+    },
+    "2": {
+      "id": 2,
+      "annotation": null,
+      "input_steps": {
+        "datasets_0|input": {
+          "source_step": 1,
+          "step_output": "integron_log"
+        },
+        "datasets_1|input": {
+          "source_step": 1,
+          "step_output": "integrons_table"
+        },
+        "datasets_2|input": {
+          "source_step": 1,
+          "step_output": "summary"
+        }
+      },
+      "when": null,
+      "tool_id": "__BUILD_LIST__",
+      "tool_uuid": null,
+      "tool_version": "1.2.0",
+      "tool_inputs": {
+        "__page__": 0,
+        "__rerun_remap_job_id__": null,
+        "datasets": [
+          {
+            "__index__": 0,
+            "id_cond": {
+              "__current_case__": 1,
+              "id_select": "identifier"
+            },
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          },
+          {
+            "__index__": 1,
+            "id_cond": {
+              "__current_case__": 1,
+              "id_select": "identifier"
+            },
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          },
+          {
+            "__index__": 2,
+            "id_cond": {
+              "__current_case__": 1,
+              "id_select": "identifier"
+            },
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          },
+          {
+            "__index__": 3,
+            "id_cond": {
+              "__current_case__": 1,
+              "id_select": "identifier"
+            },
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          },
+          {
+            "__index__": 4,
+            "id_cond": {
+              "__current_case__": 0,
+              "id_select": "idx"
+            },
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          }
+        ]
+      },
+      "type": "tool"
+    },
+    "3": {
+      "id": 3,
+      "annotation": null,
+      "input_steps": {
+        "inputs_0|input": {
+          "source_step": 1,
+          "step_output": "genbank_out"
+        },
+        "inputs_1|input": {
+          "source_step": 1,
+          "step_output": "pdf_out"
+        }
+      },
+      "when": null,
+      "tool_id": "__MERGE_COLLECTION__",
+      "tool_uuid": null,
+      "tool_version": "1.0.0",
+      "tool_inputs": {
+        "__page__": 0,
+        "__rerun_remap_job_id__": null,
+        "advanced": {
+          "conflict": {
+            "__current_case__": 3,
+            "duplicate_options": "keep_first"
+          }
+        },
+        "inputs": [
+          {
+            "__index__": 0,
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          },
+          {
+            "__index__": 1,
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          }
+        ]
+      },
+      "type": "tool"
+    },
+    "4": {
+      "id": 4,
+      "annotation": null,
+      "input_steps": {
+        "inputs_0|input": {
+          "source_step": 2,
+          "step_output": "output"
+        },
+        "inputs_1|input": {
+          "source_step": 3,
+          "step_output": "output"
+        }
+      },
+      "when": null,
+      "tool_id": "__MERGE_COLLECTION__",
+      "tool_uuid": null,
+      "tool_version": "1.0.0",
+      "tool_inputs": {
+        "__page__": 0,
+        "__rerun_remap_job_id__": null,
+        "advanced": {
+          "conflict": {
+            "__current_case__": 3,
+            "duplicate_options": "keep_first"
+          }
+        },
+        "inputs": [
+          {
+            "__index__": 0,
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          },
+          {
+            "__index__": 1,
+            "input": {
+              "__class__": "ConnectedValue"
+            }
+          }
+        ]
+      },
+      "type": "tool"
+    }
+  },
+  "importable": true,
+  "email_hash": "1df378256608bc5748fc01724284ce4c",
+  "readme": null,
+  "help": null,
+  "slug": "integron-finder-mit-imported-from-uploaded-file-1",
+  "source_metadata": null
+}

@@ -14,9 +14,12 @@
  *     set -a && . ./playground/.env && set +a
  *     node scripts/record-workflow-fixtures.mts <workflowId> --name <slug>
  *
- * Node 24 strips the types itself, so this has no dependencies and no build
- * step. Keep it that way: only erasable TypeScript syntax (no enums, no
- * parameter properties, no namespaces).
+ * Node 24 strips the types itself, so this, and the two modules it imports
+ * from `record-workflow-fixtures/` (`galaxyGet.mts` and `refusedTool.mts`,
+ * apart so that the status a refusal carries and what is done with it are
+ * tested), have no dependencies and no build step. Keep it that way: only
+ * erasable TypeScript syntax (no enums, no parameter properties, no
+ * namespaces).
  *
  * Usage:
  *   node scripts/record-workflow-fixtures.mts <workflowId> [options]
@@ -36,16 +39,21 @@
  *                             before committing its payloads.
  *     --no-tools              Record the payloads but no tool definitions.
  *                             For a workflow recorded to pin a connection
- *                             shape rather than a parameter one.
+ *                             shape rather than a parameter one. Without
+ *                             it, a tool Galaxy answers 404 for is recorded
+ *                             as that answer; see `RecordedToolAnswer`.
  *     --survey                 Take no workflow id: report which of the
  *                             shapes #86 needs each stored workflow of the
  *                             account carries, and write nothing. Use it to
  *                             find a candidate in the first place.
  */
 
+import type { RefusedTool } from './record-workflow-fixtures/refusedTool.mts'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import { galaxyGet } from './record-workflow-fixtures/galaxyGet.mts'
+import { refusedToolOrThrow } from './record-workflow-fixtures/refusedTool.mts'
 
 // ---------------------------------------------------------------- arguments
 
@@ -116,31 +124,6 @@ function parseArgs(argv: string[]): Options {
     keepDatasetOptions: flags.get('keep-dataset-options') === true,
     censusOnly: flags.get('census-only') === true,
   }
-}
-
-// ------------------------------------------------------------------- galaxy
-
-/**
- * One GET against Galaxy, shaped like `blendtype`'s `GalaxyFetch`: the key
- * travels in `x-api-key`, and a non-2xx answer is an error carrying whatever
- * Galaxy said, because a fixture recorded from a 404 body is worse than no
- * fixture.
- *
- * The key is optional. A public instance serves its *published* workflows to
- * anyone — list, show and export alike — and that is how a shape this
- * account's own workflows do not carry gets found and recorded without
- * anybody's credentials being involved.
- */
-async function galaxyGet<T>(base: string, key: string | undefined, pathAndQuery: string): Promise<T> {
-  const url = `${base.replace(/\/+$/, '')}/${pathAndQuery.replace(/^\/+/, '')}`
-  const response = await fetch(url, {
-    headers: key === undefined ? { accept: 'application/json' } : { 'x-api-key': key, 'accept': 'application/json' },
-  })
-  if (!response.ok) {
-    const said = await response.text().catch(() => '')
-    throw new Error(`GET ${pathAndQuery} answered ${response.status}: ${said.slice(0, 400)}`)
-  }
-  return await response.json() as T
 }
 
 // --------------------------------------------------------------- redaction
@@ -336,6 +319,25 @@ function reportVerdict(rows: CensusRow[]): Shape[] {
 }
 
 // ------------------------------------------------------------------- write
+
+/**
+ * What Galaxy answered for one tool a revision pins, as `manifest.json`
+ * records it under `<toolId>@<version>`.
+ *
+ * `ServedTool` is a 200: the definition is in `file`, and `servedVersion`
+ * says which version it is — not always the one asked for, because Galaxy's
+ * `get_tool` runs without `exact`. `RefusedTool` is a 404: Galaxy holds no
+ * version of the tool, so there is no definition to write. Together they are
+ * every answer the description endpoint tells apart, so a suite can replay
+ * the recording through the endpoint's own split rather than assume it
+ * (#109).
+ */
+interface ServedTool {
+  file: string
+  askedVersion: string
+  servedVersion: string
+}
+type RecordedToolAnswer = ServedTool | RefusedTool
 
 /**
  * A filesystem-safe name for a tool, whose id is a toolshed guid full of
@@ -534,13 +536,22 @@ async function main() {
   await rm(root, { recursive: true, force: true })
 
   let redactedTotal = 0
-  const tools: Record<string, { file: string, askedVersion: string, servedVersion: string }> = {}
+  const tools: Record<string, RecordedToolAnswer> = {}
   for (const [k, { toolId, version }] of wanted) {
-    const tool = await galaxyGet<Record<string, unknown>>(
-      base,
-      key,
-      `api/tools/${toolId}?io_details=true&tool_version=${encodeURIComponent(version)}`,
-    )
+    let tool: Record<string, unknown>
+    try {
+      tool = await galaxyGet<Record<string, unknown>>(
+        base,
+        key,
+        `api/tools/${toolId}?io_details=true&tool_version=${encodeURIComponent(version)}`,
+      )
+    }
+    catch (error) {
+      // A 404 is recorded; anything else still stops the recording. Why, in
+      // `refusedToolOrThrow`.
+      tools[k] = refusedToolOrThrow(error, version)
+      continue
+    }
     const { value, redacted } = options.keepDatasetOptions
       ? { value: tool, redacted: 0 }
       : redactDatasetOptions(tool)
@@ -587,12 +598,17 @@ async function main() {
     tools,
   })
 
-  const mismatched = Object.entries(tools).filter(([, t]) => t.askedVersion !== t.servedVersion)
+  const served = Object.entries(tools).filter((entry): entry is [string, ServedTool] => 'file' in entry[1])
   console.log(`\nwrote ${root}`)
-  console.log(`  ${Object.keys(tools).length} tool definition(s)`
+  console.log(`  ${served.length} tool definition(s)`
     + `${options.keepDatasetOptions ? '' : `, ${redactedTotal} dataset option(s) blanked`}`)
-  for (const [k, t] of mismatched) {
-    console.log(`  NOTE: ${k} was served version ${t.servedVersion}; Galaxy lacks the one asked for`)
+  for (const [k, t] of served) {
+    if (t.askedVersion !== t.servedVersion)
+      console.log(`  NOTE: ${k} was served version ${t.servedVersion}; Galaxy lacks the one asked for`)
+  }
+  for (const [k, t] of Object.entries(tools)) {
+    if ('status' in t)
+      console.log(`  NOTE: ${k} answered ${t.status}; Galaxy holds no version of it`)
   }
 }
 
