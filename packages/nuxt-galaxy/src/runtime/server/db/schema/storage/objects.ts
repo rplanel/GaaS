@@ -15,10 +15,12 @@ export const objects = storageSchema.table(
     owner: uuid('owner').notNull(),
   },
   table => [
+    // Only under a folder named by the user's id (#269): the service-role
+    // sync writes elsewhere in the bucket, at paths a user must not take first.
     pgPolicy('Authenticated users can upload files', {
       for: 'insert',
       to: authenticatedRole,
-      withCheck: sql`${table.bucketId} = 'analysis_files' AND ${eq(table.owner, authUid)}`,
+      withCheck: sql`${table.bucketId} = 'analysis_files' AND ${eq(table.owner, authUid)} AND (storage.foldername(${table.name}))[1] = ${authUid}::text`,
     }),
     pgPolicy('Users can view their own files', {
       for: 'select',

@@ -2,6 +2,7 @@ import type { Database } from '../../types/database'
 import { toValue, useSupabaseClient, useSupabaseUser } from '#imports'
 import { Context, Data, Effect, Layer } from 'effect'
 import { log } from 'evlog/client'
+import { userStoragePath } from '../../shared/userStoragePath'
 
 /**
  * Effect service for the client-side Supabase client.
@@ -67,20 +68,25 @@ export class UploadFileToStorageError extends Data.TaggedError('UploadFileToStor
 }> {}
 
 /**
- * Effect to upload a file to a specified storage bucket in Supabase.
- * This function generates a unique directory for the file upload
- * and handles any errors that may occur during the upload process.
+ * Effect to upload a file to a specified storage bucket in Supabase, under
+ * the signed-in user's folder: the `analysis_files` bucket lets a session
+ * create a file nowhere else (`userStoragePath`, #269).
  *
  * @param {string} bucket - The name of the storage bucket where the file will be uploaded.
  * @param {File} file - The file to be uploaded.
- * @returns {Effect<unknown, UploadFileToStorageError>} An effect that resolves to the uploaded file data or fails with an error.
+ * @returns {Effect<unknown, UploadFileToStorageError | NoSupabaseUserError>} An effect that resolves to the uploaded file data or fails with an error.
  */
 export function uploadFileToStorageEffect(bucket: string, file: File) {
   return Effect.gen(function* () {
     const supabase = yield* BrowserSupabaseClient
-    const uniqueDirectory = crypto.randomUUID()
+    const { data: auth, error: authError } = yield* Effect.promise(() => supabase.auth.getUser())
+    if (authError || !auth.user) {
+      return yield* Effect.fail(new NoSupabaseUserError({
+        message: `No signed-in user to upload ${file.name} for${authError ? `: ${authError.message}` : ''}`,
+      }))
+    }
     const { data, error } = yield* Effect.promise(
-      () => supabase.storage.from(bucket).upload(`${uniqueDirectory}/${file.name}`, file),
+      () => supabase.storage.from(bucket).upload(userStoragePath(auth.user.id, crypto.randomUUID(), file.name), file),
     )
     if (error) {
       log.error({

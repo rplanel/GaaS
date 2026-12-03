@@ -608,8 +608,8 @@ describe.skipIf(!live)('the writes a user makes through their own session', () =
       await twoOwners(tx)
       await actAs(tx, 'authenticated', { sub: OWNER, user_role: 'user' })
 
-      const [object] = await tx`insert into storage.objects (bucket_id, name, owner, owner_id) values ('analysis_files', '171-test/genome.fasta', ${OWNER}, ${OWNER}) returning id`
-      expect(await tx`select name from storage.objects where id = ${object!.id}`).toEqual([{ name: '171-test/genome.fasta' }])
+      const [object] = await tx`insert into storage.objects (bucket_id, name, owner, owner_id) values ('analysis_files', ${`${OWNER}/171-test/genome.fasta`}, ${OWNER}, ${OWNER}) returning id`
+      expect(await tx`select name from storage.objects where id = ${object!.id}`).toEqual([{ name: `${OWNER}/171-test/genome.fasta` }])
 
       const recorded = await tx`insert into galaxy.uploaded_datasets (owner_id, dataset_name, storage_object_id) values (${OWNER}, 'genome.fasta', ${object!.id}) returning dataset_name`
       expect(recorded).toEqual([{ dataset_name: 'genome.fasta' }])
@@ -620,7 +620,7 @@ describe.skipIf(!live)('the writes a user makes through their own session', () =
     await withRollback(async (tx) => {
       await twoOwners(tx)
       await actAs(tx, 'authenticated', { sub: OWNER, user_role: 'user' })
-      const [object] = await tx`insert into storage.objects (bucket_id, name, owner, owner_id) values ('analysis_files', '171-test/genome.fasta', ${OWNER}, ${OWNER}) returning id`
+      const [object] = await tx`insert into storage.objects (bucket_id, name, owner, owner_id) values ('analysis_files', ${`${OWNER}/171-test/genome.fasta`}, ${OWNER}, ${OWNER}) returning id`
 
       const refused = await refusal(tx, tx => tx`insert into galaxy.uploaded_datasets (owner_id, dataset_name, storage_object_id) values (${OTHER}, 'genome.fasta', ${object!.id})`)
 
