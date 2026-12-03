@@ -71,7 +71,7 @@ export const datasets = galaxy.table(
  */
 
 export const datasetsToTags = galaxy.table('datasets_to_tags', {
-  datasetId: integer('dataset_id').notNull().references(() => datasets.id),
+  datasetId: integer('dataset_id').notNull().references(() => datasets.id, { onDelete: 'cascade' }),
   tagId: integer('tag_id').notNull().references(() => tags.id),
 }, t => [
   primaryKey({ columns: [t.datasetId, t.tagId] }),

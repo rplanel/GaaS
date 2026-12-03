@@ -6,8 +6,9 @@ import { getTableConfig, getViewConfig, PgTable, PgView } from 'drizzle-orm/pg-c
 import { describe, expect, it } from 'vitest'
 
 /**
- * The tables and views the drizzle schema declares, against the last
- * snapshot `drizzle-kit generate` wrote (#77, R2 of the !235 review).
+ * The tables and views the drizzle schema declares, and its foreign keys'
+ * delete actions, against the last snapshot `drizzle-kit generate` wrote
+ * (#77, R2 of the !235 review; the delete actions since #268).
  *
  * A migration is drizzle-generated from the schema, so the latest snapshot
  * is the schema's own shape at the last generation: the two must name the
@@ -54,14 +55,39 @@ function declared(kind: 'table' | 'view'): Set<string> {
   return names
 }
 
+/**
+ * Each foreign key the schema declares, as `schema.table(columns)`, with its
+ * delete action as the snapshot spells it: drizzle leaves an unset action
+ * `undefined` and writes it `NO ACTION`.
+ */
+function declaredDeleteActions(): Map<string, string> {
+  const actions = new Map<string, string>()
+  for (const module of Object.values(declaredModules)) {
+    for (const value of Object.values(module as Record<string, unknown>)) {
+      if (!is(value, PgTable)) {
+        continue
+      }
+      const config = getTableConfig(value)
+      for (const foreignKey of config.foreignKeys) {
+        const columns = foreignKey.reference().columns.map(column => column.name).join(',')
+        actions.set(`${config.schema}.${config.name}(${columns})`, (foreignKey.onDelete ?? 'no action').toUpperCase())
+      }
+    }
+  }
+  return actions
+}
+
 interface Entity {
   name: string
   entityType: string
   schema?: string
+  table?: string
+  columns?: string[]
+  onDelete?: string
 }
 
-/** The `tables` and `views` the latest snapshot carries, as `schema.name`. */
-function snapshotKinds(kinds: readonly string[]): Set<string> {
+/** The entities of the latest snapshot in the `galaxy` and `galaxy_rbac` schemas. */
+function latestSnapshot(): Entity[] {
   const folders = readdirSync(MIGRATIONS)
     .filter(name => existsSync(join(MIGRATIONS, name, 'snapshot.json')))
     .sort((a, b) => a.localeCompare(b))
@@ -70,8 +96,13 @@ function snapshotKinds(kinds: readonly string[]): Set<string> {
     throw new Error('no migration snapshot to read')
   }
   const snapshot = JSON.parse(readFileSync(join(MIGRATIONS, latest, 'snapshot.json'), 'utf8')) as { ddl: Entity[] }
-  return new Set(snapshot.ddl
-    .filter(entity => kinds.includes(entity.entityType) && (entity.schema === 'galaxy' || entity.schema === 'galaxy_rbac'))
+  return snapshot.ddl.filter(entity => entity.schema === 'galaxy' || entity.schema === 'galaxy_rbac')
+}
+
+/** The `tables` and `views` the latest snapshot carries, as `schema.name`. */
+function snapshotKinds(kinds: readonly string[]): Set<string> {
+  return new Set(latestSnapshot()
+    .filter(entity => kinds.includes(entity.entityType))
     .map(entity => `${entity.schema}.${entity.name}`))
 }
 
@@ -84,5 +115,15 @@ describe('the drizzle schema and the latest migration snapshot', () => {
   it('declare the same views', () => {
     const declaredViews = declared('view')
     expect([...declaredViews].sort()).toEqual([...snapshotKinds(['views'])].sort())
+  })
+
+  // A schema that loses a cascade the snapshot holds makes the next
+  // generation, for any change, write a migration that drops it (#268, R1
+  // of the !273 review).
+  it('give every foreign key the same delete action', () => {
+    const snapshotActions = new Map(latestSnapshot()
+      .filter(entity => entity.entityType === 'fks')
+      .map(entity => [`${entity.schema}.${entity.table}(${entity.columns!.join(',')})`, entity.onDelete!]))
+    expect(Object.fromEntries([...declaredDeleteActions()].sort())).toEqual(Object.fromEntries([...snapshotActions].sort()))
   })
 })
