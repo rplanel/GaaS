@@ -6,6 +6,7 @@ import { Data, Effect } from 'effect'
 import { datasetStoragePath } from '../storage-path'
 import { logStreamBytes } from '../stream-log'
 import { uploadStreamToStorage } from '../supabase'
+import { galaxyMetadataOf } from './datasetMetadata'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
 
@@ -290,14 +291,7 @@ export function syncOutputDatasetEffect(
             .from('datasets')
             .update({
               dataset_name: galaxyDataset.name,
-              galaxy_metadata: {
-                extension: galaxyDataset.extension,
-                data_lines: galaxyDataset.metadata_data_lines || 0,
-                column_types: galaxyDataset.metadata_column_types,
-                column_names: galaxyDataset.metadata_column_names,
-                misc_blurb: galaxyDataset.misc_blurb || undefined,
-                peek: galaxyDataset.peek || undefined,
-              },
+              galaxy_metadata: galaxyMetadataOf(galaxyDataset),
               storage_object_id: storageObjectId,
               storage_path: storagePath,
             })
@@ -386,14 +380,7 @@ export function syncOutputDatasetEffect(
             uuid: galaxyDataset.uuid,
             galaxy_id: galaxyDatasetId,
             dataset_name: galaxyDataset.name,
-            galaxy_metadata: {
-              extension: galaxyDataset.extension,
-              data_lines: galaxyDataset.metadata_data_lines || 0,
-              column_types: galaxyDataset.metadata_column_types,
-              column_names: galaxyDataset.metadata_column_names,
-              misc_blurb: galaxyDataset.misc_blurb || undefined,
-              peek: galaxyDataset.peek || undefined,
-            },
+            galaxy_metadata: galaxyMetadataOf(galaxyDataset),
           })
           .select('id')
           .single(),

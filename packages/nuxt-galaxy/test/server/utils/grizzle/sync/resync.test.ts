@@ -104,6 +104,8 @@ describe('re-syncing a mapped analysis', () => {
     const { rows, supabase } = createStatefulSupabase({
       analyses: [{ ...analysisRow }],
       histories: [{ id: historyId, state: 'new', is_sync: false }],
+      // No input to bring up to date (#291)
+      analysis_inputs: [],
       jobs: [],
     })
 
@@ -168,6 +170,8 @@ describe('re-syncing a mapped analysis', () => {
     const { supabase } = createStatefulSupabase({
       analyses: [{ ...analysisRow }],
       histories: [{ id: historyId, state: 'new', is_sync: false }],
+      // No input to bring up to date (#291)
+      analysis_inputs: [],
       jobs: [],
     })
 
