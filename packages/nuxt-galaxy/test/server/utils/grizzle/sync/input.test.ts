@@ -177,13 +177,23 @@ describe('syncInputDatasetsEffect', () => {
   })
 
   // 401 and 403 can mean Galaxy refuses GaaS's key, which concerns every
-  // analysis, not this input: skipping would hide it.
-  // A 401 is GaaS's key refused, like a 403 can be (R3 of the !281 first
-  // review): skipping it would mark the analysis synced on a broken key.
+  // analysis, not this input: skipping would mark the analysis synced on a
+  // broken key (R3 of the !281 first review).
   it('fails on a 401, which it does not take for a dataset that is gone', async () => {
     const { supabase } = seed(input(3, 9, 'gd-in', 'queued'))
     const galaxy = createRecordingRoutedGalaxyLayer({
       'contents/gd-in': new GalaxyApiError({ message: 'Unauthorized', statusCode: 401 }),
+    })
+
+    const exit = await syncInputDatasetsEffect(1, HISTORY_ID, supabase, galaxy.layer).pipe(Effect.exit, Effect.runPromise)
+
+    expectFailureOf(exit, SyncInputError, error => expect(error.message).toMatch(/Failed to fetch input dataset from Galaxy/))
+  })
+
+  it('fails on a 403, which it does not take for a dataset that is gone', async () => {
+    const { supabase } = seed(input(3, 9, 'gd-in', 'queued'))
+    const galaxy = createRecordingRoutedGalaxyLayer({
+      'contents/gd-in': new GalaxyApiError({ message: 'Forbidden', statusCode: 403 }),
     })
 
     const exit = await syncInputDatasetsEffect(1, HISTORY_ID, supabase, galaxy.layer).pipe(Effect.exit, Effect.runPromise)
@@ -200,17 +210,6 @@ describe('syncInputDatasetsEffect', () => {
 
     expectFailureOf(exit, SyncInputError, error => expect(error.message).toMatch(/Failed to query history: history 20 not found/))
     expect(galaxy.requests).toEqual([])
-  })
-
-  it('fails on a 403, which it does not take for a dataset that is gone', async () => {
-    const { supabase } = seed(input(3, 9, 'gd-in', 'queued'))
-    const galaxy = createRecordingRoutedGalaxyLayer({
-      'contents/gd-in': new GalaxyApiError({ message: 'Forbidden', statusCode: 403 }),
-    })
-
-    const exit = await syncInputDatasetsEffect(1, HISTORY_ID, supabase, galaxy.layer).pipe(Effect.exit, Effect.runPromise)
-
-    expectFailureOf(exit, SyncInputError, error => expect(error.message).toMatch(/Failed to fetch input dataset from Galaxy/))
   })
 
   it('leaves the state as it was when the metadata write is refused, so the next sync reads the input again', async () => {
