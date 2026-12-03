@@ -260,6 +260,17 @@ describe('uploadSingleDatasetEffect', () => {
       )
     }
 
+    // Storage's answer to a signed URL it refuses: an error status, a JSON
+    // body, and, as on a real fetch `Response`, the URL it answered.
+    function refusedResponse(status: number): Response {
+      const response = new Response(
+        JSON.stringify({ statusCode: String(status), error: 'InvalidJWT', message: '"exp" claim timestamp check failed' }),
+        { status, headers: { 'content-type': 'application/json' } },
+      )
+      Object.defineProperty(response, 'url', { value: signedUrl })
+      return response
+    }
+
     afterEach(() => {
       vi.unstubAllGlobals()
     })
@@ -304,7 +315,11 @@ describe('uploadSingleDatasetEffect', () => {
     // not through `GalaxyFetch`, so a stand-in Galaxy on a local port records
     // every request made to it. It refuses each with a 403, which tus-js-client
     // does not retry, so an upload that does start fails at once.
-    it('fails naming the object and the status, uploading nothing, when storage refuses the signed URL', async () => {
+    //
+    // A real fetch `Response` keeps the URL it answered, token included, and
+    // `inspect` prints it, so the refusal carries it too: an error that took
+    // the response in, or its body, would then fail the no-token checks.
+    it.each([400, 403, 404, 500])('fails naming the object and the status, uploading nothing, when storage refuses the signed URL with %i', async (status) => {
       const galaxyRequests: string[] = []
       const galaxy = createServer((request, response) => {
         galaxyRequests.push(`${request.method} ${request.url}`)
@@ -313,17 +328,13 @@ describe('uploadSingleDatasetEffect', () => {
       await new Promise<void>(resolve => galaxy.listen(0, '127.0.0.1', resolve))
       onTestFinished(() => new Promise<void>(resolve => galaxy.close(() => resolve())))
       const { port } = galaxy.address() as AddressInfo
-      const refusal = new Response(
-        JSON.stringify({ statusCode: '400', error: 'InvalidJWT', message: '"exp" claim timestamp check failed' }),
-        { status: 400, headers: { 'content-type': 'application/json' } },
-      )
-
-      const exit = await uploadByBuffer(createMockUrlFetchLayer(refusal), `http://127.0.0.1:${port}`)
+      const exit = await uploadByBuffer(createMockUrlFetchLayer(refusedResponse(status)), `http://127.0.0.1:${port}`)
 
       expectFailureOf(exit, ReadStorageObjectError, (error) => {
         expect(error.storageObjectId).toBe('storage-object-1')
         expect(error.message).toContain('storage-object-1')
-        expect(error.message).toContain('400')
+        expect(error.message).toContain(String(status))
+        expect(error.message).not.toContain('InvalidJWT')
         expect(inspect(error, { depth: 10 })).not.toContain(token)
       })
       expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain(token)
@@ -351,7 +362,7 @@ describe('uploadSingleDatasetEffect', () => {
         return UrlFetch.layer
       }],
       ['the body is empty', () => createMockUrlFetchLayer(emptyBufferResponse())],
-      ['storage refuses the signed URL', () => createMockUrlFetchLayer(new Response('{"error":"InvalidJWT"}', { status: 400 }))],
+      ['storage refuses the signed URL', () => createMockUrlFetchLayer(refusedResponse(400))],
     ])('keeps the token out of the handler\'s 500 log when %s', async (_case, urlFetchLayer) => {
       const requestLog = createMockRequestLogger()
       vi.mocked(useLogger).mockReturnValue(requestLog)
