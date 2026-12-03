@@ -65,17 +65,17 @@
     },
     "uwdata-mosaic-core": {
       "repository": "uwdata/mosaic",
-      "branch": "v0.26.0",
+      "branch": "v0.35.1",
       "description": "Mosaic core — use for coordinator, DuckDB connectors, Selection, and reactive data flow"
     },
     "uwdata-mosaic-sql": {
       "repository": "uwdata/mosaic",
-      "branch": "v0.26.0",
+      "branch": "v0.35.1",
       "description": "Mosaic SQL utilities — use for query building, SQL helpers, and database expression generation"
     },
     "uwdata-vgplot": {
       "repository": "uwdata/mosaic",
-      "branch": "v0.26.0",
+      "branch": "v0.35.1",
       "description": "Mosaic vgplot — use for declarative visualization grammars, marks, and chart specifications"
     },
     "nuxt-content": {
