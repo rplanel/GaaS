@@ -162,6 +162,16 @@ export const FIXTURES = {
    * Recorded `--no-tools`: the tools are the ones revision 1 already records.
    */
   olderRevision: 'older-revision',
+  /**
+   * Three tool steps pinning what usegalaxy.eu holds, an older version of
+   * a tool it holds at another version, and a tool it does not hold at all,
+   * so Galaxy answers 200, 200-at-another-version and 404 (#109). The only
+   * recording with a tool the endpoint calls unavailable. The Galaxy
+   * workflow is "Tool availability (MIT)" (`165dd4f08123907e`), written for
+   * GaaS under MIT: no published workflow on usegalaxy.eu pins a tool it
+   * answers 404 for, and the ones with a version Galaxy lacks set CC-BY-SA.
+   */
+  toolAvailability: 'tool-availability',
 } as const
 
 /**

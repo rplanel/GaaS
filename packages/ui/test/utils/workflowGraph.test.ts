@@ -435,6 +435,10 @@ const DRAWN_AT_MOST: Record<string, Record<GraphDirection, { crossings: number, 
   'subworkflow-nested/8': { LR: { crossings: 3, throughAStep: 0 }, TB: { crossings: 3, throughAStep: 0 } },
   'subworkflow-nested/8/8': { LR: { crossings: 1, throughAStep: 0 }, TB: { crossings: 1, throughAStep: 0 } },
   'subworkflow-nested/12': { LR: { crossings: 1, throughAStep: 0 }, TB: { crossings: 1, throughAStep: 0 } },
+  // Revision 0 of `conditional-repeat-runtime`, differing only in uuids, so
+  // it draws the same 3 (#109).
+  'older-revision': { LR: { crossings: 3, throughAStep: 0 }, TB: { crossings: 3, throughAStep: 0 } },
+  'tool-availability': { LR: { crossings: 0, throughAStep: 0 }, TB: { crossings: 0, throughAStep: 0 } },
 }
 
 describe('workflowGraph, as the canvas draws it', () => {

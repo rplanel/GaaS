@@ -616,6 +616,20 @@ describe('the saved tool state of every recorded step is a WorkflowToolParameter
   }
 })
 
+/**
+ * Refusals measured and owed a fix elsewhere, per recording, word for word.
+ *
+ * Compared whole rather than filtered out, so a refusal that changes wording
+ * or stops happening fails here too: the fix for one removes its entry.
+ */
+const KNOWN_REFUSALS: Partial<Record<string, string[]>> = {
+  // #273: Galaxy 26.1 sends `value: null` for a number parameter that
+  // declares no value, and the declared type says string.
+  'tool-availability': [
+    'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.16.2+galaxy0@2.16.2+galaxy0 · gaps: an integer or float parameter\'s declared value is a string, not null',
+  ],
+}
+
 describe('the value of every recorded parameter is one its declared type admits', () => {
   for (const slug of Object.values(FIXTURES)) {
     const fixture = loadFixture(slug)
@@ -628,7 +642,7 @@ describe('the value of every recorded parameter is one its declared type admits'
 
     it(`${slug} — every parameter of every tool it pins`, () => {
       const { refused, placed, unchecked } = walkDeclaredValues([fixture])
-      expect(refused).toEqual([])
+      expect(refused).toEqual(KNOWN_REFUSALS[slug] ?? [])
       expect(placed).toBeGreaterThan(0)
       // Every kind walked past is one this project declares no type for.
       expect(unchecked.filter(kind => !UNCHECKED_KINDS.includes(kind))).toEqual([])
@@ -651,14 +665,15 @@ describe('a text parameter recorded as `text`', () => {
     }
   })
 
-  it('is checked for all seven recorded declarations, and not fewer', () => {
+  it('is checked for all eight recorded declarations, and not fewer', () => {
     // add_covar, strat_covar and xp_desc in `ccqtl-today`, `identifier` and
-    // three `suffix_pattern` in `conditional-repeat-runtime` (#129). Counted
+    // three `suffix_pattern` in `conditional-repeat-runtime` (#129), and
+    // ClipKIT's `gap_characters` in `tool-availability` (#109). Counted
     // inside the admit, so an arm that stops calling it answers zero here
     // and an admit nobody wired into the walk answers seven times too many.
     const { textPlaced } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 
-    expect(textPlaced).toBe(7)
+    expect(textPlaced).toBe(8)
   })
 })
 

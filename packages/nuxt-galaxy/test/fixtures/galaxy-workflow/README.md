@@ -44,6 +44,7 @@ the normaliser changes.
 | `fan-in` | usegalaxy.eu | 26.1 | 23 | An input fed by two upstream outputs, keyed `batchmode\|input_fastas`. Export only — a fan-in lives in the connections and never reaches a tool definition. |
 | `subworkflow-nested` | usegalaxy.eu | 26.1 | 14 | A subworkflow step, and a subworkflow inside that subworkflow (#89). Export only, as `fan-in` is. |
 | `older-revision` | usegalaxy.eu | 26.1 | 5 | Revision 0 of the workflow `conditional-repeat-runtime` records at revision 1, its latest: the one recording that is not of its workflow's latest revision (#109). Export only. |
+| `tool-availability` | usegalaxy.eu | 26.1 | 5 | Three tool steps Galaxy answers three ways: a tool it holds, an older version of that tool it serves at another version, and a tool it answers 404 for (#109). The one recording with a tool the endpoint calls unavailable. |
 
 **What `subworkflow-nested` was recorded for.** The export schema *refused* a
 subworkflow step outright: Galaxy omits `content_id`, `tool_state`,
@@ -69,6 +70,23 @@ finder (MIT)" differ in nothing but their uuids, the workflow's and every
 step's, and the name, so the suite pins exactly that and nothing else. It is
 GaaS's own workflow, so the recording needs no licence entry of its own.
 
+**What `tool-availability` was recorded for.** In every other recording each
+tool came back at the version asked for, so the suite could only watch the
+endpoint put every tool in `tools` and none in `unavailable`. This one pins
+ClipKIT 2.16.2+galaxy0, which usegalaxy.eu holds; ClipKIT 2.12.2+galaxy0,
+which it answers 200 for at 2.16.2+galaxy0 (`version_mismatch`); and AleRax
+1.4.0+galaxy0, which it answers 404 for (`not_installed`). The recorder writes
+the 404 into `manifest.json` rather than failing, and the suite replays all
+three answers through the endpoint's own split. No published workflow on
+usegalaxy.eu pins a tool it answers 404 for, and the ones pinning a version it
+lacks set CC-BY-SA, so "Tool availability (MIT)" (`165dd4f08123907e`) was
+written for GaaS under MIT. It is shared by link rather than published, and
+Galaxy serves it without a key all the same. Should it need rebuilding, import
+it from a `.ga` file and do not save it from Galaxy's editor, which would
+upgrade the older ClipKIT to the version Galaxy holds. If usegalaxy.eu ever
+installs ClipKIT 2.12.2 or AleRax, a re-recording stops showing the split, and
+the suite says so rather than passing on "everything available".
+
 **Why two instances.** No workflow in Pasteur's account carries a conditional,
 a repeat or a fan-in; a survey of 160 published workflows on usegalaxy.eu found
 only four carrying all five shapes at once, the smallest of them 57 steps. The
@@ -87,7 +105,8 @@ set -a && . ./playground/.env && set +a
 # the Pasteur baseline
 node scripts/record-workflow-fixtures.mts 0bd41bf44b0f6f7d --name ccqtl-today
 
-# the public ones — no key needed, published workflows are public
+# the public ones — no key needed, Galaxy serves a published or link-shared
+# workflow and its tools without one
 node scripts/record-workflow-fixtures.mts 276b7b574733c79b \
   --instance https://usegalaxy.eu --name conditional-repeat-runtime
 node scripts/record-workflow-fixtures.mts 5a30e01ff719f396 \
@@ -96,6 +115,8 @@ node scripts/record-workflow-fixtures.mts 3975af16fc2a407e \
   --instance https://usegalaxy.eu --name subworkflow-nested --no-tools
 node scripts/record-workflow-fixtures.mts 276b7b574733c79b \
   --instance https://usegalaxy.eu --revision 0 --no-tools --name older-revision
+node scripts/record-workflow-fixtures.mts 165dd4f08123907e \
+  --instance https://usegalaxy.eu --name tool-availability
 ```
 
 Each directory's `manifest.json` carries the command that reproduces it,

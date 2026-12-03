@@ -52,6 +52,7 @@ const ccqtl = loadFixture(FIXTURES.ccqtlToday)
 const nested = loadFixture(FIXTURES.conditionalRepeatRuntime)
 const fanIn = loadFixture(FIXTURES.fanIn)
 const older = loadFixture(FIXTURES.olderRevision)
+const availability = loadFixture(FIXTURES.toolAvailability)
 
 /**
  * Every recorded payload served as the one endpoint the application now
@@ -83,7 +84,7 @@ const older = loadFixture(FIXTURES.olderRevision)
  * registered one. No tool id travels in a path any more, so none of that
  * applies; the `+` is inside the JSON body, where nothing decodes it.
  */
-for (const fixture of [ccqtl, nested, fanIn, older]) {
+for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
   // Built once per fixture rather than inside the handler: the real
   // endpoint reads one row that never changes, so every request for this
   // revision is answered from the same description.
@@ -130,19 +131,19 @@ async function inSetup<T>(use: () => T): Promise<T> {
  * them; every assertion below is the one it was.
  */
 async function descriptionThroughComposable(fixture: WorkflowFixture) {
-  const { workflowSteps, workflowInputs, workflowParametersModel, toolsObj, toolInputParameters, unconnectedInputsByStep } = await inSetup(() =>
+  const description = await inSetup(() =>
     useGalaxyWorkflowDescription(ref(fixture.manifest.workflowId), ref(fixture.manifest.revision)),
   )
-  await expect.poll(() => Object.keys(workflowSteps.value).length).toBeGreaterThan(0)
+  await expect.poll(() => Object.keys(description.workflowSteps.value).length).toBeGreaterThan(0)
 
   // One entry per `<toolId>@<version>` the endpoint served. It used to be
   // one per distinct tool *id*, because the composable dropped the version
   // on the way past and two versions of one tool collapsed into one entry
   // (#100). Only how a test reaches a tool moved; nothing it asserts about
   // what is rendered did.
-  await expect.poll(() => Object.keys(toolsObj.value).length).toBe(Object.keys(fixture.tools).length)
+  await expect.poll(() => Object.keys(description.toolsObj.value).length).toBe(Object.keys(fixture.tools).length)
 
-  return { workflowSteps, workflowInputs, workflowParametersModel, toolInputParameters, toolsObj, unconnectedInputsByStep }
+  return description
 }
 
 describe('the model the invoke form derives, per recorded workflow', () => {
@@ -306,7 +307,7 @@ describe('the model the invoke form derives, per recorded workflow', () => {
 })
 
 describe('the live payload and the stored definition, read side by side', () => {
-  for (const fixture of [ccqtl, nested, older]) {
+  for (const fixture of [ccqtl, nested, older, availability]) {
     it(`${fixture.slug}: derive the same parameter model`, () => {
       // The design doc left this open — "where does Q12 change widget
       // defaults?" — because one probe on one workflow could not settle it.
@@ -325,7 +326,7 @@ describe('the live payload and the stored definition, read side by side', () => 
   }
 
   it('agree on which steps are tool steps', () => {
-    for (const fixture of [ccqtl, nested, fanIn, older]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       expect(toolStepIds(fixture.exported.steps as Record<string, never>))
         .toEqual(toolStepIds(fixture.live.steps))
     }
@@ -624,6 +625,59 @@ describe('what the endpoint says that the live payload cannot', () => {
   })
 })
 
+/**
+ * What the endpoint says about a tool it cannot serve, from a Galaxy that
+ * really answered so (#109).
+ *
+ * `tool-availability` pins one tool usegalaxy.eu holds, an older version of
+ * that same tool, which Galaxy answers 200 for at the version it does hold,
+ * and a tool it answers 404 for. Nothing here is written out by hand: the
+ * replay hands those three answers to the endpoint's own
+ * `resolvePinnedToolsEffect`, so which list a tool lands in, and with which
+ * reason, is the endpoint's call.
+ */
+describe('what the endpoint says about a tool it cannot serve', () => {
+  const CLIPKIT = 'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit'
+  const ALERAX = 'toolshed.g2.bx.psu.edu/repos/iuc/alerax/alerax/1.4.0+galaxy0'
+
+  it('serves the tool Galaxy holds, and only that one, as a definition', async () => {
+    const { toolsObj } = await descriptionThroughComposable(availability)
+    expect(Object.keys(toolsObj.value)).toEqual([`${CLIPKIT}/2.16.2+galaxy0@2.16.2+galaxy0`])
+  })
+
+  it('names an older version Galaxy lacks, with the one it served instead, and a tool it does not hold', async () => {
+    // The 200 at another version is the case a status code cannot tell
+    // apart: Galaxy's `get_tool` runs without `exact`, so only reading the
+    // version back says the definition is not the one pinned.
+    const { unavailableTools } = await descriptionThroughComposable(availability)
+    expect(unavailableTools.value).toEqual(expect.arrayContaining([
+      { toolId: `${CLIPKIT}/2.12.2+galaxy0`, toolVersion: '2.12.2+galaxy0', reason: 'version_mismatch', servedVersion: '2.16.2+galaxy0' },
+      { toolId: ALERAX, toolVersion: '1.4.0+galaxy0', reason: 'not_installed' },
+    ]))
+    expect(unavailableTools.value).toHaveLength(2)
+  })
+
+  it('marks the two steps that run them, and refuses the submission on both', async () => {
+    // Step 2 runs the ClipKIT Galaxy holds and is in neither: a step is
+    // marked by its own pin, not by its tool id, which two steps share here.
+    const { unavailableByStep, blockingTools } = await descriptionThroughComposable(availability)
+    expect(Object.fromEntries(Object.entries(unavailableByStep.value).map(([stepId, tool]) => [stepId, tool.reason])))
+      .toEqual({ 3: 'version_mismatch', 4: 'not_installed' })
+    expect(blockingTools.value.map(tool => tool.toolId).sort()).toEqual([ALERAX, `${CLIPKIT}/2.12.2+galaxy0`])
+  })
+
+  it('skips a step whose tool is unavailable when it looks for unfed data parameters', async () => {
+    // What this pins is narrow. Steps 3 and 4 have no definition to judge by,
+    // and the derivation reads a definition's `inputs`, so without the skip
+    // the whole description throws here. Every data parameter of theirs is
+    // fed, so the answer would be `{}` whether they were skipped or judged;
+    // this cannot tell those two apart, only that the missing case is handled.
+    // Step 2, whose only data parameter an edge feeds, has nothing to report.
+    const { unconnectedInputsByStep } = await descriptionThroughComposable(availability)
+    expect(unconnectedInputsByStep.value).toEqual({})
+  })
+})
+
 describe('the recordings themselves', () => {
   it('hold one revision that is not its workflow\'s latest, beside the latest of the same workflow', () => {
     // What the uuid test above stands on, checked rather than assumed: the
@@ -644,7 +698,7 @@ describe('the recordings themselves', () => {
   })
 
   it('name the instance, version and revision they came from', () => {
-    for (const fixture of [ccqtl, nested, fanIn, older]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       expect(fixture.manifest.instance).toBeTruthy()
       expect(fixture.manifest.galaxyVersion).toBeTruthy()
       expect(fixture.manifest.command).toContain('record-workflow-fixtures')
@@ -689,7 +743,7 @@ describe('the recordings themselves', () => {
     // endpoint serves (#103). Measured on both releases rather than read off
     // Galaxy's source: `_workflow_to_dict_instance` writes none of the
     // three, so a suite fed the live payload could not observe them at all.
-    for (const fixture of [ccqtl, nested, fanIn, older]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       for (const [stepId, step] of Object.entries(fixture.live.steps)) {
         const keys = Object.keys(step)
         expect(keys, `${fixture.slug} step ${stepId}`).not.toContain('label')
@@ -707,7 +761,7 @@ describe('the recordings themselves', () => {
     // would have no answer to replay, and `describedAnswer` would throw for
     // it rather than guess. An answer is a definition or a refusal (#109),
     // so this holds for a recording whose tools are not all installed too.
-    for (const fixture of [ccqtl, nested]) {
+    for (const fixture of [ccqtl, nested, availability]) {
       expect(fixture.manifest.toolsRecorded, fixture.slug).toBe(true)
       expect(new Set(Object.keys(fixture.answers)), fixture.slug).toEqual(new Set(pinnedKeys(fixture)))
     }
@@ -762,6 +816,18 @@ describe('the recordings themselves', () => {
     }
   })
 
+  it('hold, in one of them, a tool served at another version and a tool Galaxy refused', () => {
+    // The tests above stand on these answers, so they are checked rather
+    // than assumed: a re-recording after usegalaxy.eu installs ClipKIT
+    // 2.12.2 or AleRax would turn the split into "everything available"
+    // and the tests on it would fail for a reason that is not the code's.
+    expect(availability.manifest.tools).toEqual({
+      'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.16.2+galaxy0@2.16.2+galaxy0': expect.objectContaining({ servedVersion: '2.16.2+galaxy0' }),
+      'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.12.2+galaxy0@2.12.2+galaxy0': expect.objectContaining({ askedVersion: '2.12.2+galaxy0', servedVersion: '2.16.2+galaxy0' }),
+      'toolshed.g2.bx.psu.edu/repos/iuc/alerax/alerax/1.4.0+galaxy0@1.4.0+galaxy0': { askedVersion: '1.4.0+galaxy0', status: 404 },
+    })
+  })
+
   it('carry the step keys a stored definition is told apart by', () => {
     // #88 tells a row stored before the export schema was widened (#82) from
     // one Galaxy really produced by whether any step carries a key outside
@@ -770,7 +836,7 @@ describe('the recordings themselves', () => {
     // 22.05 and 26.1, rather than taken from reading its source. If a future
     // Galaxy stops writing both, that check starts refusing every row, and
     // this is where it says so first.
-    for (const fixture of [ccqtl, nested, fanIn, older]) {
+    for (const fixture of [ccqtl, nested, fanIn, older, availability]) {
       const steps = Object.values(fixture.exported.steps as Record<string, Record<string, unknown>>)
       expect(steps.length, fixture.slug).toBeGreaterThan(0)
       for (const step of steps) {
@@ -785,7 +851,7 @@ describe('the recordings themselves', () => {
     // history the recording account touched last. Those are real dataset
     // names and they change between two runs an hour apart, so the recorder
     // blanks them. Nothing in the derived model reads them.
-    for (const fixture of [ccqtl, nested]) {
+    for (const fixture of [ccqtl, nested, availability]) {
       expect(fixture.manifest.datasetOptionsRedacted).toBe(true)
       for (const tool of Object.values(fixture.tools)) {
         for (const input of tool.inputs) {

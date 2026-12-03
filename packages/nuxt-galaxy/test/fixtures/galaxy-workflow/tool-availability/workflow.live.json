@@ -1,0 +1,209 @@
+{
+  "model_class": "StoredWorkflow",
+  "id": "165dd4f08123907e",
+  "create_time": "2026-12-03T12:44:34.422832",
+  "update_time": "2026-12-03T12:45:53.076473",
+  "name": "Tool availability (MIT)",
+  "url": "/api/workflows/165dd4f08123907e",
+  "published": false,
+  "annotations": null,
+  "tags": [],
+  "deleted": false,
+  "hidden": false,
+  "owner": "rplanel",
+  "latest_workflow_uuid": "ed9c903f-7ae7-49ae-8832-2a329c3733d2",
+  "number_of_steps": null,
+  "show_in_tool_panel": null,
+  "annotation": "Built for GaaS's test fixtures (https://gitlab.pasteur.fr/gaas/GaaS, #109): one tool usegalaxy.eu holds at the version pinned (ClipKIT 2.16.2+galaxy0), one it holds only at another version (ClipKIT 2.12.2+galaxy0), and one it does not hold at all (AleRax 1.4.0+galaxy0). Not meant to be run. Institut Pasteur, MIT.",
+  "license": "MIT",
+  "version": 1,
+  "inputs": {
+    "0": {
+      "label": "Alignment",
+      "value": "",
+      "uuid": "993cc1ce-dbf2-415a-b902-a0811ca3b844"
+    },
+    "1": {
+      "label": "Gene trees",
+      "value": "",
+      "uuid": "bc76e354-c209-4720-8c58-b652e154614a"
+    }
+  },
+  "creator": [
+    {
+      "class": "Organization",
+      "name": "Institut Pasteur",
+      "address": null,
+      "alternateName": null,
+      "email": null,
+      "faxNumber": null,
+      "identifier": null,
+      "image": null,
+      "telephone": null,
+      "url": null,
+      "familyName": null,
+      "givenName": null,
+      "honorificPrefix": null,
+      "honorificSuffix": null,
+      "jobTitle": null
+    }
+  ],
+  "creator_deleted": false,
+  "doi": null,
+  "steps": {
+    "0": {
+      "id": 0,
+      "annotation": "A multiple sequence alignment.",
+      "input_steps": {},
+      "when": null,
+      "tool_id": null,
+      "tool_uuid": null,
+      "tool_version": null,
+      "tool_inputs": {
+        "format": [
+          "fasta"
+        ],
+        "optional": false,
+        "tag": null
+      },
+      "type": "data_input"
+    },
+    "1": {
+      "id": 1,
+      "annotation": "One gene tree file per gene family.",
+      "input_steps": {},
+      "when": null,
+      "tool_id": null,
+      "tool_uuid": null,
+      "tool_version": null,
+      "tool_inputs": {
+        "collection_type": "list",
+        "column_definitions": null,
+        "fields": null,
+        "format": [
+          "newick"
+        ],
+        "optional": false,
+        "tag": null
+      },
+      "type": "data_collection_input"
+    },
+    "2": {
+      "id": 2,
+      "annotation": null,
+      "input_steps": {
+        "input": {
+          "source_step": 0,
+          "step_output": "output"
+        }
+      },
+      "when": null,
+      "tool_id": "toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.16.2+galaxy0",
+      "tool_uuid": null,
+      "tool_version": "2.16.2+galaxy0",
+      "tool_inputs": {
+        "__page__": null,
+        "__rerun_remap_job_id__": null,
+        "ambiguity_handling": "missing",
+        "auxiliary_file": null,
+        "codon": false,
+        "complementary": false,
+        "ends_only": false,
+        "gap_characters": null,
+        "gaps": null,
+        "input": {
+          "__class__": "ConnectedValue"
+        },
+        "input_file_format": null,
+        "log_out": false,
+        "mode": null,
+        "output_file_format": null,
+        "plot_report_out": false,
+        "remove_stop_codons": "",
+        "report_json_out": false,
+        "sequence_type": null
+      },
+      "type": "tool"
+    },
+    "3": {
+      "id": 3,
+      "annotation": null,
+      "input_steps": {
+        "input": {
+          "source_step": 0,
+          "step_output": "output"
+        }
+      },
+      "when": null,
+      "tool_id": "toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.12.2+galaxy0",
+      "tool_uuid": null,
+      "tool_version": "2.12.2+galaxy0",
+      "tool_inputs": {
+        "__page__": null,
+        "__rerun_remap_job_id__": null,
+        "ambiguity_handling": "missing",
+        "auxiliary_file": null,
+        "codon": false,
+        "complementary": false,
+        "ends_only": false,
+        "gap_characters": null,
+        "gaps": null,
+        "input": {
+          "__class__": "ConnectedValue"
+        },
+        "input_file_format": null,
+        "log_out": false,
+        "mode": null,
+        "output_file_format": null,
+        "plot_report_out": false,
+        "remove_stop_codons": "",
+        "report_json_out": false,
+        "sequence_type": null
+      },
+      "type": "tool"
+    },
+    "4": {
+      "id": 4,
+      "annotation": null,
+      "input_steps": {
+        "gene_trees": {
+          "source_step": 1,
+          "step_output": "output"
+        }
+      },
+      "when": null,
+      "tool_id": "toolshed.g2.bx.psu.edu/repos/iuc/alerax/alerax/1.4.0+galaxy0",
+      "tool_uuid": null,
+      "tool_version": "1.4.0+galaxy0",
+      "tool_inputs": {
+        "__page__": null,
+        "__rerun_remap_job_id__": null,
+        "advanced": {
+          "archive": false,
+          "gene_tree_samples": "100",
+          "seed": "123"
+        },
+        "gene_trees": {
+          "__class__": "ConnectedValue"
+        },
+        "mappings": null,
+        "model": {
+          "model_parametrization": "GLOBAL",
+          "rec_model": "UndatedDTL"
+        },
+        "species_tree_input": {
+          "__current_case__": 1,
+          "source": "MiniNJ",
+          "species_tree_search": "HYBRID"
+        }
+      },
+      "type": "tool"
+    }
+  },
+  "importable": true,
+  "email_hash": "1df378256608bc5748fc01724284ce4c",
+  "readme": null,
+  "help": null,
+  "slug": "tool-availability-mit",
+  "source_metadata": null
+}
