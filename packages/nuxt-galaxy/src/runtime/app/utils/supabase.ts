@@ -86,7 +86,7 @@ export function uploadFileToStorageEffect(bucket: string, file: File) {
       }))
     }
     const { data, error } = yield* Effect.promise(
-      () => supabase.storage.from(bucket).upload(userStoragePath(auth.user.id, file.name), file),
+      () => supabase.storage.from(bucket).upload(userStoragePath(auth.user.id, crypto.randomUUID(), file.name), file),
     )
     if (error) {
       log.error({

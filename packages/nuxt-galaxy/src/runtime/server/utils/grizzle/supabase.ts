@@ -150,7 +150,7 @@ export function uploadFileToStorage(event: H3Event<EventHandlerRequest>, dataset
         message: `No signed-in user to upload ${datasetName} for${error ? `: ${error.message}` : ''}`,
       }))
     }
-    const path = userStoragePath(data.user.id, datasetName)
+    const path = userStoragePath(data.user.id, crypto.randomUUID(), datasetName)
     return yield* uploadStreamToStorage(supabase, path, datasetBlob.stream() as ReadableStream<Uint8Array>)
   })
 }

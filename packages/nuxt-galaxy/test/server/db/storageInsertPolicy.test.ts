@@ -48,16 +48,18 @@ describe.skipIf(!postgresAnswers)('the analysis_files insert policy', () => {
     }
     const service = createServiceRoleClient(serviceKey)
     const user = await signInAsNewUser(service, publishableKey)
-    const other = await signInAsNewUser(service, publishableKey)
+    let other: Awaited<ReturnType<typeof signInAsNewUser>> | undefined
     const run = crypto.randomUUID()
-    const attempts = {
-      own: `${user.userId}/${run}/own.txt`,
-      otherUsers: `${other.userId}/${run}/planted.txt`,
-      syncShaped: `2147483647/${run}/planted.txt`,
-      root: `${run}-planted.txt`,
-      randomFolder: `${run}/planted.txt`,
-    }
+    const attempts: Record<string, string> = {}
     try {
+      other = await signInAsNewUser(service, publishableKey)
+      Object.assign(attempts, {
+        own: `${user.userId}/${run}/own.txt`,
+        otherUsers: `${other.userId}/${run}/planted.txt`,
+        syncShaped: `2147483647/${run}/planted.txt`,
+        root: `${run}-planted.txt`,
+        randomFolder: `${run}/planted.txt`,
+      })
       const results = Object.fromEntries(await Promise.all(Object.entries(attempts).map(async ([name, path]) => {
         const { error } = await user.session.storage.from('analysis_files').upload(path, new Blob([name]))
         return [name, error ? 'refused' : 'created'] as const
@@ -74,7 +76,7 @@ describe.skipIf(!postgresAnswers)('the analysis_files insert policy', () => {
     finally {
       await service.storage.from('analysis_files').remove(Object.values(attempts))
       await user.deleteUser()
-      await other.deleteUser()
+      await other?.deleteUser()
     }
   })
 

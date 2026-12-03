@@ -16,6 +16,6 @@
  * server's both write through a session, and both must name the folder the
  * policy checks.
  */
-export function userStoragePath(userId: string, name: string, uploadId: string = crypto.randomUUID()): string {
+export function userStoragePath(userId: string, uploadId: string, name: string): string {
   return `${userId}/${uploadId}/${name}`
 }
