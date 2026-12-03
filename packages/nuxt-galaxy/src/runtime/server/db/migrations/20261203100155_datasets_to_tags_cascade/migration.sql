@@ -1,0 +1,1 @@
+ALTER TABLE "galaxy"."datasets_to_tags" DROP CONSTRAINT "datasets_to_tags_dataset_id_datasets_id_fkey", ADD CONSTRAINT "datasets_to_tags_dataset_id_datasets_id_fkey" FOREIGN KEY ("dataset_id") REFERENCES "galaxy"."datasets"("id") ON DELETE CASCADE;

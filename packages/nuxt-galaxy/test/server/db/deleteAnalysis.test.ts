@@ -17,7 +17,8 @@ import { createServiceRoleClient, DATABASE_URL, missingKeyError, PUBLISHABLE_KEY
  * removed; a file something else points at stays: a Datasets-page file one
  * of its inputs points at, with its `uploaded_datasets` row, and another
  * analysis's output one of its inputs was started from, with that
- * analysis's rows.
+ * analysis's rows. Its datasets' and outputs' tag links go with them, and a
+ * kept dataset keeps its own (#268).
  *
  * The mocked tests in `test/server/utils/grizzle/analyses.test.ts` cover
  * the order of the calls; this one proves what the cascades and the
@@ -68,7 +69,7 @@ describe('the publishable key chain the database tests read', () => {
 })
 
 describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
-  it('deletes its history and every row hanging off it, keeps its monitoring row and every file something else points at, and removes its own files', async () => {
+  it('deletes its history and every row hanging off it, tag links included, keeps its monitoring row and every file something else points at, and removes its own files', async () => {
     if (serviceKey === undefined) {
       throw missingKeyError('the #265 delete test')
     }
@@ -146,7 +147,13 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
       const otherInput = await seedDataset(deleted.historyId, 'counts.tsv', otherOutputFile)
       const output = await seedDataset(deleted.historyId, 'out.tsv', outputFile)
       await sql`insert into galaxy.analysis_inputs (state, dataset_id, analysis_id) values ('ok', ${pageInput}, ${deleted.analysisId}), ('ok', ${otherInput}, ${deleted.analysisId})`
-      await sql`insert into galaxy.analysis_outputs (state, dataset_id, analysis_id, job_id) values ('ok', ${output}, ${deleted.analysisId}, ${deleted.jobId})`
+      const [analysisOutput] = await sql`insert into galaxy.analysis_outputs (state, dataset_id, analysis_id, job_id) values ('ok', ${output}, ${deleted.analysisId}, ${deleted.jobId}) returning id`
+
+      // An input and an output dataset carry a tag, as does the output row,
+      // and so does the kept analysis's output, which keeps its link (#268).
+      const [tag] = await sql`insert into galaxy.tags (label) values (${`name:${key}`}) returning id`
+      await sql`insert into galaxy.datasets_to_tags (dataset_id, tag_id) values (${pageInput}, ${tag!.id}), (${output}, ${tag!.id}), (${otherOutput}, ${tag!.id})`
+      await sql`insert into galaxy.analysis_outputs_to_tags (analysis_output_id, tag_id) values (${analysisOutput!.id}, ${tag!.id})`
 
       const answered = await deleteAnalysis(deleted.analysisId, owner).pipe(
         Effect.provide(Layer.mergeAll(
@@ -185,10 +192,20 @@ describe.skipIf(!postgresAnswers)('deleting an analysis in Postgres', () => {
           (select count(*)::int from galaxy.datasets where id = ${otherOutput}) as datasets,
           (select count(*)::int from galaxy.analysis_outputs where analysis_id = ${other.analysisId}) as outputs`
       expect(otherLeft[0]).toEqual({ analyses: 1, datasets: 1, outputs: 1 })
+
+      const tagLinksLeft = await sql`
+        select
+          (select array_agg(dataset_id order by dataset_id) from galaxy.datasets_to_tags where tag_id = ${tag!.id}) as datasets,
+          (select count(*)::int from galaxy.analysis_outputs_to_tags where tag_id = ${tag!.id}) as outputs`
+      expect(tagLinksLeft[0]).toEqual({ datasets: [otherOutput], outputs: 0 })
     }
     finally {
       if (uploadedPaths.length > 0)
         await supabase.storage.from('analysis_files').remove(uploadedPaths)
+      // the tag links first: before #268 a dataset's link stopped its delete
+      await sql`delete from galaxy.datasets_to_tags where tag_id in (select id from galaxy.tags where label = ${`name:${key}`})`
+      await sql`delete from galaxy.analysis_outputs_to_tags where tag_id in (select id from galaxy.tags where label = ${`name:${key}`})`
+      await sql`delete from galaxy.tags where label = ${`name:${key}`}`
       await sql`delete from galaxy.analysis_monitoring where owner_id = ${owner}`
       await sql`delete from galaxy.histories where owner_id = ${owner}`
       await sql`delete from galaxy.uploaded_datasets where owner_id = ${owner}`
