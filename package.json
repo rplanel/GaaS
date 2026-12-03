@@ -40,6 +40,7 @@
     "commit-and-tag-version": "catalog:",
     "eslint": "catalog:",
     "eslint-plugin-format": "catalog:",
+    "h3": "catalog:",
     "jiti": "catalog:",
     "lint-staged": "catalog:",
     "msw": "catalog:testing",

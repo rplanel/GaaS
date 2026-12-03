@@ -366,6 +366,9 @@ importers:
       eslint-plugin-format:
         specifier: 'catalog:'
         version: 1.5.0(eslint@9.39.5(jiti@2.7.0))
+      h3:
+        specifier: 'catalog:'
+        version: 1.15.11
       jiti:
         specifier: 'catalog:'
         version: 2.7.0
