@@ -1753,6 +1753,18 @@ describe('starting an analysis from the graph', () => {
     return form.find('[data-testid="graph-detail-panel"]')
   }
 
+  /**
+   * The form on the graph, unmounted when the test ends. Left mounted, a form
+   * with a step selected opens its own slideover the moment a later test
+   * moves the shared breakpoint below `lg`, and that test reads the wrong
+   * dialog.
+   */
+  async function mountGraph() {
+    const form = await mountForm({ view: 'graph' })
+    onTestFinished(() => form.unmount())
+    return form
+  }
+
   /** Choose the dataset, set TOOL_B's one parameter to 42, and press Run, in `view`. */
   async function startIn(view: 'graph' | 'list') {
     const form = await mountForm({ view })
@@ -1785,7 +1797,7 @@ describe('starting an analysis from the graph', () => {
   it('opens on the graph, with a node for every step', async () => {
     workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
     workflowSteps = { 0: anInputStep(0), 1: aToolStep(1, TOOL_A) }
-    const form = await mountForm({ view: 'graph' })
+    const form = await mountGraph()
 
     await vi.waitFor(() => {
       expect(node(form, '0').exists()).toBe(true)
@@ -1802,7 +1814,7 @@ describe('starting an analysis from the graph', () => {
       { toolId: TOOL_A.id, toolVersion: TOOL_A.version, reason: 'not_installed' },
       { toolId: TOOL_B.id, toolVersion: TOOL_B.version, reason: 'unreachable' },
     ]
-    const form = await mountForm({ view: 'graph' })
+    const form = await mountGraph()
 
     await vi.waitFor(() => {
       expect(node(form, '1').attributes('data-state')).toBe('cannotRun')
@@ -1821,9 +1833,67 @@ describe('starting an analysis from the graph', () => {
     })
   })
 
+  // !275 R2: the release reaches the marks, so the node and the disabled Run
+  // agree about a required dataset parameter nothing feeds.
+  it.each([
+    ['24.2', 'cannotRun'],
+    ['22.05', 'unmarked'],
+  ])('on Galaxy %s draws a required dataset parameter nothing feeds as %s', async (release, state) => {
+    const requiresData: AToolStep = {
+      ...TOOL_A,
+      dataParameter: { name: 'sequence', label: 'Replicon file', optional: false },
+    }
+    galaxyRelease = release
+    workflowSteps = { 2: aToolStep(2, requiresData) }
+    servedTools = [requiresData]
+    const form = await mountGraph()
+
+    await vi.waitFor(() => {
+      const [entry] = queryCache!.getEntries({ key: [...GALAXY_INSTANCE_QUERY_KEYS.root] })
+      expect(entry?.state.value.status, 'the release query has settled').toBe('success')
+      expect(node(form, '2').exists()).toBe(true)
+    })
+    await nextTick()
+
+    expect(node(form, '2').attributes('data-state')).toBe(state)
+  })
+
+  // !275 R1: a nested step's index collides with a root step's, and the form
+  // gives a step inside a subworkflow nothing to fill — so drilling in must
+  // not offer the root step of the same index's parameters under its name.
+  it('offers no parameters for a step inside a subworkflow', async () => {
+    workflowSteps = {
+      1: aToolStep(1, TOOL_A),
+      2: aStep(2, {
+        type: 'subworkflow',
+        label: 'Inner',
+        tool_id: null,
+        tool_version: null,
+        tool_inputs: {},
+        subworkflow: { name: 'Inner', steps: { 1: aToolStep(1, TOOL_B) } },
+      }),
+    }
+    const form = await mountGraph()
+
+    // The control: at the root, step 1 is TOOL_A's and offers its parameter.
+    await selectNode(form, '1')
+    await vi.waitFor(() => {
+      expect(detail(form).text()).toContain(TOOL_A.parameterLabel)
+    })
+
+    await form.find('[data-testid="open-subworkflow-2"]').trigger('click')
+    await nextTick()
+    await selectNode(form, '1')
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="graph-step-nested"]').exists(), 'the nested step is selected').toBe(true)
+    })
+
+    expect(detail(form).text()).not.toContain(TOOL_A.parameterLabel)
+  })
+
   it('opens the selected step\'s parameters in the panel, and only that step\'s', async () => {
     workflowSteps = { 0: aToolStep(0, TOOL_A), 1: aToolStep(1, TOOL_B) }
-    const form = await mountForm({ view: 'graph' })
+    const form = await mountGraph()
 
     await selectNode(form, '1')
 
@@ -1836,7 +1906,7 @@ describe('starting an analysis from the graph', () => {
   it('says an input step\'s dataset is chosen above, and which one once it is', async () => {
     workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
     workflowSteps = { 0: anInputStep(0), 1: aToolStep(1, TOOL_A) }
-    const form = await mountForm({ view: 'graph' })
+    const form = await mountGraph()
 
     await selectNode(form, '0')
     await vi.waitFor(() => {
@@ -1863,7 +1933,7 @@ describe('starting an analysis from the graph', () => {
 
   it('keeps an edit made on the graph when the reader switches to the list, and sends it', async () => {
     workflowSteps = { 0: aToolStep(0, TOOL_A), 1: aToolStep(1, TOOL_B) }
-    const form = await mountForm({ view: 'graph' })
+    const form = await mountGraph()
     await selectNode(form, '1')
     const onGraph = await vi.waitFor(() => {
       const found = form
@@ -1922,7 +1992,7 @@ describe('starting an analysis from the graph', () => {
 
   it('does not submit when the canvas\'s own controls are pressed', async () => {
     workflowSteps = { 0: aToolStep(0, TOOL_A) }
-    const form = await mountForm({ view: 'graph' })
+    const form = await mountGraph()
     await vi.waitFor(() => {
       expect(form.find('[data-testid="graph-fit"]').exists()).toBe(true)
     })

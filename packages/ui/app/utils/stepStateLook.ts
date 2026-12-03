@@ -53,7 +53,7 @@ export type StepState
     | 'cannotRun'
 
 /**
- * The states a **job** can put a step in: every one except the two that no
+ * The states a **job** can put a step in: every one except the three that no
  * job produces.
  *
  * Named because looking a job state's drawing up has to find one, and these

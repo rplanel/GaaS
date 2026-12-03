@@ -7,9 +7,9 @@ both still wait on an explicit ask.
 
 Goal: draw a Galaxy workflow as a graph (Vue Flow), used for two things — to
 **invoke** a workflow with per-step parameters, and to **follow** a running
-invocation. Prototypes live at `playground/app/pages/test/workflow-graph.vue`
-(panel beside the canvas — preferred) and `workflow-graph-in-node.vue` (forms
-inside the nodes — rejected, see below).
+invocation. Two playground prototypes settled the layout — a panel beside the
+canvas, preferred, over forms inside the nodes, rejected (see below) — and
+were deleted by #91 once the Start form drew the real graph.
 
 Verification provenance: `galaxyproject/galaxy@release_26.1` source and
 `https://usegalaxy.eu/openapi.json` (reports Galaxy API 26.1.2.dev0), against
