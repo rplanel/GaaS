@@ -250,6 +250,28 @@ export function createFailureLayer(error: Error): Layer.Layer<GalaxyFetch> {
 }
 
 /**
+ * A Galaxy that refuses an upload, and every other request too: `api/tools/fetch`
+ * rejects with `refusal`, anything else with a 502. `paths` lists every
+ * request sent, so a test sees a history removal the upload should not send,
+ * and a removal sent anyway fails rather than succeeding unseen (#267).
+ */
+export function createUploadRefusingLayer(
+  refusal: Error = Object.assign(new Error('Galaxy refused the upload'), { statusCode: 400 }),
+): Layer.Layer<GalaxyFetch> & { paths: string[] } {
+  const paths: string[] = []
+  const layer = Layer.succeed(
+    GalaxyFetch,
+    (async (path: string) => {
+      paths.push(path)
+      if (path === 'api/tools/fetch')
+        throw refusal
+      throw Object.assign(new Error('Galaxy is down'), { statusCode: 502 })
+    }) as unknown as GalaxyFetchService,
+  )
+  return Object.assign(layer, { paths })
+}
+
+/**
  * Creates a mock GalaxyFetch layer that fails with a HTTP 503 Service Unavailable error.
  * This triggers the toGalaxyServiceUnavailable mapping in Promise wrappers.
  */
