@@ -18,7 +18,7 @@ const cards = [
   },
   {
     title: 'Summary table',
-    description: 'a summary table over a Storage object, on Mosaic and DuckDB-WASM',
+    description: 'a summary table over a file in Storage, on Mosaic and DuckDB-WASM',
     to: '/test/summary-table',
   },
   {
