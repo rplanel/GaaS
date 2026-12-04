@@ -116,6 +116,54 @@ describe('a failed query', () => {
     expect(rows.rowsInTable.value).toBeUndefined()
     expect(rows.error.value?.message).toBe('count refused')
   })
+
+  it('reports a failed filtered count while the rows arrive', async () => {
+    vi.spyOn(log, 'error').mockImplementation(() => {})
+    const { coordinator } = usePageEngine()
+    const query = coordinator.query.bind(coordinator)
+    const selection = Selection.crossfilter()
+    const rows = await connect(selection)
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sent: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+      if (/^SELECT count\(\*\) AS "count" FROM "numbers" WHERE/.test(String(sent)))
+        return Promise.reject(new Error('filtered count refused')) as never
+      return query(sent as never, options)
+    }) as typeof coordinator.query)
+
+    selection.update(clauseInterval('id', [501, 1000], { source: {} }))
+
+    await vi.waitFor(() => expect(ids(rows)[0]).toBe(501))
+    await vi.waitFor(() => expect(rows.error.value?.message).toMatch(/^filtered count refused/))
+    spied.mockRestore()
+  })
+
+  it('logs nothing when the table goes while its whole count is still read', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    // Earlier tests' calls are still on the spy.
+    logged.mockClear()
+    const { coordinator } = usePageEngine()
+    await coordinator.exec('CREATE TABLE going AS SELECT range AS id FROM range(10)')
+    const query = coordinator.query.bind(coordinator)
+    let release!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sent: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+      if (String(sent) === 'SELECT count(*) AS "count" FROM "going"')
+        return held.then(() => query(sent as never, options)) as never
+      return query(sent as never, options)
+    }) as typeof coordinator.query)
+
+    const rows = connectSummaryTableRows({ coordinator, table: 'going', selection: Selection.crossfilter() })
+    await vi.waitFor(() => expect(rows.columns.value).toHaveLength(1))
+    rows.destroy()
+    await coordinator.exec('DROP TABLE going')
+    release()
+    await held
+    await query('SELECT 1', { cache: false })
+    spied.mockRestore()
+
+    expect(rows.rowsInTable.value).toBeUndefined()
+    expect(logged.mock.calls.map(([event]) => (event as { action?: string }).action)).not.toContain('summary_table:query_failed')
+    logged.mockRestore()
+  })
 })
 
 describe('errorText', () => {

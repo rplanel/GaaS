@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { Selection } from '@uwdata/mosaic-core'
+import { sql } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
@@ -324,6 +325,36 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(bodyRows(w)).toHaveLength(3), { timeout: 15_000 })
     expect(w.text()).toContain('3 rows')
     expect(w.text()).not.toContain('of 3 rows')
+  })
+
+  it('loads a new source under a new table name', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    const [first] = await loadedTables()
+
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+    await untilLoaded(w, '3 rows')
+
+    // Nothing Mosaic pre-aggregated or cached for the first file, by SQL
+    // naming its table, can answer for the second.
+    await vi.waitFor(async () => expect(await loadedTables()).toHaveLength(1))
+    const [second] = await loadedTables()
+    expect(second!.name).not.toBe(first!.name)
+  })
+
+  it('logs nothing when the source changes while its summaries are still read', async () => {
+    const logged = vi.spyOn(log, 'error')
+    const w = await mountTable('systems.csv')
+    // The columns are known, so the histograms are reading their range.
+    await vi.waitFor(() => expect(columnTitles(w)).toContain('id'), { timeout: 15_000 })
+
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+    await untilLoaded(w, '3 rows')
+    await untilSummarised(w)
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
   })
 
   it('does not load again when its parent renders the same source afresh', async () => {
@@ -654,6 +685,24 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(barHeights(w, 'score', 'filtered')).toEqual(scoreTotal), { timeout: 10_000 })
   })
 
+  it('keeps a brushed range on a click inside it or on its edge', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    for (const x of [125, 100, 150]) {
+      await point(w, 'id', 'pointerdown', x)
+      await point(w, 'id', 'pointerup', x)
+    }
+    // A query the clicks set off would have answered by now.
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+    await new Promise(resolve => setTimeout(resolve, 200))
+
+    expect(w.text()).toContain('65 of 250 rows')
+  })
+
   it('counts a failed pre-aggregated query as no failure of the table\'s, since Mosaic asks again', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
@@ -710,6 +759,36 @@ describe('column summaries', { timeout: 30_000 }, () => {
     w.unmount()
     wrapper = undefined
     await coordinator.exec('DROP TABLE histogram_of_nothing')
+    logged.mockRestore()
+  })
+
+  it('says when a drawn histogram cannot be filtered, and draws no stale filter', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const { coordinator } = usePageEngine()
+    await coordinator.exec('CREATE OR REPLACE TABLE histogram_of_ten AS SELECT range AS id FROM range(10)')
+    const selection = Selection.crossfilter()
+    wrapper = await mountSuspended(SummaryTableHistogram, {
+      props: { coordinator, table: 'histogram_of_ten', column: 'id', type: 'BIGINT', selection },
+    })
+    const w = wrapper
+    await vi.waitFor(() => expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(10), { timeout: 10_000 })
+    const source = {}
+
+    // Another summary's filter, whose query fails.
+    selection.update({ source, value: 1, predicate: sql`error('filter refused')` } as never)
+
+    await vi.waitFor(() => expect(w.text()).toContain('Not filtered: '), { timeout: 10_000 })
+    expect(w.text()).toContain('filter refused')
+    expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(0)
+    expect(w.find('figcaption').text()).toBe('0 to 9')
+
+    selection.update({ source, value: null, predicate: null } as never)
+
+    await vi.waitFor(() => expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(10), { timeout: 10_000 })
+    expect(w.text()).not.toContain('Not filtered')
+    w.unmount()
+    wrapper = undefined
+    await coordinator.exec('DROP TABLE histogram_of_ten')
     logged.mockRestore()
   })
 })

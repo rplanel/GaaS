@@ -47,7 +47,8 @@ function bars(counts: number[]) {
   }))
 }
 const totalBars = computed(() => bars(histogram.total.value))
-const filteredBars = computed(() => bars(histogram.filtered.value))
+// Once drawn, an error is a failed filtered query: its counts are stale.
+const filteredBars = computed(() => error.value ? [] : bars(histogram.filtered.value))
 
 function format(value: number) {
   if (Number.isInteger(value))
@@ -76,7 +77,8 @@ const readout = computed(() => {
   if (index === undefined || !bins.value)
     return undefined
   const all = histogram.total.value[index] ?? 0
-  const left = histogram.filtered.value[index] ?? all
+  // A failed filtered query leaves only the column's total to read.
+  const left = error.value ? all : (histogram.filtered.value[index] ?? all)
   const rows = left === all ? `${all.toLocaleString('en')} ${all === 1 ? 'row' : 'rows'}` : `${left.toLocaleString('en')} of ${all.toLocaleString('en')} rows`
   const share = columnRows.value ? (left / columnRows.value * 100).toLocaleString('en', { maximumFractionDigits: 1 }) : '0'
   return `${binRange(bins.value, index)}: ${rows}, ${share} %`
@@ -231,6 +233,9 @@ function onPointerUp(event: PointerEvent) {
     <figcaption class="text-xs text-dimmed">
       {{ caption }}
     </figcaption>
+    <p v-if="error" class="text-xs text-error">
+      Not filtered: {{ error.message }}
+    </p>
   </figure>
   <p v-else-if="error" class="text-xs font-normal text-error">
     No summary: {{ error.message }}
