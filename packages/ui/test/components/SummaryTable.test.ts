@@ -312,6 +312,20 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     ])
   })
 
+  it('drops a brushed range with the file it was drawn on', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+
+    await vi.waitFor(() => expect(bodyRows(w)).toHaveLength(3), { timeout: 15_000 })
+    expect(w.text()).toContain('3 rows')
+    expect(w.text()).not.toContain('of 3 rows')
+  })
+
   it('does not load again when its parent renders the same source afresh', async () => {
     const tick = ref(0)
     const Parent = defineComponent(() => () => h('div', [
@@ -494,6 +508,45 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await untilLoaded(w, '30 of 250 rows')
   })
 
+  it('resizes a brushed range by its right edge', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    // 100 to 180 px is ids 127 to 227.8: 127 to 227.
+    await drag(w, 'id', 150, 180)
+    await untilLoaded(w, '101 of 250 rows')
+  })
+
+  it('keeps a moved range inside the chart', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    // Dragged 105 px right, it stops at the right edge: 150 to 200 px, ids 190 to 250.
+    await drag(w, 'id', 125, 230)
+    await untilLoaded(w, '61 of 250 rows')
+  })
+
+  it('draws a new range after a drag that ends where it began', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await point(w, 'id', 'pointerdown', 100)
+    await point(w, 'id', 'pointermove', 150)
+    await point(w, 'id', 'pointermove', 100)
+    await point(w, 'id', 'pointerup', 100)
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+
+    // Within 4 px of where the first drag began: 102 to 160 px is ids 129.5 to 202.6.
+    await drag(w, 'id', 102, 160)
+    await untilLoaded(w, '74 of 250 rows')
+  })
+
   it('shows a bin\'s range, row count and share of the column on hover', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
@@ -505,6 +558,13 @@ describe('column summaries', { timeout: 30_000 }, () => {
     // A column of decimals is cut in 18 bins of (99.4 - 0.1) / 18, about 5.52.
     await point(w, 'score', 'pointermove', 5)
     expect(summaryOf(w, 'score').find('[role="tooltip"]').text()).toBe('0.1 to 5.62: 14 rows, 5.6 %')
+    // The last bins end at each column's largest value: 250, past which
+    // 239 + 14 would run, and 99.4, which falls in score's 18th bin.
+    await point(w, 'id', 'pointermove', 195)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toBe('239 to 250: 12 rows, 4.8 %')
+    expect(barHeights(w, 'score', 'total')).toHaveLength(18)
+    await point(w, 'score', 'pointermove', 195)
+    expect(summaryOf(w, 'score').find('[role="tooltip"]').text()).toBe('93.88 to 99.4: 15 rows, 6 %')
 
     // With a filter on another column, the readout counts the rows it leaves.
     await drag(w, 'score', 0, 100)
@@ -533,6 +593,9 @@ describe('column summaries', { timeout: 30_000 }, () => {
     // The whole chart: every score but the NaN.
     await drag(w, 'score', 0, 200)
     await untilLoaded(w, '4 of 5 rows')
+    // Not pre-aggregated, the brush still narrows the other summaries: id 2,
+    // whose score is NaN, is left out of id's coloured layer.
+    await vi.waitFor(() => expect(barHeights(w, 'id', 'filtered')).toEqual([48, 0, 48, 48, 48]), { timeout: 10_000 })
     // Mosaic cannot pre-aggregate by a column holding NaN, and is not asked to.
     expect(logged).not.toHaveBeenCalled()
     logged.mockRestore()
