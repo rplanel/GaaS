@@ -96,7 +96,7 @@ describe('a failed query', () => {
     // The table's whole count, read once: its first query fails, and the
     // filtered count, the same SQL, is left to succeed.
     let refused = false
-    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sent: unknown, options?: object) => {
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sent: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
       if (!refused && String(sent) === `SELECT count(*) AS "count" FROM "${TABLE}"`) {
         refused = true
         return Promise.reject(new Error('count refused')) as never
