@@ -70,11 +70,11 @@ interface RecordedRequest {
 }
 
 /**
- * A Galaxy layer that records the body of every request and answers all of
- * them with `response`. The shared `createRecordingGalaxyLayer` keeps the
- * method and the URL only, and what #48 has to see is a field in the body.
+ * A Galaxy layer that records the body of every request and answers each one
+ * from `answer`. The shared `createRecordingGalaxyLayer` keeps the method and
+ * the URL only, and what #48 and #293 have to see is in the body.
  */
-function createBodyRecordingGalaxyLayer<T>(response: T): { requests: RecordedRequest[], layer: Layer.Layer<GalaxyFetch> } {
+function createBodyRecordingGalaxyLayer(answer: (url: string) => unknown): { requests: RecordedRequest[], layer: Layer.Layer<GalaxyFetch> } {
   const requests: RecordedRequest[] = []
   return {
     requests,
@@ -82,7 +82,7 @@ function createBodyRecordingGalaxyLayer<T>(response: T): { requests: RecordedReq
       GalaxyFetch,
       (async (url: string, options?: { body?: Record<string, unknown> }) => {
         requests.push({ url, body: options?.body })
-        return response
+        return answer(url)
       }) as unknown as GalaxyFetch['Service'],
     ),
   }
@@ -121,7 +121,7 @@ describe('runAnalysis', () => {
   it('names the revision the row is pinned to in the invocation it asks Galaxy for', async () => {
     const drizzle = createMockDrizzle()
     drizzle.setResult([{ insertedId: 1 }])
-    const galaxy = createBodyRecordingGalaxyLayer(mockGalaxyInvocation)
+    const galaxy = createBodyRecordingGalaxyLayer(() => mockGalaxyInvocation)
 
     await start(galaxy.layer, drizzle)
 
@@ -132,7 +132,7 @@ describe('runAnalysis', () => {
   it('records the revision it started on the analysis row', async () => {
     const drizzle = createMockDrizzle()
     drizzle.setResult([{ insertedId: 1 }])
-    const galaxy = createBodyRecordingGalaxyLayer(mockGalaxyInvocation)
+    const galaxy = createBodyRecordingGalaxyLayer(() => mockGalaxyInvocation)
 
     const result = await start(galaxy.layer, drizzle)
 
@@ -161,7 +161,7 @@ describe('runAnalysis: the inputs', () => {
     peek: 'gene\tcount',
   }
 
-  function start(drizzle: ReturnType<typeof createMockDrizzle>) {
+  function start(drizzle: ReturnType<typeof createMockDrizzle>, galaxy = createRoutedGalaxyLayer({ 'contents/gd-in': okTabular, 'invocations': mockGalaxyInvocation })) {
     return runAnalysis(
       'Test Analysis',
       'galaxy-history-1',
@@ -169,15 +169,76 @@ describe('runAnalysis: the inputs', () => {
       1,
       1,
       'owner-uuid-1',
-      { 0: { id: 'gd-in', src: 'hda', dbid: 9 } },
+      { 0: { galaxyId: 'gd-in', datasetId: 9 } },
       {},
       {},
     ).pipe(
       Effect.provide(drizzle.layer),
-      Effect.provide(createRoutedGalaxyLayer({ 'contents/gd-in': okTabular, 'invocations': mockGalaxyInvocation })),
+      Effect.provide(galaxy),
       Effect.runPromiseExit,
     )
   }
+
+  // #293. Galaxy 25.0 made `DataRequestHda` a strict model holding `src` and
+  // `id` alone, and 26.1 refuses an invocation whose dataset input carries
+  // anything else, so the row GaaS stores the dataset in stays on this side.
+  it('sends Galaxy each input as the dataset alone, with no key of GaaS\'s own', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const galaxy = createBodyRecordingGalaxyLayer(url => url.includes('contents/gd-in') ? okTabular : mockGalaxyInvocation)
+
+    expectSuccess(await start(drizzle, galaxy.layer), () => {})
+
+    const invocation = galaxy.requests.find(request => request.url === 'api/workflows/galaxy-wf-1/invocations')
+    const inputs = invocation?.body?.inputs as Record<string, Record<string, unknown>>
+    expect(inputs).toEqual({ 0: { id: 'gd-in', src: 'hda' } })
+    for (const input of Object.values(inputs)) {
+      expect(Object.keys(input).filter(key => !['id', 'src', 'uuid'].includes(key))).toEqual([])
+    }
+  })
+
+  // `runAnalysis` builds the Galaxy inputs from the map rather than passing
+  // them through, so it is what keeps each one on its step (R2) and records
+  // every input, not the first (R3). The steps skip a number, as they do when
+  // a parameter input sits between two dataset inputs.
+  it('keeps each input on its step and records one input row per input', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const galaxy = createBodyRecordingGalaxyLayer(url => url.includes('contents/gd-') ? okTabular : mockGalaxyInvocation)
+
+    const exit = await runAnalysis(
+      'Test Analysis',
+      'galaxy-history-1',
+      { galaxyId: 'galaxy-wf-1', revision: 3 },
+      1,
+      1,
+      'owner-uuid-1',
+      { 1: { galaxyId: 'gd-a', datasetId: 9 }, 3: { galaxyId: 'gd-b', datasetId: 12 } },
+      {},
+      {},
+    ).pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxy.layer),
+      Effect.runPromiseExit,
+    )
+    expectSuccess(exit, () => {})
+
+    const invocation = galaxy.requests.find(request => request.url === 'api/workflows/galaxy-wf-1/invocations')
+    expect(invocation?.body?.inputs).toEqual({
+      1: { id: 'gd-a', src: 'hda' },
+      3: { id: 'gd-b', src: 'hda' },
+    })
+    const inputRows = drizzle.mock.insert.mock.calls
+      .map((call: unknown[], index: number) => call[0] === analysisInputs
+        ? drizzle.mock.insert.mock.results[index]?.value.values.mock.calls[0]?.[0]
+        : undefined)
+      .filter((values: unknown) => values !== undefined)
+    expect(inputRows).toEqual(expect.arrayContaining([
+      { analysisId: 1, datasetId: 9, state: 'ok' },
+      { analysisId: 1, datasetId: 12, state: 'ok' },
+    ]))
+    expect(inputRows).toHaveLength(2)
+  })
 
   /** The insert of the input row, among the analysis's and its monitoring record's. */
   function inputInsert(drizzle: ReturnType<typeof createMockDrizzle>) {

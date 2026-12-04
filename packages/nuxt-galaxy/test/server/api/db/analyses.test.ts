@@ -240,6 +240,24 @@ describe('post /api/db/analyses', () => {
     })
   })
 
+  // #293. The row each upload was stored in reaches `runAnalysis` beside the
+  // Galaxy dataset, by step, and not as a key of the Galaxy input.
+  // The steps skip a number, as they do when a parameter input sits between
+  // two dataset inputs, so keying by position would not pass (R1).
+  it('hands runAnalysis each uploaded dataset by step, with the row it was stored in', async () => {
+    mocks.uploadDatasetsEffect.mockReturnValue(Effect.succeed([
+      { step: '1', insertedId: 1, galaxyId: 'galaxy-ds-1' },
+      { step: '3', insertedId: 2, galaxyId: 'galaxy-ds-2' },
+    ]))
+    const handler = await loadHandler()
+    await handler(event)
+
+    expect(mocks.runAnalysis.mock.calls[0]![6]).toEqual({
+      1: { galaxyId: 'galaxy-ds-1', datasetId: 1 },
+      3: { galaxyId: 'galaxy-ds-2', datasetId: 2 },
+    })
+  })
+
   // #48. Galaxy runs the latest revision of a stored workflow unless the
   // invocation names one, so every save in Galaxy's editor after the row was
   // written changed what the next analysis ran, under the same name and

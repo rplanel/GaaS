@@ -1,5 +1,5 @@
-import type { GalaxyWorkflowInput } from 'blendtype'
 import type { AnalysisBody } from '../../utils/analysisBody'
+import type { AnalysisInputDatasets } from '../../utils/grizzle/analyses.js'
 import { toGalaxyServiceUnavailable } from 'blendtype'
 import { Effect, Exit, Layer } from 'effect'
 import { defineEventHandler, readBody } from 'h3'
@@ -90,20 +90,11 @@ export default defineEventHandler<{ body: AnalysisBody }>(
           ownerId: supabaseUser.id,
           event,
         })
-        // load input dataset sous la forme de datamap mais comme id pg id
-        const workflowInput: GalaxyWorkflowInput = {}
-        const inputs = datasets.filter(data => data !== undefined)
-          .reduce((acc, curr) => {
-            if (curr) {
-              const { step, galaxyId, insertedId } = curr
-              acc[step] = {
-                id: galaxyId,
-                src: 'hda',
-                dbid: insertedId,
-              }
-            }
-            return acc
-          }, workflowInput)
+        const inputs: AnalysisInputDatasets = Object.fromEntries(
+          datasets
+            .filter(data => data !== undefined)
+            .map(({ step, galaxyId, insertedId }) => [step, { galaxyId, datasetId: insertedId }]),
+        )
         const workflowSnapshot = {
           workflowName: workflow.name ?? null,
           galaxyWorkflowId: workflow.galaxyId ?? null,
