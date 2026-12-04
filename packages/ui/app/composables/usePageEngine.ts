@@ -171,13 +171,13 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     if (!response.ok)
       throw new Error(`Download failed: ${response.status} ${response.statusText}`)
     const bytes = new Uint8Array(await response.arrayBuffer())
-    // Read before registering: the buffer is transferred to DuckDB's worker.
-    const headerLine = hashHeaderLine(bytes)
-    await duckdb.registerFileBuffer(file, bytes)
-    loaded.set(name, { kind: 'TABLE', file })
     const delim = source.format === 'tsv' ? '\t' : ','
-    if (source.layout)
-      await loadLaidOut(name, file, delim, headerLine, source.layout)
+    // Read before registering: the buffer is transferred to DuckDB's worker.
+    const rows = source.layout ? rowsOf(bytes, !!source.layout.headerRow) : undefined
+    await duckdb.registerFileBuffer(file, rows?.bytes ?? bytes)
+    loaded.set(name, { kind: 'TABLE', file })
+    if (source.layout && rows)
+      await loadLaidOut(name, file, delim, rows, source.layout)
     else
       await coordinator.exec(loadCSV(name, file, { delim }))
   }
@@ -187,14 +187,24 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    * is read as text, then each column is cast to its type and titled as
    * `layout` says (see `SummaryTableLayout`).
    */
-  async function loadLaidOut(name: string, file: string, delim: string, headerLine: string | undefined, layout: SummaryTableLayout) {
+  async function loadLaidOut(name: string, file: string, delim: string, lines: FileRows, layout: SummaryTableLayout) {
+    const headerTitles = lines.header?.split(delim).map(title => title.trim())
+    const commentTitles = lines.lastComment?.split(delim).map(title => title.trim())
+    const titleOf = (i: number, columnCount: number) =>
+      layout.titles?.[i] || headerTitles?.[i] || (commentTitles?.length === columnCount ? commentTitles[i] : undefined) || `c${i + 1}`
+    if (!lines.hasData) {
+      const columnCount = layout.titles?.length || headerTitles?.length || 1
+      const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) => titleOf(i, -1)))
+      const columns = titles.map((title, i) => `${sqlIdentifier(title)} ${sqlType(layout.types?.[i] ?? 'text')}`)
+      await coordinator.exec(`CREATE TABLE ${name} (${columns.join(', ')})`)
+      return
+    }
     const staged = `${name}_text`
-    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, delim = ${sqlString(delim)}, header = false, all_varchar = true, skip = ${headerLine || layout.headerRow ? 1 : 0})`)
+    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, delim = ${sqlString(delim)}, header = false, all_varchar = true)`)
     try {
       const described = await coordinator.query(`DESCRIBE ${staged}`)
       const fileColumns = described.toArray().map(column => String(column.column_name))
-      const headerTitles = headerLine?.split(delim).map(title => title.trim())
-      const titles = uniqueTitles(fileColumns.map((_, i) => layout.titles?.[i] || headerTitles?.[i] || `c${i + 1}`))
+      const titles = uniqueTitles(fileColumns.map((_, i) => titleOf(i, fileColumns.length)))
       const select = fileColumns.map((column, i) =>
         `${castTo(sqlIdentifier(column), layout.types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
       )
@@ -216,12 +226,62 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   }
 }
 
-/** The text of a file's first line, without its `#`, when it starts with one. */
-function hashHeaderLine(bytes: Uint8Array): string | undefined {
-  if (bytes[0] !== 0x23)
-    return undefined
-  const end = bytes.indexOf(0x0A)
-  return new TextDecoder().decode(bytes.subarray(1, end === -1 ? bytes.length : end)).replace(/\r$/, '')
+/** A file's rows, and what the lines before its first row say. */
+interface FileRows {
+  /** The file without its comment lines, blank lines and header row. */
+  bytes: Uint8Array
+  /** The header row, when the file has one. */
+  header?: string
+  /** The text of the last comment line before the first row, without its `#`. */
+  lastComment?: string
+  /** Whether the file has a row. */
+  hasData: boolean
+}
+
+/**
+ * Take a file's comment lines, blank lines and header row out of it. A line
+ * starting with `#`, or a blank line, is a comment wherever it is, as Galaxy
+ * counts one (`Tabular.set_meta`); a `#` further on in a line is text. With
+ * `headerRow`, the first other line is the header row.
+ *
+ * DuckDB's own `comment` option cuts a line at any `#`, and its sniffer
+ * fails on a file whose `#` lines have fewer fields than its rows.
+ */
+function rowsOf(bytes: Uint8Array, headerRow: boolean): FileRows {
+  const decoder = new TextDecoder()
+  const kept: Uint8Array[] = []
+  const rows: Omit<FileRows, 'bytes'> = { hasData: false }
+  let length = 0
+  for (let from = 0; from < bytes.length;) {
+    const newline = bytes.indexOf(0x0A, from)
+    const end = newline === -1 ? bytes.length : newline + 1
+    const line = bytes.subarray(from, end)
+    from = end
+    if (line[0] === 0x23) {
+      if (!rows.hasData)
+        rows.lastComment = decoder.decode(line.subarray(1)).replace(/\r?\n$/, '')
+    }
+    else if (line[0] === 0x0A || (line[0] === 0x0D && line[1] === 0x0A)) {
+      // A blank line.
+    }
+    else if (headerRow && rows.header === undefined) {
+      rows.header = decoder.decode(line).replace(/\r?\n$/, '')
+    }
+    else {
+      rows.hasData = true
+      kept.push(line)
+      length += line.length
+    }
+  }
+  if (length === bytes.length)
+    return { ...rows, bytes }
+  const out = new Uint8Array(length)
+  let at = 0
+  for (const line of kept) {
+    out.set(line, at)
+    at += line.length
+  }
+  return { ...rows, bytes: out }
 }
 
 /** Titles made distinct, a repeated one taking a `_2`, `_3`, … suffix: they name the table's columns. */
@@ -243,6 +303,11 @@ function castTo(cell: string, type: SummaryTableColumnType) {
   if (type === 'decimal')
     return `TRY_CAST(${cell} AS DOUBLE)`
   return cell
+}
+
+/** The SQL type a column of `type` is stored as. */
+function sqlType(type: SummaryTableColumnType) {
+  return type === 'integer' ? 'BIGINT' : type === 'decimal' ? 'DOUBLE' : 'VARCHAR'
 }
 
 function sqlString(value: string) {

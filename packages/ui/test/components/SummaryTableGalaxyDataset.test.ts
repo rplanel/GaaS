@@ -210,6 +210,65 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
   })
 })
 
+// Galaxy counts every line starting with `#`, and every blank line, as a
+// comment (`Tabular.set_meta`, 26.1). The fixtures are cut down from the
+// MacSyFinder outputs of an analysis.
+describe('comment lines', { timeout: 30_000 }, () => {
+  it('loads no comment or blank line as a row, wherever it is', async () => {
+    const w = await mountDataset(dataset('rejected_candidates.tsv', { extension: 'tabular', column_names: [], column_types: [] }))
+    await untilLoaded(w, '4 rows')
+
+    expect(bodyRows(w).map(row => row[0])).toEqual(['candidate_id', 'UserReplicon_cfPICI_1', 'UserReplicon_cfPICI_1', 'UserReplicon_cfPICI_2'])
+  })
+
+  // Galaxy reads a csv or tsv dataset's column names from its first line,
+  // here a comment: the header row is the first line that is not one.
+  it('titles a tsv dataset from its first line that is not a comment, not from Galaxy\'s names read off a comment', async () => {
+    const w = await mountDataset(dataset('rejected_candidates.tsv', {
+      extension: 'tsv',
+      column_names: ['# macsyfinder 2.0'],
+      column_types: ['str'],
+    }))
+    await untilLoaded(w, '3 rows')
+
+    expect(titles(w)).toEqual(['candidate_id', 'replicon', 'hit_pos', 'reasons'])
+    expect(bodyRows(w)[0]).toEqual(['UserReplicon_cfPICI_1', 'UserReplicon', '248', 'quorum not reached: 1'])
+  })
+
+  it('keeps a # that does not start a line, and drops a # line after the first row', async () => {
+    const w = await mountDataset(dataset('systems_hash.tabular', { column_types: ['str', 'int'] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(bodyRows(w)).toEqual([['Gabija', '12'], ['Druantia #2', '3']])
+  })
+
+  it('titles the columns from the last # line only when it has as many fields as the rows', async () => {
+    const w = await mountDataset(dataset('rejected_candidates.tsv', { extension: 'tabular', column_names: [] }))
+    await untilLoaded(w, '4 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2', 'c3', 'c4'])
+  })
+
+  it('shows a dataset of comments alone as a table with no rows', async () => {
+    const w = await mountDataset(dataset('no_systems.tsv', { extension: 'tsv', column_names: ['# macsyfinder 2.0'], column_types: ['str'] }))
+
+    await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(bodyRows(w)).toEqual([])
+    expect(w.text()).not.toContain('SatelliteFinder')
+  })
+
+  it('keeps every title of a csv dataset with a header row and no rows', async () => {
+    const w = await mountDataset(dataset('no_results.csv', {
+      extension: 'csv',
+      column_names: ['', 'genome', 'macsyfinder_system_id', 'set_id'],
+      column_types: [],
+    }))
+
+    await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(w)).toEqual(['c1', 'genome', 'macsyfinder_system_id', 'set_id'])
+  })
+})
+
 describe('a failed load', { timeout: 30_000 }, () => {
   it('says what failed, and loads the table on retry', async () => {
     failingDownloads = 1
