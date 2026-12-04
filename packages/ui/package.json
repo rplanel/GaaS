@@ -12,7 +12,8 @@
   "files": [
     "app",
     "content.config.ts",
-    "nuxt.config.ts"
+    "nuxt.config.ts",
+    "public"
   ],
   "scripts": {
     "dev": "nuxi dev .playground",
@@ -29,6 +30,7 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "catalog:",
+    "@duckdb/duckdb-wasm": "catalog:dataviz",
     "@iconify-json/eos-icons": "catalog:",
     "@iconify-json/ep": "catalog:",
     "@iconify-json/lucide": "catalog:",

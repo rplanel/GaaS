@@ -8,6 +8,7 @@ The Nuxt layer that presents GaaS: pages and components on Nuxt UI and Tailwind,
 - Galaxy and the database are reached through `nuxt-galaxy`'s queries, composables and endpoints. `blendtype` types and pure helpers such as `getWorkflowTagName` are fine; a Galaxy call is not.
 - No content. `content.config.ts` declares `landing`, `content` and `bibliography` as placeholders, and each app redeclares them over its own `content/`, since a layer's collections read the layer's own directory (ADR 0008).
 - Results views: `nuxt-galaxy` owns the `app/workflows/` convention and the registry. This layer keeps the page that hosts a view, the generic results view and `resultsViewReading`.
+- Charts: result data a reader explores (summary tables and the plots beside them) is queried in the browser by Mosaic over DuckDB-WASM, through the page's one `usePageEngine()` (ADR 0011). Usage statistics are filtered on the server and drawn with Observable Plot (ADR 0001).
 
 ## Reading and writing data
 
@@ -42,4 +43,5 @@ Run one file from this directory: `pnpm vitest run test/pages/datasets.test.ts`.
 - **Driving a `USelectMenu`:** click its `button[aria-haspopup="listbox"]`, find its menu by the trigger's `aria-controls` with `document.getElementById`, set the value of the menu's `input[role="combobox"]` and dispatch a bubbling `input` event, then read and `.click()` the `[role="option"]` elements. A `UDropdownMenu` opens on `click`, not `pointerdown`, and its items are `[role="menuitem"]`. Pair a negative assertion with a positive control, since a menu that never opened passes it (`test/components/InvokeForm.test.ts`).
 - **`registerEndpoint` matches a path literally**, so a per-id route needs one registration per id. A registered path containing `%2B` is never reached: register a toolshed id's `+` literally (`encodeParam(toolId).replace(/%2B/gi, '+')`).
 - **Vue Flow renders but never measures** under happy-dom. Nodes and edges are in the DOM, but edge geometry is a fallback and `@pane-ready` never fires. Assert what tells elements apart (handle ids, edge ids, offsets), never the drawn path. Reach the store with `useVueFlow(flowId)`; the flow id is in any node's `aria-describedby`.
+- **A summary table runs over a real DuckDB.** Start DuckDB-WASM's Node build with `createNodeDuckDB` (`test/nodeDuckDB.ts`), which maps each signed URL to a fixture, and hand it to `usePageEngine({ duckdb })` before the first mount. A virtualised `UTable` draws no row until its scroll root has a height, so stub `offsetHeight` (`test/components/SummaryTable.test.ts`).
 - **`console.log` from a test prints nothing.** To read a value out of a scratch test, write it to a file.

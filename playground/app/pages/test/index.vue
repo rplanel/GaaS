@@ -17,6 +17,11 @@ const cards = [
     to: '/test/meili-with-mosaic',
   },
   {
+    title: 'Summary table',
+    description: 'a summary table over a file in Storage, on Mosaic and DuckDB-WASM',
+    to: '/test/summary-table',
+  },
+  {
     title: 'Sequence browser',
     description: 'a sequence browser powered by D3',
     to: '/test/sequence-browser',
