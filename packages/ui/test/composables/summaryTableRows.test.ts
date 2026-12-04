@@ -88,6 +88,34 @@ describe('a failed query', () => {
       expect(JSON.stringify(entry)).not.toContain('secret-jwt')
     expect(JSON.stringify(logged.mock.calls[0]![0])).toContain('[redacted]')
   })
+
+  it('keeps the table\'s failed count once the rows arrive', async () => {
+    vi.spyOn(log, 'error').mockImplementation(() => {})
+    const { coordinator } = usePageEngine()
+    const query = coordinator.query.bind(coordinator)
+    // The table's whole count, read once: its first query fails, and the
+    // filtered count, the same SQL, is left to succeed.
+    let refused = false
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sent: unknown, options?: object) => {
+      if (!refused && String(sent) === `SELECT count(*) AS "count" FROM "${TABLE}"`) {
+        refused = true
+        return Promise.reject(new Error('count refused')) as never
+      }
+      return query(sent as never, options)
+    }) as typeof coordinator.query)
+
+    connected = connectSummaryTableRows({ coordinator, table: TABLE, selection: Selection.crossfilter() })
+    const rows = connected
+    await vi.waitFor(() => {
+      expect(rows.rows.value).toHaveLength(ROWS_PAGE_SIZE)
+      expect(rows.total.value).toBe(1000)
+    })
+    spied.mockRestore()
+
+    expect(refused).toBe(true)
+    expect(rows.rowsInTable.value).toBeUndefined()
+    expect(rows.error.value?.message).toBe('count refused')
+  })
 })
 
 describe('errorText', () => {

@@ -4,7 +4,7 @@ import type { Ref, ShallowRef } from 'vue'
 import { MosaicClient } from '@uwdata/mosaic-core'
 import { count, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
-import { ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
 import { errorText } from './errorText'
 
@@ -34,7 +34,8 @@ export interface SummaryTableRows {
   total: Ref<number | undefined>
   /** How many rows the table has, once counted. */
   rowsInTable: Ref<number | undefined>
-  error: Ref<Error | undefined>
+  /** Why the rows or their count could not be read, while either cannot. */
+  error: Readonly<Ref<Error | undefined>>
   /** Fetch the next page of rows, unless one is on its way or none is left. */
   loadMore: () => void
   destroy: () => void
@@ -55,11 +56,16 @@ export function connectSummaryTableRows(params: {
   const rows = shallowRef<SummaryTableRow[]>([])
   const total = ref<number>()
   const rowsInTable = ref<number>()
-  const error = ref<Error>()
+  // Each client's answer clears only its own error; a failed count of the
+  // whole table is never answered again, so it stays.
+  const rowsError = ref<Error>()
+  const countError = ref<Error>()
+  const tableCountError = ref<Error>()
+  const error = computed(() => rowsError.value ?? tableCountError.value ?? countError.value)
 
-  function fail(cause: Error) {
+  function fail(into: Ref<Error | undefined>, cause: Error) {
     const message = errorText(cause)
-    error.value = new Error(message)
+    into.value = new Error(message)
     log.error({ action: 'summary_table:query_failed', tag: 'connectSummaryTableRows', table, error: message })
   }
 
@@ -97,13 +103,13 @@ export function connectSummaryTableRows(params: {
       const offset = this.#sent.shift() ?? 0
       const page = (data as FlechetteTable).toArray()
       rows.value = offset === 0 ? page : [...rows.value, ...page]
-      error.value = undefined
+      rowsError.value = undefined
       return this
     }
 
     override queryError(cause: Error) {
       this.#sent.shift()
-      fail(cause)
+      fail(rowsError, cause)
       return this
     }
 
@@ -127,7 +133,7 @@ export function connectSummaryTableRows(params: {
       }
       catch (cause) {
         if (!this.destroyed)
-          fail(cause as Error)
+          fail(tableCountError, cause as Error)
       }
     }
 
@@ -142,13 +148,14 @@ export function connectSummaryTableRows(params: {
 
     override queryResult(data: unknown) {
       total.value = Number((data as FlechetteTable).toArray()[0]?.count ?? 0)
+      countError.value = undefined
       return this
     }
 
     // A failed pre-aggregated query is followed by the standard one.
     override queryError(cause: Error) {
       if (!isRetriedByMosaic(coordinator, cause))
-        fail(cause)
+        fail(countError, cause)
       return this
     }
   }

@@ -4,7 +4,7 @@ import type { Ref, ShallowRef } from 'vue'
 import { clauseInterval, MosaicClient } from '@uwdata/mosaic-core'
 import { column, count, float64, floor, isBetween, isNotNull, literal, max, min, mul, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
-import { ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
 import { errorText } from './errorText'
 
@@ -50,7 +50,7 @@ export interface ColumnHistogram {
   total: ShallowRef<number[]>
   /** Rows per bin that the other columns' filters leave. */
   filtered: ShallowRef<number[]>
-  error: Ref<Error | undefined>
+  error: Readonly<Ref<Error | undefined>>
   /** Filter the rows to values from `range[0]` to `range[1]`, or clear the filter with null. */
   filter: (range: [number, number] | null) => void
   /**
@@ -112,16 +112,20 @@ export function connectColumnHistogram(params: {
   const bins = shallowRef<HistogramBins>()
   const total = shallowRef<number[]>([])
   const filtered = shallowRef<number[]>([])
-  const error = ref<Error>()
+  // A failed `prepare()` leaves no bins, so the queries after it succeed
+  // with nothing to count: only a query's error is cleared by the next answer.
+  const prepareError = ref<Error>()
+  const queryError = ref<Error>()
+  const error = computed(() => prepareError.value ?? queryError.value)
   /**
    * Whether Mosaic can pre-aggregate by this column's pixels. Its binning
    * casts each value's pixel to an integer, which fails on NaN or infinity.
    */
   let pixelBinnable = true
 
-  function fail(cause: Error) {
+  function fail(into: Ref<Error | undefined>, cause: Error) {
     const message = errorText(cause)
-    error.value = new Error(message)
+    into.value = new Error(message)
     log.error({ action: 'summary_table:histogram_failed', tag: 'connectColumnHistogram', table, column: params.column, error: message })
   }
 
@@ -143,7 +147,7 @@ export function connectColumnHistogram(params: {
       }
       catch (cause) {
         if (!this.destroyed)
-          fail(cause as Error)
+          fail(prepareError, cause as Error)
       }
     }
 
@@ -176,14 +180,14 @@ export function connectColumnHistogram(params: {
     override queryResult(data: unknown) {
       if (bins.value)
         filtered.value = countsOf(data as FlechetteTable, bins.value.count)
-      error.value = undefined
+      queryError.value = undefined
       return this
     }
 
     // A failed pre-aggregated query is followed by the standard one.
     override queryError(cause: Error) {
       if (!isRetriedByMosaic(coordinator, cause))
-        fail(cause)
+        fail(queryError, cause)
       return this
     }
 

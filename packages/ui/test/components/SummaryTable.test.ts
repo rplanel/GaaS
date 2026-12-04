@@ -4,10 +4,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
+import SummaryTableHistogram from '../../app/components/summary-table/SummaryTableHistogram.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
 
@@ -595,6 +597,27 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const actions = logged.mock.calls.map(([event]) => (event as { action?: string }).action)
     expect(actions.length).toBeGreaterThan(0)
     expect(new Set(actions)).toEqual(new Set(['summary_table:mosaic_error']))
+    logged.mockRestore()
+  })
+
+  it('keeps saying why a column has no summary once its other queries succeed', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const { coordinator } = usePageEngine()
+    await coordinator.exec('CREATE OR REPLACE TABLE histogram_of_nothing AS SELECT range AS id FROM range(10)')
+    // A column the table lacks: reading its range fails.
+    wrapper = await mountSuspended(SummaryTableHistogram, {
+      props: { coordinator, table: 'histogram_of_nothing', column: 'missing', type: 'BIGINT', selection: Selection.crossfilter() },
+    })
+    const w = wrapper
+    await vi.waitFor(() => expect(w.text()).toContain('No summary:'), { timeout: 10_000 })
+    // The query sent once preparing failed counts nothing, and succeeds.
+    await coordinator.query('SELECT 1', { cache: false })
+    await new Promise(resolve => setTimeout(resolve, 200))
+
+    expect(w.text()).toMatch(/No summary: .*missing/)
+    w.unmount()
+    wrapper = undefined
+    await coordinator.exec('DROP TABLE histogram_of_nothing')
     logged.mockRestore()
   })
 })
