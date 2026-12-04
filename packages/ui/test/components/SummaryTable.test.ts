@@ -123,18 +123,24 @@ async function mountTable(path: string, format?: SummaryTableFormat) {
   return wrapper
 }
 
-/** The summary tables and views now in the page's DuckDB. */
+/**
+ * The summary tables and views now in the page's DuckDB. Read uncached:
+ * Mosaic caches a query's answer by its SQL text, so a cached read keeps
+ * answering what the catalogue held when it was first asked.
+ */
 async function loadedTables() {
   const result = await usePageEngine().coordinator.query(
     `SELECT table_name AS name, table_type AS type FROM information_schema.tables WHERE table_name LIKE 'summary_table_%'`,
+    { cache: false },
   )
   return result.toArray().map(row => ({ name: String(row.name), type: String(row.type) }))
 }
 
-/** The tables Mosaic pre-aggregated into, in its own schema. */
+/** The tables Mosaic pre-aggregated into, in its own schema, read uncached as above. */
 async function preaggregatedTables() {
   const result = await usePageEngine().coordinator.query(
     `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'mosaic'`,
+    { cache: false },
   )
   return result.toArray().map(row => String(row.name))
 }
