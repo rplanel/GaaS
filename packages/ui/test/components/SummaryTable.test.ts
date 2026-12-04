@@ -4,10 +4,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { Selection } from '@uwdata/mosaic-core'
+import { sql } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
+import SummaryTableHistogram from '../../app/components/summary-table/SummaryTableHistogram.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
 
@@ -83,6 +86,18 @@ vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(functi
   return 0
 })
 
+/**
+ * A histogram is drawn in a 200-unit-wide SVG. Lay each one out 200 px wide
+ * from the left edge, so a pointer's `clientX` is its position in the chart.
+ */
+const HISTOGRAM_WIDTH = 200
+const layOut = Element.prototype.getBoundingClientRect
+vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+  if (this.tagName.toLowerCase() === 'svg')
+    return DOMRect.fromRect({ x: 0, y: 0, width: HISTOGRAM_WIDTH, height: 48 })
+  return layOut.call(this)
+})
+
 beforeAll(async () => {
   // Parquet is registered by URL and read in place: the Node worker answers
   // the signed URL from the local file.
@@ -111,12 +126,36 @@ async function mountTable(path: string, format?: SummaryTableFormat) {
   return wrapper
 }
 
-/** The summary tables and views now in the page's DuckDB. */
+/**
+ * The summary tables and views now in the page's DuckDB. Read uncached:
+ * Mosaic caches a query's answer by its SQL text, so a cached read keeps
+ * answering what the catalogue held when it was first asked.
+ */
 async function loadedTables() {
   const result = await usePageEngine().coordinator.query(
     `SELECT table_name AS name, table_type AS type FROM information_schema.tables WHERE table_name LIKE 'summary_table_%'`,
+    { cache: false },
   )
   return result.toArray().map(row => ({ name: String(row.name), type: String(row.type) }))
+}
+
+/** The tables Mosaic pre-aggregated into, in its own schema, read uncached as above. */
+async function preaggregatedTables() {
+  const result = await usePageEngine().coordinator.query(
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'mosaic'`,
+    { cache: false },
+  )
+  return result.toArray().map(row => String(row.name))
+}
+
+/**
+ * Wait until a brush of `id` over 100 to 150 px has redrawn the rows' count
+ * and `score`'s coloured layer, each answered from Mosaic's pre-aggregates.
+ */
+async function untilBrushed(w: VueWrapper) {
+  await untilLoaded(w, '65 of 250 rows')
+  const scoreTotal = sum(barHeights(w, 'score', 'total'))
+  await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / scoreTotal).toBeCloseTo(65 / 250, 1), { timeout: 10_000 })
 }
 
 /** The text of every cell of the rendered body rows. */
@@ -124,6 +163,49 @@ function bodyRows(w: VueWrapper) {
   return w.findAll('tbody tr')
     .map(tr => tr.findAll('td').map(td => td.text()))
     .filter(cells => cells.length > 1)
+}
+
+/** The title of every column, as its header shows it. */
+function columnTitles(w: VueWrapper) {
+  return w.findAll('thead th').map(th => th.find('span').text())
+}
+
+/** The column summary in the header of `column`, if it has one. */
+function summaryOf(w: VueWrapper, column: string) {
+  const index = columnTitles(w).indexOf(column)
+  expect(index).toBeGreaterThanOrEqual(0)
+  return w.findAll('thead th')[index]!.find('figure')
+}
+
+/** The height of each bar of one layer of a histogram: its column's total, or the rows the filters leave. */
+function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered') {
+  return summaryOf(w, column).findAll(`[data-layer="${layer}"] rect`).map(rect => Number(rect.attributes('height')))
+}
+
+function sum(values: number[]) {
+  return values.reduce((a, b) => a + b, 0)
+}
+
+/** Send a pointer event to the histogram of `column`, `x` px from its left edge. */
+async function point(w: VueWrapper, column: string, type: 'pointerenter' | 'pointerdown' | 'pointermove' | 'pointerup' | 'pointerleave', x: number) {
+  summaryOf(w, column).find('svg').element.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
+  await nextTick()
+}
+
+/** Drag across the histogram of `column` from `from` to `to` px. */
+async function drag(w: VueWrapper, column: string, from: number, to: number) {
+  await point(w, column, 'pointerdown', from)
+  await point(w, column, 'pointermove', (from + to) / 2)
+  await point(w, column, 'pointermove', to)
+  await point(w, column, 'pointerup', to)
+}
+
+/** Wait until the histograms have drawn both their layers. */
+async function untilSummarised(w: VueWrapper) {
+  await vi.waitFor(() => {
+    expect(barHeights(w, 'id', 'total').length).toBeGreaterThan(0)
+    expect(barHeights(w, 'score', 'filtered').length).toBeGreaterThan(0)
+  }, { timeout: 15_000 })
 }
 
 async function untilLoaded(w: VueWrapper, rowCount = '250 rows') {
@@ -139,7 +221,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
 
-    expect(w.findAll('thead th').map(th => th.text())).toEqual(['id', 'system', 'score', 'complete'])
+    expect(columnTitles(w)).toEqual(['id', 'system', 'score', 'complete'])
     expect(bodyRows(w).slice(0, 3)).toEqual([
       ['1', 'Gabija', '7.3', 'false'],
       ['2', 'Zorya', '14.6', 'false'],
@@ -152,7 +234,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.tsv')
     await untilLoaded(w)
 
-    expect(w.findAll('thead th').map(th => th.text())).toEqual(['id', 'system', 'score', 'complete'])
+    expect(columnTitles(w)).toEqual(['id', 'system', 'score', 'complete'])
     expect(bodyRows(w)[0]).toEqual(['1', 'Gabija', '7.3', 'false'])
     expect(downloads).toEqual([signedUrl('systems.tsv')])
   })
@@ -161,7 +243,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.parquet')
     await untilLoaded(w)
 
-    expect(w.findAll('thead th').map(th => th.text())).toEqual(['id', 'system', 'score', 'complete'])
+    expect(columnTitles(w)).toEqual(['id', 'system', 'score', 'complete'])
     expect(bodyRows(w).slice(0, 3)).toEqual([
       ['1', 'Gabija', '7.3', 'false'],
       ['2', 'Zorya', '14.6', 'false'],
@@ -197,6 +279,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
   })
 
   it('leaves a file overtaken mid-download unconnected', async () => {
+    const logged = vi.spyOn(log, 'error')
     let release!: () => void
     downloadHeld = new Promise(resolve => (release = resolve))
     const w = await mountTable('systems.csv')
@@ -207,8 +290,14 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await untilLoaded(w, '3 rows')
 
     expect(bodyRows(w)[0]).toEqual(['1', 'Wadjet', '1.5', 'true'])
-    // The rows and the count of the current file, nothing for the overtaken one.
-    expect(usePageEngine().coordinator.clients.size).toBe(2)
+    // Nothing queries the overtaken file's table, dropped once loaded: a
+    // query left connected to it fails, and the failure is logged.
+    await untilSummarised(w)
+    await drag(w, 'id', 0, 100)
+    await untilLoaded(w, '2 of 3 rows')
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
   })
 
   it('shows the new file\'s rows when a loaded table changes source', async () => {
@@ -222,6 +311,50 @@ describe('summaryTable', { timeout: 30_000 }, () => {
       ['2', 'Druantia', '2.5', 'false'],
       ['3', 'Shedu', '3.5', 'true'],
     ])
+  })
+
+  it('drops a brushed range with the file it was drawn on', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+
+    await vi.waitFor(() => expect(bodyRows(w)).toHaveLength(3), { timeout: 15_000 })
+    expect(w.text()).toContain('3 rows')
+    expect(w.text()).not.toContain('of 3 rows')
+  })
+
+  it('loads a new source under a new table name', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    const [first] = await loadedTables()
+
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+    await untilLoaded(w, '3 rows')
+
+    // Nothing Mosaic pre-aggregated or cached for the first file, by SQL
+    // naming its table, can answer for the second.
+    await vi.waitFor(async () => expect(await loadedTables()).toHaveLength(1))
+    const [second] = await loadedTables()
+    expect(second!.name).not.toBe(first!.name)
+  })
+
+  it('logs nothing when the source changes while its summaries are still read', async () => {
+    const logged = vi.spyOn(log, 'error')
+    const w = await mountTable('systems.csv')
+    // The columns are known, so the histograms are reading their range.
+    await vi.waitFor(() => expect(columnTitles(w)).toContain('id'), { timeout: 15_000 })
+
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+    await untilLoaded(w, '3 rows')
+    await untilSummarised(w)
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
   })
 
   it('does not load again when its parent renders the same source afresh', async () => {
@@ -245,8 +378,19 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
     expect(await loadedTables()).toHaveLength(1)
+    // A brush on id has Mosaic pre-aggregate, into tables of its own, what
+    // it redraws. How many is Mosaic's business: the test asks only that
+    // some exist, then that none are left (#278 allows this much).
+    await untilSummarised(w)
+    await point(w, 'id', 'pointerenter', 100)
+    await drag(w, 'id', 100, 150)
+    await untilBrushed(w)
+    expect(await preaggregatedTables()).not.toEqual([])
     w.unmount()
     wrapper = undefined
+
+    // Dropped after the queries the unmount sets off.
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toEqual([]), { timeout: 10_000 })
 
     await vi.waitFor(async () => expect(await loadedTables()).toEqual([]))
   })
@@ -315,3 +459,392 @@ async function scrollToRow(w: VueWrapper, index: number) {
   root.dispatchEvent(new Event('scroll'))
   await nextTick()
 }
+
+// `id` runs from 1 to 250: 18 bins of 14 ids span 1 to 253, so a pixel of the
+// 200 px chart is 1.26 ids, and x px is id 1 + 1.26x (x = 100 is id 127, 150 is
+// 190). A brush filters by whole pixels, the resolution Mosaic pre-aggregates
+// at: brushing ids 127 to 190 keeps 127 to 191, since 191 falls in 190's pixel
+// (150). `score` runs from 0.1 to 99.4 and is not ordered by id.
+describe('column summaries', { timeout: 30_000 }, () => {
+  it('draws a histogram captioned with its range over each column of numbers, and none over text', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+
+    expect(summaryOf(w, 'id').find('figcaption').text()).toBe('1 to 250')
+    expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.1 to 99.4')
+    expect(summaryOf(w, 'system').exists()).toBe(false)
+    expect(summaryOf(w, 'complete').exists()).toBe(false)
+    // Unfiltered, the coloured layer covers the grey total exactly.
+    expect(barHeights(w, 'score', 'filtered')).toEqual(barHeights(w, 'score', 'total'))
+  })
+
+  it('narrows the other columns\' coloured layer to a brushed range, never its own', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const idTotal = barHeights(w, 'id', 'total')
+    const scoreTotal = barHeights(w, 'score', 'total')
+
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    // 65 of 250 rows are left, so the coloured layer holds about a quarter of
+    // the total. Waited for: the drag passed through a narrower range first.
+    await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / sum(scoreTotal)).toBeCloseTo(65 / 250, 1), { timeout: 10_000 })
+    expect(barHeights(w, 'score', 'total')).toEqual(scoreTotal)
+    expect(barHeights(w, 'id', 'total')).toEqual(idTotal)
+    expect(barHeights(w, 'id', 'filtered')).toEqual(idTotal)
+  })
+
+  it('narrows the rows to a brushed range, listing exactly the rows it counts', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+
+    await drag(w, 'id', 100, 150)
+
+    await untilLoaded(w, '65 of 250 rows')
+    // The table draws only the rows in view: scroll through them all.
+    const listed = new Set<number>()
+    const collect = () => bodyRows(w).forEach(cells => listed.add(Number(cells[0])))
+    await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('127'), { timeout: 10_000 })
+    for (const row of [0, 10, 20, 30, 40, 50, 60]) {
+      await scrollToRow(w, row)
+      collect()
+    }
+    await vi.waitFor(() => {
+      collect()
+      expect(listed.has(191)).toBe(true)
+    })
+    expect(listed.size).toBe(65)
+    expect(Math.min(...listed)).toBe(127)
+    expect(Math.max(...listed)).toBe(191)
+  })
+
+  it('moves and resizes a brushed range', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    // Dragged from inside, the range moves: 150 to 200 px is ids 190 to 250.
+    await drag(w, 'id', 125, 175)
+    await untilLoaded(w, '61 of 250 rows')
+
+    // Dragged by its left edge, it is resized: 175 to 200 px is ids 221.5 to
+    // 253, which covers part of 221's bar, so 221 to 250.
+    await drag(w, 'id', 150, 175)
+    await untilLoaded(w, '30 of 250 rows')
+  })
+
+  it('resizes a brushed range by its right edge', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    // 100 to 180 px is ids 127 to 227.8: 127 to 227.
+    await drag(w, 'id', 150, 180)
+    await untilLoaded(w, '101 of 250 rows')
+  })
+
+  it('keeps a moved range inside the chart', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    // Dragged 105 px right, it stops at the right edge: 150 to 200 px, ids 190 to 250.
+    await drag(w, 'id', 125, 230)
+    await untilLoaded(w, '61 of 250 rows')
+  })
+
+  it('draws a new range after a drag that ends where it began', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await point(w, 'id', 'pointerdown', 100)
+    await point(w, 'id', 'pointermove', 150)
+    await point(w, 'id', 'pointermove', 100)
+    await point(w, 'id', 'pointerup', 100)
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+
+    // Within 4 px of where the first drag began: 102 to 160 px is ids 129.5 to 202.6.
+    await drag(w, 'id', 102, 160)
+    await untilLoaded(w, '74 of 250 rows')
+  })
+
+  it('shows a bin\'s range, row count and share of the column on hover', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+
+    // The first bin holds ids 1 to 14.
+    await point(w, 'id', 'pointermove', 5)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toBe('1 to 14: 14 rows, 5.6 %')
+    // A column of decimals is cut in 18 bins of (99.4 - 0.1) / 18, about 5.52.
+    await point(w, 'score', 'pointermove', 5)
+    expect(summaryOf(w, 'score').find('[role="tooltip"]').text()).toBe('0.1 to 5.62: 14 rows, 5.6 %')
+    // The last bins end at each column's largest value: 250, past which
+    // 239 + 14 would run, and 99.4, which falls in score's 18th bin.
+    await point(w, 'id', 'pointermove', 195)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toBe('239 to 250: 12 rows, 4.8 %')
+    expect(barHeights(w, 'score', 'total')).toHaveLength(18)
+    await point(w, 'score', 'pointermove', 195)
+    expect(summaryOf(w, 'score').find('[role="tooltip"]').text()).toBe('93.88 to 99.4: 15 rows, 6 %')
+
+    // With a filter on another column, the readout counts the rows it leaves.
+    await drag(w, 'score', 0, 100)
+    await vi.waitFor(() => expect(w.text()).toMatch(/\d+ of 250 rows/), { timeout: 10_000 })
+    await point(w, 'id', 'pointermove', 5)
+    // id's layer redraws apart from the count: wait for it too.
+    await vi.waitFor(() => expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toMatch(/^1 to 14: \d+ of 14 rows, \d+(\.\d)? %$/), { timeout: 10_000 })
+
+    await point(w, 'id', 'pointerleave', 5)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').exists()).toBe(false)
+  })
+
+  // `edges.csv`: ids 1 to 5, a score with a NaN, and a constant 4.2 left blank in row 5.
+  it('leaves NaN out of a column\'s range', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.5 to 2.5'), { timeout: 10_000 })
+  })
+
+  it('brushes a column that holds NaN', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.5 to 2.5'), { timeout: 10_000 })
+
+    const logged = vi.spyOn(log, 'error')
+    // The whole chart: every score but the NaN.
+    await drag(w, 'score', 0, 200)
+    await untilLoaded(w, '4 of 5 rows')
+    // Not pre-aggregated, the brush still narrows the other summaries: id 2,
+    // whose score is NaN, is left out of id's coloured layer.
+    await vi.waitFor(() => expect(barHeights(w, 'id', 'filtered')).toEqual([48, 0, 48, 48, 48]), { timeout: 10_000 })
+    // Mosaic cannot pre-aggregate by a column holding NaN, and is not asked to.
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+
+  it('brushes a whole integer when the brush lies within its bin', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(barHeights(w, 'id', 'total')).toHaveLength(5), { timeout: 10_000 })
+
+    // Five bins of 40 px, one per id: the third holds 3 alone.
+    await point(w, 'id', 'pointermove', 85)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toBe('3: 1 row, 20 %')
+
+    // 10 to 30 px lies within the bin of id 1.
+    await drag(w, 'id', 10, 30)
+    await untilLoaded(w, '1 of 5 rows')
+  })
+
+  it('brushes a column of one value wherever its single bin is brushed', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(barHeights(w, 'constant', 'total')).toHaveLength(1), { timeout: 10_000 })
+
+    await drag(w, 'constant', 50, 150)
+    await untilLoaded(w, '4 of 5 rows')
+  })
+
+  it('moves a brush narrower than its edges', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    // 100 to 105 px is ids 127 to 133.3.
+    await drag(w, 'id', 100, 105)
+    await untilLoaded(w, '7 of 250 rows')
+
+    // Dragged from its middle, it moves by 50 px: ids 190 to 196.3.
+    await drag(w, 'id', 102.5, 152.5)
+    await untilLoaded(w, '7 of 250 rows')
+    await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('190'), { timeout: 10_000 })
+  })
+
+  it('clears a brushed range on a click outside it', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const scoreTotal = barHeights(w, 'score', 'total')
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    await point(w, 'id', 'pointerdown', 20)
+    await point(w, 'id', 'pointerup', 20)
+
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(w.text()).toContain('250 rows')
+    await vi.waitFor(() => expect(barHeights(w, 'score', 'filtered')).toEqual(scoreTotal), { timeout: 10_000 })
+  })
+
+  it('keeps a brushed range on a click inside it or on its edge', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    for (const x of [125, 100, 150]) {
+      await point(w, 'id', 'pointerdown', x)
+      await point(w, 'id', 'pointerup', x)
+    }
+    // A query the clicks set off would have answered by now.
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+    await new Promise(resolve => setTimeout(resolve, 200))
+
+    expect(w.text()).toContain('65 of 250 rows')
+  })
+
+  it('counts a failed pre-aggregated query as no failure of the table\'s, since Mosaic asks again', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const scoreTotal = barHeights(w, 'score', 'total')
+    await point(w, 'id', 'pointerenter', 100)
+    await drag(w, 'id', 100, 150)
+    await untilBrushed(w)
+    expect(await preaggregatedTables()).not.toEqual([])
+    // Gone from under Mosaic, which answers the next move from them still:
+    // its queries fail, and it sends the summaries' own in their place.
+    await usePageEngine().coordinator.exec('DROP SCHEMA mosaic CASCADE')
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+
+    await drag(w, 'id', 125, 175)
+
+    await untilLoaded(w, '61 of 250 rows')
+    await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / sum(scoreTotal)).toBeCloseTo(61 / 250, 1), { timeout: 10_000 })
+    const actions = logged.mock.calls.map(([event]) => (event as { action?: string }).action)
+    expect(actions.length).toBeGreaterThan(0)
+    expect(new Set(actions)).toEqual(new Set(['summary_table:mosaic_error']))
+    logged.mockRestore()
+  })
+
+  it('pre-aggregates for a brush as soon as the pointer is over a histogram', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toEqual([]), { timeout: 10_000 })
+
+    await point(w, 'id', 'pointerenter', 100)
+
+    // Built before any brush, so the first move is answered from them.
+    await vi.waitFor(async () => expect(await preaggregatedTables()).not.toEqual([]), { timeout: 10_000 })
+    expect(w.text()).toContain('250 rows')
+    expect(w.text()).not.toContain('of 250 rows')
+  })
+
+  it('keeps saying why a column has no summary once its other queries succeed', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const { coordinator } = usePageEngine()
+    await coordinator.exec('CREATE OR REPLACE TABLE histogram_of_nothing AS SELECT range AS id FROM range(10)')
+    // A column the table lacks: reading its range fails.
+    wrapper = await mountSuspended(SummaryTableHistogram, {
+      props: { coordinator, table: 'histogram_of_nothing', column: 'missing', type: 'BIGINT', selection: Selection.crossfilter() },
+    })
+    const w = wrapper
+    await vi.waitFor(() => expect(w.text()).toContain('No summary:'), { timeout: 10_000 })
+    // The query sent once preparing failed counts nothing, and succeeds.
+    await coordinator.query('SELECT 1', { cache: false })
+    await new Promise(resolve => setTimeout(resolve, 200))
+
+    expect(w.text()).toMatch(/No summary: .*missing/)
+    w.unmount()
+    wrapper = undefined
+    await coordinator.exec('DROP TABLE histogram_of_nothing')
+    logged.mockRestore()
+  })
+
+  it('says when a drawn histogram cannot be filtered, and draws no stale filter', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const { coordinator } = usePageEngine()
+    await coordinator.exec('CREATE OR REPLACE TABLE histogram_of_ten AS SELECT range AS id FROM range(10)')
+    const selection = Selection.crossfilter()
+    wrapper = await mountSuspended(SummaryTableHistogram, {
+      props: { coordinator, table: 'histogram_of_ten', column: 'id', type: 'BIGINT', selection },
+    })
+    const w = wrapper
+    await vi.waitFor(() => expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(10), { timeout: 10_000 })
+    const source = {}
+
+    // Another summary's filter, whose query fails.
+    selection.update({ source, value: 1, predicate: sql`error('filter refused')` } as never)
+
+    await vi.waitFor(() => expect(w.text()).toContain('Not filtered: '), { timeout: 10_000 })
+    expect(w.text()).toContain('filter refused')
+    expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(0)
+    expect(w.find('figcaption').text()).toBe('0 to 9')
+
+    selection.update({ source, value: null, predicate: null } as never)
+
+    await vi.waitFor(() => expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(10), { timeout: 10_000 })
+    expect(w.text()).not.toContain('Not filtered')
+    w.unmount()
+    wrapper = undefined
+    await coordinator.exec('DROP TABLE histogram_of_ten')
+    logged.mockRestore()
+  })
+})
+
+// Two summary tables share the page's engine: the second, over `systems.tsv`
+// (the same rows as `systems.csv`), goes away or changes source while the
+// first is brushed.
+describe('two summary tables on one page', { timeout: 60_000 }, () => {
+  async function mountPage() {
+    const otherPath = ref<string>()
+    otherPath.value = 'systems.tsv'
+    const Page = defineComponent(() => () => h('div', [
+      h(SummaryTable, { source: { bucket: 'analysis_files', path: 'systems.csv' } }),
+      otherPath.value ? h(SummaryTable, { source: { bucket: 'analysis_files', path: otherPath.value } }) : null,
+    ]))
+    wrapper = await mountSuspended(Page)
+    const [brushed, other] = wrapper.findAllComponents(SummaryTable)
+    return { brushed: brushed!, other: other!, otherPath }
+  }
+
+  it.each([
+    ['unmounts', undefined],
+    ['changes source', 'others.csv'],
+  ])('keeps the brush of one table when the other %s', async (_, nextPath) => {
+    const { brushed, other, otherPath } = await mountPage()
+    await untilLoaded(brushed)
+    await untilLoaded(other)
+    await untilSummarised(brushed)
+    await untilSummarised(other)
+    // Both brushed: Mosaic pre-aggregates what each brush redraws, into
+    // tables of each table's own.
+    await point(brushed, 'id', 'pointerenter', 100)
+    await drag(brushed, 'id', 100, 150)
+    await untilBrushed(brushed)
+    const brushedTables = (await preaggregatedTables()).sort()
+    expect(brushedTables).not.toEqual([])
+    await point(other, 'id', 'pointerenter', 100)
+    await drag(other, 'id', 100, 150)
+    await untilBrushed(other)
+    const bothTables = await preaggregatedTables()
+    expect(bothTables).toEqual(expect.arrayContaining(brushedTables))
+    expect(bothTables.length).toBeGreaterThan(brushedTables.length)
+
+    const logged = vi.spyOn(log, 'error')
+    otherPath.value = nextPath
+    if (nextPath)
+      await untilLoaded(other, '3 rows')
+
+    // The other table's pre-aggregates go with it; the brushed table keeps
+    // its own, so its next move is answered from them and not rebuilt.
+    await vi.waitFor(async () => expect((await preaggregatedTables()).sort()).toEqual(brushedTables), { timeout: 10_000 })
+    // Moved from 100 to 150 px to 150 to 200 px: ids 190 to 250.
+    await drag(brushed, 'id', 125, 175)
+    await untilLoaded(brushed, '61 of 250 rows')
+    expect((await preaggregatedTables()).sort()).toEqual(brushedTables)
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+})

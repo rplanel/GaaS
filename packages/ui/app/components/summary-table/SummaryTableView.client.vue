@@ -4,14 +4,17 @@ import type { SummaryTableRow, SummaryTableRows } from '../../composables/summar
 import type { SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
+import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { usePageEngine } from '../../composables/usePageEngine'
+import SummaryTableHistogram from './SummaryTableHistogram.vue'
 
 /**
  * The summary table itself, in the browser only (`SummaryTable` wraps it):
  * the source is loaded into the page engine, and its rows are fetched a page
- * at a time as the reader scrolls.
+ * at a time as the reader scrolls. Each column of numbers carries a histogram
+ * in its header, and brushing one filters the rows and every other histogram.
  */
 const props = defineProps<{
   source: SummaryTableSource
@@ -23,27 +26,35 @@ const SIGNED_URL_SECONDS = 60 * 60
 const supabase = useSupabaseClient()
 const engine = usePageEngine()
 const selection = Selection.crossfilter()
-const tableName = engine.newTableName()
 
+/** The loaded table's name in the page engine, once its rows are connected. */
+const tableName = ref<string>()
 const tableRows = shallowRef<SummaryTableRows>()
 const loadError = ref<string>()
 
 const columns = computed(() => tableRows.value?.columns.value ?? [])
 const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
+const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
 const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
 
-const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(name => ({
+const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(({ name, type }) => ({
   id: name,
-  header: name,
+  header: () => h('div', { class: 'flex flex-col gap-1' }, [
+    h('span', name),
+    isNumbersType(type)
+      ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection })
+      : null,
+  ]),
   accessorFn: row => row[name],
   cell: ({ getValue }) => display(getValue()),
 })))
 
 const rowCount = computed(() => {
-  if (total.value === undefined)
+  if (total.value === undefined || rowsInTable.value === undefined)
     return undefined
-  return `${total.value.toLocaleString('en')} ${total.value === 1 ? 'row' : 'rows'}`
+  const all = `${rowsInTable.value.toLocaleString('en')} ${rowsInTable.value === 1 ? 'row' : 'rows'}`
+  return total.value === rowsInTable.value ? all : `${total.value.toLocaleString('en')} of ${all}`
 })
 
 function display(value: unknown) {
@@ -60,10 +71,11 @@ function formatOf(source: SummaryTableSource): SummaryTableFormat {
 }
 
 /**
- * Sign the source, load it into the page's table and connect its rows, unless
- * the source changes or the table unmounts on the way (`isCurrent`).
+ * Sign the source, load it into the page engine as `name` and connect its
+ * rows, unless the source changes or the table unmounts on the way
+ * (`isCurrent`).
  */
-async function loadSource(source: SummaryTableSource, isCurrent: () => boolean) {
+async function loadSource(name: string, source: SummaryTableSource, isCurrent: () => boolean) {
   loadError.value = undefined
   try {
     const format = formatOf(source)
@@ -74,14 +86,15 @@ async function loadSource(source: SummaryTableSource, isCurrent: () => boolean) 
       throw signError ?? new Error(`Cannot read ${source.path}`)
     if (!isCurrent())
       return
-    // Loads and drops of one table run in turn, so a load overtaken here is
-    // replaced by the next one, or dropped at unmount.
-    await engine.load(tableName, { url: data.signedUrl, format })
+    // Loads and drops of one name run in turn, so a load overtaken here is
+    // dropped once done.
+    await engine.load(name, { url: data.signedUrl, format })
     if (!isCurrent())
       return
+    tableName.value = name
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
-      table: tableName,
+      table: name,
       selection,
     })
   }
@@ -94,23 +107,23 @@ async function loadSource(source: SummaryTableSource, isCurrent: () => boolean) 
 }
 
 // Watched by its fields: a parent that builds the source afresh on each render
-// does not reload the table.
+// does not reload the table. Each source is loaded under a name of its own,
+// dropped when the source changes or the table unmounts.
 watch([() => props.source.bucket, () => props.source.path, () => props.source.format], ([bucket, path, format], _, onCleanup) => {
   let current = true
+  const name = engine.newTableName()
   onCleanup(() => {
     current = false
     tableRows.value?.destroy()
     tableRows.value = undefined
+    tableName.value = undefined
+    // A CSV table holds its whole file in the page's memory.
+    engine.drop(name).catch((cause) => {
+      log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(cause) })
+    })
   })
-  void loadSource({ bucket, path, format }, () => current)
+  void loadSource(name, { bucket, path, format }, () => current)
 }, { immediate: true })
-
-onBeforeUnmount(() => {
-  // A CSV table holds its whole file in the page's memory.
-  engine.drop(tableName).catch((cause) => {
-    log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: tableName, error: String(cause) })
-  })
-})
 
 /** The part of `UTable`'s virtualizer read here. */
 interface RowVirtualizer {

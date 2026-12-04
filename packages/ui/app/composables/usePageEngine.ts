@@ -2,8 +2,8 @@ import type { AsyncDuckDB } from '@duckdb/duckdb-wasm'
 import type { ArrowQueryRequest, Connector, ConnectorQueryRequest } from '@uwdata/mosaic-core'
 import type { SummaryTableFormat } from '../types/summaryTable'
 import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
-import { Coordinator, wasmConnector } from '@uwdata/mosaic-core'
-import { loadCSV, loadParquet } from '@uwdata/mosaic-sql'
+import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
+import { isTableRef, loadCSV, loadParquet, walk } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { errorText } from './summaryTable/errorText'
 
@@ -27,9 +27,16 @@ export interface PageEngine {
    * TSV are downloaded whole, then loaded.
    */
   load: (name: string, source: EngineSource) => Promise<void>
-  /** Drop the table `name` and the file behind it, if loaded. */
+  /**
+   * Drop the table `name`, the file behind it and the tables Mosaic
+   * pre-aggregated over it, if loaded.
+   */
   drop: (name: string) => Promise<void>
-  /** A table name no other table of the page has had. */
+  /**
+   * A table name no other table of the page has had. Load each file under a
+   * new one: Mosaic keeps what it pre-aggregated, and the answers it cached,
+   * by the SQL that reads them, which names the table.
+   */
   newTableName: () => string
 }
 
@@ -96,11 +103,37 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   const loaded = new Map<string, { kind: 'TABLE' | 'VIEW', file: string }>()
   /** The last load or drop of each name: operations on one name run in turn. */
   const queue = new Map<string, Promise<unknown>>()
+  /** The tables Mosaic pre-aggregated over each loaded name, which it never drops itself. */
+  const preaggregated = new Map<string, Set<string>>()
   let names = 0
+
+  // Every summary table on the page pre-aggregates into Mosaic's one schema.
+  // Each table built is noted against the loaded tables it reads, so that
+  // dropping one table leaves every other table's brush its own.
+  const { preaggregator } = coordinator
+  const request = preaggregator.request.bind(preaggregator)
+  preaggregator.request = (client, selection, clause) => {
+    const info = request(client, selection, clause)
+    if (info && 'create' in info) {
+      walk(info.create, (node) => {
+        if (isTableRef(node) && loaded.has(node.name)) {
+          const tables = preaggregated.get(node.name) ?? new Set()
+          preaggregated.set(node.name, tables.add(String(info.table)))
+        }
+      })
+    }
+    return info
+  }
 
   function inTurn<T>(name: string, operation: () => Promise<T>): Promise<T> {
     const result = (queue.get(name) ?? Promise.resolve()).catch(() => {}).then(operation)
     queue.set(name, result)
+    // Forgotten once settled: a page loads each file under a new name.
+    const forget = () => {
+      if (queue.get(name) === result)
+        queue.delete(name)
+    }
+    result.then(forget, forget)
     return result
   }
 
@@ -110,9 +143,13 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       return
     loaded.delete(name)
     await coordinator.exec(`DROP ${table.kind} IF EXISTS ${name}`)
+    const tables = preaggregated.get(name) ?? []
+    preaggregated.delete(name)
+    for (const preaggregate of tables)
+      await coordinator.exec(`DROP TABLE IF EXISTS ${preaggregate}`)
     await (await db()).dropFile(table.file)
-    // Mosaic caches results by SQL text, which a table loaded again under
-    // the same name would answer from.
+    // Mosaic caches results by SQL text: what it cached for this table can
+    // no longer be asked for, and takes the page's memory.
     coordinator.manager.cache().clear()
   }
 
@@ -142,6 +179,15 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     drop: name => inTurn(name, () => dropNow(name)),
     newTableName: () => `summary_table_${++names}`,
   }
+}
+
+/**
+ * Whether `cause` is the failure of a query Mosaic sent to a table it
+ * pre-aggregated. Mosaic logs it and sends the client's own query in its
+ * place, so it is no failure of the client's.
+ */
+export function isRetriedByMosaic(coordinator: Coordinator, cause: Error) {
+  return cause instanceof QueryError && cause.sql.includes(`FROM "${coordinator.preaggregator.schema}".`)
 }
 
 /**
