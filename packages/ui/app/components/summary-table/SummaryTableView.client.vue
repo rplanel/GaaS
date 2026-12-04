@@ -8,6 +8,7 @@ import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { usePageEngine } from '../../composables/usePageEngine'
+import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
 import SummaryTableHistogram from './SummaryTableHistogram.vue'
 
 /**
@@ -16,9 +17,11 @@ import SummaryTableHistogram from './SummaryTableHistogram.vue'
  * at a time as the reader scrolls. Each column of numbers carries a histogram
  * in its header, and brushing one filters the rows and every other histogram.
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   source: SummaryTableSource
-}>()
+  /** The largest CSV or TSV source loaded, in bytes; a larger one is refused. */
+  ceiling?: number
+}>(), { ceiling: SUMMARY_TABLE_CEILING })
 
 /** How long a signed URL lives: a Parquet source is read through it for as long as the table is open. */
 const SIGNED_URL_SECONDS = 60 * 60
@@ -31,6 +34,8 @@ const selection = Selection.crossfilter()
 const tableName = ref<string>()
 const tableRows = shallowRef<SummaryTableRows>()
 const loadError = ref<string>()
+/** A CSV or TSV source above the ceiling: its size, and where to download it instead. */
+const refusal = ref<{ size: number, ceiling: number, downloadUrl: string }>()
 
 const columns = computed(() => tableRows.value?.columns.value ?? [])
 const rows = computed(() => tableRows.value?.rows.value ?? [])
@@ -61,6 +66,27 @@ function display(value: unknown) {
   return value === null || value === undefined ? '' : String(value)
 }
 
+/** A size in bytes, in decimal units, as the ceiling is set: 10⁸ bytes is 100 MB. */
+function bytes(size: number) {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB']
+  let unit = 0
+  while (size >= 1000 && unit < units.length - 1) {
+    size /= 1000
+    unit++
+  }
+  return `${Number(size.toFixed(1)).toLocaleString('en')} ${units[unit]}`
+}
+
+/** The size of a source: the one it gives, else the Storage object's. */
+async function sizeOf(source: SummaryTableSource) {
+  if (source.size !== undefined)
+    return source.size
+  const { data, error: infoError } = await supabase.storage.from(source.bucket).info(source.path)
+  if (infoError || typeof data?.size !== 'number')
+    throw infoError ?? new Error(`Cannot tell the size of ${source.path}`)
+  return data.size
+}
+
 function formatOf(source: SummaryTableSource): SummaryTableFormat {
   if (source.format)
     return source.format
@@ -75,10 +101,28 @@ function formatOf(source: SummaryTableSource): SummaryTableFormat {
  * rows, unless the source changes or the table unmounts on the way
  * (`isCurrent`).
  */
-async function loadSource(name: string, source: SummaryTableSource, isCurrent: () => boolean) {
+async function loadSource(name: string, source: SummaryTableSource, ceiling: number, isCurrent: () => boolean) {
   loadError.value = undefined
+  refusal.value = undefined
   try {
     const format = formatOf(source)
+    // A CSV or TSV source is downloaded whole: one above the ceiling would
+    // freeze the tab, so it is refused before any byte of it is fetched.
+    if (format !== 'parquet') {
+      const size = await sizeOf(source)
+      if (!isCurrent())
+        return
+      if (size > ceiling) {
+        const { data, error: signError } = await supabase.storage
+          .from(source.bucket)
+          .createSignedUrl(source.path, SIGNED_URL_SECONDS, { download: true })
+        if (signError || !data)
+          throw signError ?? new Error(`Cannot read ${source.path}`)
+        if (isCurrent())
+          refusal.value = { size, ceiling, downloadUrl: data.signedUrl }
+        return
+      }
+    }
     const { data, error: signError } = await supabase.storage
       .from(source.bucket)
       .createSignedUrl(source.path, SIGNED_URL_SECONDS)
@@ -88,7 +132,7 @@ async function loadSource(name: string, source: SummaryTableSource, isCurrent: (
       return
     // Loads and drops of one name run in turn, so a load overtaken here is
     // dropped once done.
-    await engine.load(name, { url: data.signedUrl, format })
+    await engine.load(name, { url: data.signedUrl, format, layout: source.layout })
     if (!isCurrent())
       return
     tableName.value = name
@@ -106,10 +150,14 @@ async function loadSource(name: string, source: SummaryTableSource, isCurrent: (
   }
 }
 
-// Watched by its fields: a parent that builds the source afresh on each render
-// does not reload the table. Each source is loaded under a name of its own,
-// dropped when the source changes or the table unmounts.
-watch([() => props.source.bucket, () => props.source.path, () => props.source.format], ([bucket, path, format], _, onCleanup) => {
+// Watched by value: a parent that builds the source afresh on each render
+// does not reload the table. Each load is under a name of its own, dropped
+// when the source or the ceiling changes, the reader retries, or the table
+// unmounts.
+const sourceKey = computed(() => JSON.stringify(props.source))
+/** Bumped by the reader's retry, which loads the source again from the start. */
+const attempt = ref(0)
+watch([sourceKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
   let current = true
   const name = engine.newTableName()
   onCleanup(() => {
@@ -122,7 +170,7 @@ watch([() => props.source.bucket, () => props.source.path, () => props.source.fo
       log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(cause) })
     })
   })
-  void loadSource(name, { bucket, path, format }, () => current)
+  void loadSource(name, JSON.parse(key) as SummaryTableSource, ceiling, () => current)
 }, { immediate: true })
 
 /** The part of `UTable`'s virtualizer read here. */
@@ -147,6 +195,16 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
       icon="i-lucide-circle-alert"
       title="The table could not be loaded"
       :description="error"
+      :actions="[{ label: 'Retry', icon: 'i-lucide-rotate-cw', color: 'neutral', variant: 'outline', onClick: () => { attempt++ } }]"
+    />
+    <UAlert
+      v-else-if="refusal"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-file-warning"
+      title="This file is too large to explore in the browser"
+      :description="`It is ${bytes(refusal.size)}, above this table's ceiling of ${bytes(refusal.ceiling)}. Download it to open it elsewhere.`"
+      :actions="[{ label: 'Download the file', icon: 'i-lucide-download', to: refusal.downloadUrl, external: true, target: '_blank' }]"
     />
     <template v-else>
       <p class="text-sm text-muted" aria-live="polite">

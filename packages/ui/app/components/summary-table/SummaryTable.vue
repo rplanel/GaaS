@@ -7,12 +7,17 @@ import type { SummaryTableSource } from '../../types/summaryTable'
  */
 defineProps<{
   source: SummaryTableSource
+  /**
+   * The largest CSV or TSV source loaded, in bytes: 100 MB by default. A
+   * larger one is refused with its size and a download link.
+   */
+  ceiling?: number
 }>()
 </script>
 
 <template>
   <ClientOnly>
-    <SummaryTableView :source="source" />
+    <SummaryTableView :source="source" :ceiling="ceiling" />
     <template #fallback>
       <p class="text-sm text-muted">
         Loading the table…

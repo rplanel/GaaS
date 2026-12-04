@@ -1,6 +1,6 @@
 import type { AsyncDuckDB } from '@duckdb/duckdb-wasm'
 import type { ArrowQueryRequest, Connector, ConnectorQueryRequest } from '@uwdata/mosaic-core'
-import type { SummaryTableFormat } from '../types/summaryTable'
+import type { SummaryTableColumnType, SummaryTableFormat, SummaryTableLayout } from '../types/summaryTable'
 import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
 import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
 import { isTableRef, loadCSV, loadParquet, walk } from '@uwdata/mosaic-sql'
@@ -17,6 +17,8 @@ import { errorText } from './summaryTable/errorText'
 export interface EngineSource {
   url: string
   format: SummaryTableFormat
+  /** How a CSV or TSV file is laid out, when its header row does not say it. */
+  layout?: SummaryTableLayout
 }
 
 export interface PageEngine {
@@ -168,9 +170,42 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const response = await fetch(source.url)
     if (!response.ok)
       throw new Error(`Download failed: ${response.status} ${response.statusText}`)
-    await duckdb.registerFileBuffer(file, new Uint8Array(await response.arrayBuffer()))
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    // Read before registering: the buffer is transferred to DuckDB's worker.
+    const headerLine = hashHeaderLine(bytes)
+    await duckdb.registerFileBuffer(file, bytes)
     loaded.set(name, { kind: 'TABLE', file })
-    await coordinator.exec(loadCSV(name, file, { delim: source.format === 'tsv' ? '\t' : ',' }))
+    const delim = source.format === 'tsv' ? '\t' : ','
+    if (source.layout)
+      await loadLaidOut(name, file, delim, headerLine, source.layout)
+    else
+      await coordinator.exec(loadCSV(name, file, { delim }))
+  }
+
+  /**
+   * Load a CSV or TSV file with no header row DuckDB can detect: every cell
+   * is read as text, then each column is cast to its type and titled as
+   * `layout` says (see `SummaryTableLayout`).
+   */
+  async function loadLaidOut(name: string, file: string, delim: string, headerLine: string | undefined, layout: SummaryTableLayout) {
+    const staged = `${name}_text`
+    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, delim = ${sqlString(delim)}, header = false, all_varchar = true, skip = ${headerLine ? 1 : 0})`)
+    try {
+      const described = await coordinator.query(`DESCRIBE ${staged}`)
+      const fileColumns = described.toArray().map(column => String(column.column_name))
+      const headerTitles = headerLine?.split(delim).map(title => title.trim())
+      const titles = uniqueTitles(fileColumns.map((_, i) => layout.titles?.[i] || headerTitles?.[i] || `c${i + 1}`))
+      const select = fileColumns.map((column, i) =>
+        `${castTo(sqlIdentifier(column), layout.types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
+      )
+      // Cast from a table, not from `read_csv`: DuckDB 2.0 pushes a cast on
+      // the reader's output down into the reader, `TRY_CAST` included, and
+      // fails on the first cell that does not read as the type.
+      await coordinator.exec(`CREATE TABLE ${name} AS SELECT ${select.join(', ')} FROM ${staged}`)
+    }
+    finally {
+      await coordinator.exec(`DROP TABLE IF EXISTS ${staged}`)
+    }
   }
 
   return {
@@ -179,6 +214,43 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     drop: name => inTurn(name, () => dropNow(name)),
     newTableName: () => `summary_table_${++names}`,
   }
+}
+
+/** The text of a file's first line, without its `#`, when it starts with one. */
+function hashHeaderLine(bytes: Uint8Array): string | undefined {
+  if (bytes[0] !== 0x23)
+    return undefined
+  const end = bytes.indexOf(0x0A)
+  return new TextDecoder().decode(bytes.subarray(1, end === -1 ? bytes.length : end)).replace(/\r$/, '')
+}
+
+/** Titles made distinct, a repeated one taking a `_2`, `_3`, … suffix: they name the table's columns. */
+function uniqueTitles(titles: string[]): string[] {
+  const seen = new Set<string>()
+  return titles.map((title) => {
+    let unique = title
+    for (let n = 2; seen.has(unique.toLowerCase()); n++)
+      unique = `${title}_${n}`
+    seen.add(unique.toLowerCase())
+    return unique
+  })
+}
+
+/** A text cell read as `type`: one that does not read as it is empty (NULL). */
+function castTo(cell: string, type: SummaryTableColumnType) {
+  if (type === 'integer')
+    return `TRY_CAST(${cell} AS BIGINT)`
+  if (type === 'decimal')
+    return `TRY_CAST(${cell} AS DOUBLE)`
+  return cell
+}
+
+function sqlString(value: string) {
+  return `'${value.replaceAll('\'', '\'\'')}'`
+}
+
+function sqlIdentifier(value: string) {
+  return `"${value.replaceAll('"', '""')}"`
 }
 
 /**
