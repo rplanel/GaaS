@@ -147,6 +147,16 @@ async function preaggregatedTables() {
   return result.toArray().map(row => String(row.name))
 }
 
+/**
+ * Wait until a brush of `id` over 100 to 150 px has redrawn the rows' count
+ * and `score`'s coloured layer, each answered from Mosaic's pre-aggregates.
+ */
+async function untilBrushed(w: VueWrapper) {
+  await untilLoaded(w, '65 of 250 rows')
+  const scoreTotal = sum(barHeights(w, 'score', 'total'))
+  await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / scoreTotal).toBeCloseTo(65 / 250, 1), { timeout: 10_000 })
+}
+
 /** The text of every cell of the rendered body rows. */
 function bodyRows(w: VueWrapper) {
   return w.findAll('tbody tr')
@@ -268,6 +278,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
   })
 
   it('leaves a file overtaken mid-download unconnected', async () => {
+    const logged = vi.spyOn(log, 'error')
     let release!: () => void
     downloadHeld = new Promise(resolve => (release = resolve))
     const w = await mountTable('systems.csv')
@@ -278,10 +289,14 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await untilLoaded(w, '3 rows')
 
     expect(bodyRows(w)[0]).toEqual(['1', 'Wadjet', '1.5', 'true'])
-    // The rows, the count and the two histograms (id, score) of the current
-    // file, nothing for the overtaken one.
+    // Nothing queries the overtaken file's table, dropped once loaded: a
+    // query left connected to it fails, and the failure is logged.
     await untilSummarised(w)
-    expect(usePageEngine().coordinator.clients.size).toBe(4)
+    await drag(w, 'id', 0, 100)
+    await untilLoaded(w, '2 of 3 rows')
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
   })
 
   it('shows the new file\'s rows when a loaded table changes source', async () => {
@@ -319,13 +334,13 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await untilLoaded(w)
     expect(await loadedTables()).toHaveLength(1)
     // A brush on id has Mosaic pre-aggregate, into tables of its own, what
-    // it redraws: score's summary and the row count (the rows themselves
-    // cannot be pre-aggregated).
+    // it redraws. How many is Mosaic's business: the test asks only that
+    // some exist, then that none are left (#278 allows this much).
     await untilSummarised(w)
     await point(w, 'id', 'pointerenter', 100)
     await drag(w, 'id', 100, 150)
-    await untilLoaded(w, '65 of 250 rows')
-    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(2), { timeout: 10_000 })
+    await untilBrushed(w)
+    expect(await preaggregatedTables()).not.toEqual([])
     w.unmount()
     wrapper = undefined
 
@@ -583,8 +598,8 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const scoreTotal = barHeights(w, 'score', 'total')
     await point(w, 'id', 'pointerenter', 100)
     await drag(w, 'id', 100, 150)
-    await untilLoaded(w, '65 of 250 rows')
-    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(2), { timeout: 10_000 })
+    await untilBrushed(w)
+    expect(await preaggregatedTables()).not.toEqual([])
     // Gone from under Mosaic, which answers the next move from them still:
     // its queries fail, and it sends the summaries' own in their place.
     await usePageEngine().coordinator.exec('DROP SCHEMA mosaic CASCADE')
@@ -598,6 +613,20 @@ describe('column summaries', { timeout: 30_000 }, () => {
     expect(actions.length).toBeGreaterThan(0)
     expect(new Set(actions)).toEqual(new Set(['summary_table:mosaic_error']))
     logged.mockRestore()
+  })
+
+  it('pre-aggregates for a brush as soon as the pointer is over a histogram', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toEqual([]), { timeout: 10_000 })
+
+    await point(w, 'id', 'pointerenter', 100)
+
+    // Built before any brush, so the first move is answered from them.
+    await vi.waitFor(async () => expect(await preaggregatedTables()).not.toEqual([]), { timeout: 10_000 })
+    expect(w.text()).toContain('250 rows')
+    expect(w.text()).not.toContain('of 250 rows')
   })
 
   it('keeps saying why a column has no summary once its other queries succeed', async () => {
@@ -647,17 +676,19 @@ describe('two summary tables on one page', { timeout: 60_000 }, () => {
     await untilLoaded(other)
     await untilSummarised(brushed)
     await untilSummarised(other)
-    // Both brushed: Mosaic pre-aggregates score's summary and the row count
-    // of each.
+    // Both brushed: Mosaic pre-aggregates what each brush redraws, into
+    // tables of each table's own.
     await point(brushed, 'id', 'pointerenter', 100)
     await drag(brushed, 'id', 100, 150)
-    await untilLoaded(brushed, '65 of 250 rows')
-    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(2), { timeout: 10_000 })
+    await untilBrushed(brushed)
     const brushedTables = (await preaggregatedTables()).sort()
+    expect(brushedTables).not.toEqual([])
     await point(other, 'id', 'pointerenter', 100)
     await drag(other, 'id', 100, 150)
-    await untilLoaded(other, '65 of 250 rows')
-    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(4), { timeout: 10_000 })
+    await untilBrushed(other)
+    const bothTables = await preaggregatedTables()
+    expect(bothTables).toEqual(expect.arrayContaining(brushedTables))
+    expect(bothTables.length).toBeGreaterThan(brushedTables.length)
 
     const logged = vi.spyOn(log, 'error')
     otherPath.value = nextPath
