@@ -435,9 +435,10 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await drag(w, 'id', 125, 175)
     await untilLoaded(w, '61 of 250 rows')
 
-    // Dragged by its left edge, it is resized: 175 to 200 px is ids 221.5 to 253, so 222 to 250.
+    // Dragged by its left edge, it is resized: 175 to 200 px is ids 221.5 to
+    // 253, which covers part of 221's bar, so 221 to 250.
     await drag(w, 'id', 150, 175)
-    await untilLoaded(w, '29 of 250 rows')
+    await untilLoaded(w, '30 of 250 rows')
   })
 
   it('shows a bin\'s range, row count and share of the column on hover', async () => {
@@ -460,6 +461,50 @@ describe('column summaries', { timeout: 30_000 }, () => {
 
     await point(w, 'id', 'pointerleave', 5)
     expect(summaryOf(w, 'id').find('[role="tooltip"]').exists()).toBe(false)
+  })
+
+  // `edges.csv`: ids 1 to 5, a score with a NaN, and a constant 4.2 left blank in row 5.
+  it('leaves NaN out of a column\'s range', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.5 to 2.5'), { timeout: 10_000 })
+  })
+
+  it('brushes a whole integer when the brush lies within its bin', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(barHeights(w, 'id', 'total')).toHaveLength(5), { timeout: 10_000 })
+
+    // Five bins of 40 px, one per id: the third holds 3 alone.
+    await point(w, 'id', 'pointermove', 85)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toBe('3: 1 row, 20 %')
+
+    // 10 to 30 px lies within the bin of id 1.
+    await drag(w, 'id', 10, 30)
+    await untilLoaded(w, '1 of 5 rows')
+  })
+
+  it('brushes a column of one value wherever its single bin is brushed', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(barHeights(w, 'constant', 'total')).toHaveLength(1), { timeout: 10_000 })
+
+    await drag(w, 'constant', 50, 150)
+    await untilLoaded(w, '4 of 5 rows')
+  })
+
+  it('moves a brush narrower than its edges', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    // 100 to 105 px is ids 127 to 133.3.
+    await drag(w, 'id', 100, 105)
+    await untilLoaded(w, '7 of 250 rows')
+
+    // Dragged from its middle, it moves by 50 px: ids 190 to 196.3.
+    await drag(w, 'id', 102.5, 152.5)
+    await untilLoaded(w, '7 of 250 rows')
+    await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('190'), { timeout: 10_000 })
   })
 
   it('clears a brushed range on a click outside it', async () => {

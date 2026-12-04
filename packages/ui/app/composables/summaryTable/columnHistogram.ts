@@ -13,6 +13,8 @@ export const HISTOGRAM_BINS = 18
 /** DuckDB's numeric types, as `DESCRIBE` names them. */
 const NUMERIC_TYPE = /^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|FLOAT|DOUBLE|REAL|DECIMAL\b.*)$/i
 const INTEGER_TYPE = /INT/i
+/** The floating-point types, whose columns can hold NaN and infinities. */
+const FLOATING_TYPE = /^(?:FLOAT|DOUBLE|REAL)$/i
 
 /** Whether a column of this DuckDB type is summarised as numbers. */
 export function isNumbersType(type: string) {
@@ -92,6 +94,9 @@ export function connectColumnHistogram(params: {
 }): ColumnHistogram {
   const { coordinator, table, selection } = params
   const field = column(params.column)
+  // The values the bins are drawn over: NaN and infinities have no place on
+  // the axis (counting them as empty is #283).
+  const valued = FLOATING_TYPE.test(params.type) ? [isNotNull(field), sql`isfinite(${field})`] : [isNotNull(field)]
   const bins = shallowRef<HistogramBins>()
   const total = shallowRef<number[]>([])
   const filtered = shallowRef<number[]>([])
@@ -106,7 +111,7 @@ export function connectColumnHistogram(params: {
   function countsQuery(current: HistogramBins, filter?: FilterExpr | null) {
     return Query.from(table)
       .select({ bin: binOf(field, current), count: count() })
-      .where(isNotNull(field), filter ?? [])
+      .where(...valued, filter ?? [])
       .groupby('bin')
   }
 
@@ -133,7 +138,7 @@ export function connectColumnHistogram(params: {
 
     async #readTotal() {
       const range = await coordinator.query(
-        Query.from(table).select({ min: min(field), max: max(field) }),
+        Query.from(table).select({ min: min(field), max: max(field) }).where(...valued),
       ) as FlechetteTable
       const [row] = range.toArray()
       if (row?.min === null || row?.min === undefined || row.max === null || row.max === undefined)
