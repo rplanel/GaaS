@@ -189,6 +189,16 @@ SPDX-FileCopyrightText = [
 SPDX-License-Identifier = "MIT"
 SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
 
+# DuckDB's Parquet extension, as DuckDB built and signed it (from
+# extensions.duckdb.org/v2.0.0/wasm_eh/), so that a summary table reads
+# Parquet without the browser reaching DuckDB's servers (#281). Refresh it
+# whenever @duckdb/duckdb-wasm's DuckDB version changes.
+[[annotations]]
+path = "packages/ui/public/duckdb-extensions/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2018-2026 Stichting DuckDB Foundation"
+SPDX-License-Identifier = "MIT"
+
 # Template content. The hero background is nuxt-ui-templates/saas's SVG,
 # copied as is; the four wiki pages are nuxt-ui-templates/docs's, edited by
 # GaaS.
