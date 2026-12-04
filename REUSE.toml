@@ -193,7 +193,8 @@ SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
 # extensions.duckdb.org/v2.0.0/wasm_eh/), so that a summary table reads
 # Parquet without the browser reaching DuckDB's servers (#281). Refresh it
 # whenever @duckdb/duckdb-wasm's DuckDB version changes, and re-check this
-# entry when you do.
+# entry and THIRD-PARTY-NOTICES.txt, served beside the extension so that its
+# notices reach every app and npm install that ships it, when you do.
 #
 # The binary is more than DuckDB's own code. DuckDB compiles into the
 # extension (extension/parquet/CMakeLists.txt at source id d54cbbe3df,
