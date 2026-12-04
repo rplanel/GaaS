@@ -1,5 +1,7 @@
 import type { SummaryTableRows } from '../../app/composables/summaryTable/summaryTableRows'
 import { clauseInterval, Selection } from '@uwdata/mosaic-core'
+import { sql } from '@uwdata/mosaic-sql'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { errorText } from '../../app/composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../app/composables/summaryTable/summaryTableRows'
@@ -61,6 +63,30 @@ describe('connectSummaryTableRows', { timeout: 30_000 }, () => {
     await new Promise(resolve => setTimeout(resolve, 200))
 
     expect(ids(rows)).toEqual(Array.from({ length: 2 * ROWS_PAGE_SIZE }, (_, i) => i + 1))
+  })
+})
+
+describe('a failed query', () => {
+  it('reports and logs its error without the query string of a URL in it', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    const selection = Selection.crossfilter()
+    const rows = await connect(selection)
+
+    // A failed range read names the signed URL it read.
+    selection.update({
+      source: {},
+      value: 1,
+      predicate: sql`error('Range request for https://db.example/object/sign/a.parquet?token=secret-jwt failed')`,
+    } as never)
+
+    await vi.waitFor(() => expect(rows.error.value).toBeDefined())
+    expect(rows.error.value!.message).toContain('https://db.example/object/sign/a.parquet?[redacted]')
+    expect(rows.error.value!.message).not.toContain('secret-jwt')
+    expect(logged).toHaveBeenCalled()
+    // Mosaic's own error line included.
+    for (const [entry] of logged.mock.calls)
+      expect(JSON.stringify(entry)).not.toContain('secret-jwt')
+    expect(JSON.stringify(logged.mock.calls[0]![0])).toContain('[redacted]')
   })
 })
 

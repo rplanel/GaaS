@@ -28,6 +28,10 @@ LZ4
   Copyright (c) 2011-2020, Yann Collet
   Licence: BSD-2-Clause
 
+FastPFor (bit-packing functions)
+  (c) Daniel Lemire
+  Licence: Apache-2.0
+
 
 ================================================================================
 MIT

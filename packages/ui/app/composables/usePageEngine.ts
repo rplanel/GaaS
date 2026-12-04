@@ -4,6 +4,8 @@ import type { SummaryTableFormat } from '../types/summaryTable'
 import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
 import { Coordinator, wasmConnector } from '@uwdata/mosaic-core'
 import { loadCSV, loadParquet } from '@uwdata/mosaic-sql'
+import { log } from 'evlog/client'
+import { errorText } from './summaryTable/errorText'
 
 /**
  * The page engine of summary tables (ADR 0011): one DuckDB-WASM and one Mosaic
@@ -67,8 +69,29 @@ function retryingBoot(): () => Promise<AsyncDuckDB> {
   })
 }
 
+/**
+ * Mosaic's own logging, which defaults to `console`: its errors go to evlog,
+ * with the query string of any URL taken off (a failed range read names the
+ * signed URL it read), and its debug output is dropped.
+ */
+function ignore() {}
+const mosaicLogger = {
+  error: (...args: unknown[]) => log.error({
+    action: 'summary_table:mosaic_error',
+    tag: 'usePageEngine',
+    error: args.map(errorText).join(' '),
+  }),
+  warn: ignore,
+  info: ignore,
+  log: ignore,
+  debug: ignore,
+  group: ignore,
+  groupCollapsed: ignore,
+  groupEnd: ignore,
+}
+
 function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
-  const coordinator = new Coordinator(bootingConnector(db))
+  const coordinator = new Coordinator(bootingConnector(db), { logger: mosaicLogger })
   /** What each loaded name is in DuckDB, and the file registered for it. */
   const loaded = new Map<string, { kind: 'TABLE' | 'VIEW', file: string }>()
   /** The last load or drop of each name: operations on one name run in turn. */
@@ -163,11 +186,18 @@ async function bootDuckDB(extensions: string): Promise<AsyncDuckDB> {
     import('@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url'),
   ])
   const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(workerUrl))
-  await db.instantiate(wasmUrl)
-  // This build forces whole-file HTTP reads by default, which would download
-  // a Parquet source rather than read it by range requests.
-  await db.open({ filesystem: { forceFullHTTPReads: false } })
-  await setExtensionRepository(db, extensions)
+  try {
+    await db.instantiate(wasmUrl)
+    // This build forces whole-file HTTP reads by default, which would download
+    // a Parquet source rather than read it by range requests.
+    await db.open({ filesystem: { forceFullHTTPReads: false } })
+    await setExtensionRepository(db, extensions)
+  }
+  catch (cause) {
+    // The next use boots again: this worker, and the heap it may hold, goes.
+    await db.terminate().catch(() => {})
+    throw cause
+  }
   return db
 }
 

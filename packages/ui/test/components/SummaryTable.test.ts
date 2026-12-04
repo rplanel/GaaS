@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
@@ -251,12 +252,32 @@ describe('summaryTable', { timeout: 30_000 }, () => {
   })
 
   it('says why when Storage refuses to sign, without the URL\'s token', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
     signingRefusal = 'Cannot reach http://storage.test/object/sign/x?token=secret-jwt'
     const w = await mountTable('systems.csv')
 
     await vi.waitFor(() => expect(w.text()).toContain('The table could not be loaded'))
     expect(w.text()).toContain('Cannot reach http://storage.test/object/sign/x?[redacted]')
     expect(w.text()).not.toContain('secret-jwt')
+    expect(logged).toHaveBeenCalledOnce()
+    expect(logged.mock.calls[0]![0]).toMatchObject({
+      action: 'summary_table:load_failed',
+      error: 'Cannot reach http://storage.test/object/sign/x?[redacted]',
+    })
+    logged.mockRestore()
+  })
+
+  it('shows the new file when an overtaken load fails', async () => {
+    let release!: () => void
+    downloadHeld = new Promise(resolve => (release = resolve))
+    const w = await mountTable('missing.csv')
+    await vi.waitFor(() => expect(downloads).toEqual([signedUrl('missing.csv')]))
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'others.csv' } })
+    downloadHeld = undefined
+    release()
+    await untilLoaded(w, '3 rows')
+
+    expect(w.text()).not.toContain('could not be loaded')
   })
 
   it('says why when the download fails', async () => {

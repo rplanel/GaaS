@@ -205,12 +205,15 @@ SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
 #   neither NOTICE, nor any other);
 # - Snappy: BSD-3-Clause, Google Inc.;
 # - Brotli: MIT, the Brotli Authors;
-# - LZ4: BSD-2-Clause, Yann Collet.
+# - LZ4: BSD-2-Clause, Yann Collet;
+# - FastPFor's bit-packing functions, inlined from fastpforlib's headers:
+#   Apache-2.0, Daniel Lemire (the headers give no year).
 # The wasm defines their symbols (duckdb_apache::thrift, duckdb_parquet,
-# duckdb_snappy, duckdb_brotli) or, for LZ4, whose functions are hidden,
+# duckdb_snappy, duckdb_brotli, duckdb_fastpforlib::fastpack and
+# fastunpack) or, for LZ4, whose functions are hidden,
 # holds its inc32table and dec64table, which the core module does not.
-# zstd, miniz, yyjson, fastpforlib and mbedtls are linked against but
-# imported from duckdb-wasm's core module, so are not in this file.
+# zstd, miniz, yyjson and mbedtls are linked against but imported from
+# duckdb-wasm's core module, so are not in this file.
 [[annotations]]
 path = "packages/ui/public/duckdb-extensions/**"
 precedence = "override"
@@ -221,6 +224,7 @@ SPDX-FileCopyrightText = [
   "2011 Google Inc. (Snappy)",
   "2009, 2010, 2013-2016 the Brotli Authors",
   "2011-2020 Yann Collet (LZ4)",
+  "Daniel Lemire (FastPFor)",
 ]
 SPDX-License-Identifier = "MIT AND Apache-2.0 AND BSD-3-Clause AND BSD-2-Clause"
 
