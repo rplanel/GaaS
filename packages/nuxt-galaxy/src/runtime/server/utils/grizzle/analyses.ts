@@ -32,6 +32,23 @@ export interface GalaxyWorkflowToRun {
   readonly revision: number
 }
 
+/**
+ * The dataset an input step of an analysis is given: the Galaxy dataset the
+ * invocation names, and the row GaaS stores it in, which the analysis input
+ * is recorded against.
+ *
+ * The row stays on this side. Galaxy is sent `{ id, src }` alone: from 25.0
+ * its `DataRequestHda` is a strict model, and 26.1 refuses an invocation
+ * whose dataset input carries any other key (#293).
+ */
+export interface AnalysisInputDataset {
+  readonly galaxyId: string
+  readonly datasetId: number
+}
+
+/** The datasets an analysis is started with, by input step. */
+export type AnalysisInputDatasets = Record<string, AnalysisInputDataset>
+
 export function runAnalysis(
   analysisName: string,
   galaxyHistoryId: string,
@@ -39,7 +56,7 @@ export function runAnalysis(
   historyId: number,
   workflowId: number,
   ownerId: string,
-  inputs: GalaxyWorkflowInput,
+  inputs: AnalysisInputDatasets,
   parameters: GalaxyWorkflowParameters,
   // stored on the row as the request sent it — copying an analysis reads it
   // back — so it is typed by what a request may send, not by `blendtype`'s
@@ -49,10 +66,13 @@ export function runAnalysis(
 
 ) {
   return Effect.gen(function* () {
+    const galaxyInputs: GalaxyWorkflowInput = Object.fromEntries(
+      Object.entries(inputs).map(([step, { galaxyId }]) => [step, { id: galaxyId, src: 'hda' }]),
+    )
     const galaxyInvocation = yield* bt.invokeWorkflowEffect(
       galaxyHistoryId,
       workflow.galaxyId,
-      inputs,
+      galaxyInputs,
       parameters,
       workflow.revision,
     )
@@ -88,20 +108,18 @@ export function runAnalysis(
     const { insertedId: insertedAnalysisId } = yield* insertAnalysis(newAnalysis, workflowSnapshot)
     results.id = insertedAnalysisId
     const analysisInputs = yield* Effect.all(
-      Object.entries(inputs).map(([_step, { dbid, id: galaxyDatasetId }]) => {
+      Object.values(inputs).map(({ galaxyId: galaxyDatasetId, datasetId }) => {
         return Effect.gen(function* () {
-          if (dbid) {
-            const dataset = yield* bt.getDatasetEffect(galaxyDatasetId, galaxyHistoryId)
-            // The metadata first, as the sync writes it before the state: an
-            // input is never recorded `ok` over a dataset row that lacks it
-            // (#291).
-            yield* updateInputDatasetMetadataEffect(dbid, dataset)
-            return yield* insertAnalysisInputEffect(
-              insertedAnalysisId,
-              dbid,
-              dataset.state,
-            )
-          }
+          const dataset = yield* bt.getDatasetEffect(galaxyDatasetId, galaxyHistoryId)
+          // The metadata first, as the sync writes it before the state: an
+          // input is never recorded `ok` over a dataset row that lacks it
+          // (#291).
+          yield* updateInputDatasetMetadataEffect(datasetId, dataset)
+          return yield* insertAnalysisInputEffect(
+            insertedAnalysisId,
+            datasetId,
+            dataset.state,
+          )
         })
       }),
     )
