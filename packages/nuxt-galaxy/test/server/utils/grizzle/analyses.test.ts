@@ -197,6 +197,49 @@ describe('runAnalysis: the inputs', () => {
     }
   })
 
+  // `runAnalysis` builds the Galaxy inputs from the map rather than passing
+  // them through, so it is what keeps each one on its step (R2) and records
+  // every input, not the first (R3). The steps skip a number, as they do when
+  // a parameter input sits between two dataset inputs.
+  it('keeps each input on its step and records one input row per input', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const galaxy = createBodyRecordingGalaxyLayer(url => url.includes('contents/gd-') ? okTabular : mockGalaxyInvocation)
+
+    const exit = await runAnalysis(
+      'Test Analysis',
+      'galaxy-history-1',
+      { galaxyId: 'galaxy-wf-1', revision: 3 },
+      1,
+      1,
+      'owner-uuid-1',
+      { 1: { galaxyId: 'gd-a', datasetId: 9 }, 3: { galaxyId: 'gd-b', datasetId: 12 } },
+      {},
+      {},
+    ).pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxy.layer),
+      Effect.runPromiseExit,
+    )
+    expectSuccess(exit, () => {})
+
+    const invocation = galaxy.requests.find(request => request.url === 'api/workflows/galaxy-wf-1/invocations')
+    expect(invocation?.body?.inputs).toEqual({
+      1: { id: 'gd-a', src: 'hda' },
+      3: { id: 'gd-b', src: 'hda' },
+    })
+    const inputRows = drizzle.mock.insert.mock.calls
+      .map((call: unknown[], index: number) => call[0] === analysisInputs
+        ? drizzle.mock.insert.mock.results[index]?.value.values.mock.calls[0]?.[0]
+        : undefined)
+      .filter((values: unknown) => values !== undefined)
+    expect(inputRows).toEqual(expect.arrayContaining([
+      { analysisId: 1, datasetId: 9, state: 'ok' },
+      { analysisId: 1, datasetId: 12, state: 'ok' },
+    ]))
+    expect(inputRows).toHaveLength(2)
+  })
+
   /** The insert of the input row, among the analysis's and its monitoring record's. */
   function inputInsert(drizzle: ReturnType<typeof createMockDrizzle>) {
     const index = drizzle.mock.insert.mock.calls.findIndex((call: unknown[]) => call[0] === analysisInputs)
