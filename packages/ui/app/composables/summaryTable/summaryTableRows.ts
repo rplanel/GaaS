@@ -5,6 +5,7 @@ import { MosaicClient } from '@uwdata/mosaic-core'
 import { count, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { ref, shallowRef } from 'vue'
+import { isRetriedByMosaic } from '../usePageEngine'
 import { errorText } from './errorText'
 
 /** Rows fetched per query as the reader scrolls. */
@@ -144,8 +145,10 @@ export function connectSummaryTableRows(params: {
       return this
     }
 
+    // A failed pre-aggregated query is followed by the standard one.
     override queryError(cause: Error) {
-      fail(cause)
+      if (!isRetriedByMosaic(coordinator, cause))
+        fail(cause)
       return this
     }
   }

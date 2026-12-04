@@ -5,6 +5,7 @@ import { clauseInterval, MosaicClient } from '@uwdata/mosaic-core'
 import { column, count, float64, floor, isBetween, isNotNull, literal, max, min, mul, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { ref, shallowRef } from 'vue'
+import { isRetriedByMosaic } from '../usePageEngine'
 import { errorText } from './errorText'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
@@ -179,8 +180,10 @@ export function connectColumnHistogram(params: {
       return this
     }
 
+    // A failed pre-aggregated query is followed by the standard one.
     override queryError(cause: Error) {
-      fail(cause)
+      if (!isRetriedByMosaic(coordinator, cause))
+        fail(cause)
       return this
     }
 

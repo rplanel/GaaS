@@ -573,4 +573,82 @@ describe('column summaries', { timeout: 30_000 }, () => {
     expect(w.text()).toContain('250 rows')
     await vi.waitFor(() => expect(barHeights(w, 'score', 'filtered')).toEqual(scoreTotal), { timeout: 10_000 })
   })
+
+  it('counts a failed pre-aggregated query as no failure of the table\'s, since Mosaic asks again', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const scoreTotal = barHeights(w, 'score', 'total')
+    await point(w, 'id', 'pointerenter', 100)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(2), { timeout: 10_000 })
+    // Gone from under Mosaic, which answers the next move from them still:
+    // its queries fail, and it sends the summaries' own in their place.
+    await usePageEngine().coordinator.exec('DROP SCHEMA mosaic CASCADE')
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+
+    await drag(w, 'id', 125, 175)
+
+    await untilLoaded(w, '61 of 250 rows')
+    await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / sum(scoreTotal)).toBeCloseTo(61 / 250, 1), { timeout: 10_000 })
+    const actions = logged.mock.calls.map(([event]) => (event as { action?: string }).action)
+    expect(actions.length).toBeGreaterThan(0)
+    expect(new Set(actions)).toEqual(new Set(['summary_table:mosaic_error']))
+    logged.mockRestore()
+  })
+})
+
+// Two summary tables share the page's engine: the second, over `systems.tsv`
+// (the same rows as `systems.csv`), goes away or changes source while the
+// first is brushed.
+describe('two summary tables on one page', { timeout: 60_000 }, () => {
+  async function mountPage() {
+    const otherPath = ref<string>()
+    otherPath.value = 'systems.tsv'
+    const Page = defineComponent(() => () => h('div', [
+      h(SummaryTable, { source: { bucket: 'analysis_files', path: 'systems.csv' } }),
+      otherPath.value ? h(SummaryTable, { source: { bucket: 'analysis_files', path: otherPath.value } }) : null,
+    ]))
+    wrapper = await mountSuspended(Page)
+    const [brushed, other] = wrapper.findAllComponents(SummaryTable)
+    return { brushed: brushed!, other: other!, otherPath }
+  }
+
+  it.each([
+    ['unmounts', undefined],
+    ['changes source', 'others.csv'],
+  ])('keeps the brush of one table when the other %s', async (_, nextPath) => {
+    const { brushed, other, otherPath } = await mountPage()
+    await untilLoaded(brushed)
+    await untilLoaded(other)
+    await untilSummarised(brushed)
+    await untilSummarised(other)
+    // Both brushed: Mosaic pre-aggregates score's summary and the row count
+    // of each.
+    await point(brushed, 'id', 'pointerenter', 100)
+    await drag(brushed, 'id', 100, 150)
+    await untilLoaded(brushed, '65 of 250 rows')
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(2), { timeout: 10_000 })
+    const brushedTables = (await preaggregatedTables()).sort()
+    await point(other, 'id', 'pointerenter', 100)
+    await drag(other, 'id', 100, 150)
+    await untilLoaded(other, '65 of 250 rows')
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(4), { timeout: 10_000 })
+
+    const logged = vi.spyOn(log, 'error')
+    otherPath.value = nextPath
+    if (nextPath)
+      await untilLoaded(other, '3 rows')
+
+    // The other table's pre-aggregates go with it; the brushed table keeps
+    // its own, so its next move is answered from them and not rebuilt.
+    await vi.waitFor(async () => expect((await preaggregatedTables()).sort()).toEqual(brushedTables), { timeout: 10_000 })
+    // Moved from 100 to 150 px to 150 to 200 px: ids 190 to 250.
+    await drag(brushed, 'id', 125, 175)
+    await untilLoaded(brushed, '61 of 250 rows')
+    expect((await preaggregatedTables()).sort()).toEqual(brushedTables)
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
 })
