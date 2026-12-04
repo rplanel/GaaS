@@ -83,6 +83,18 @@ vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(functi
   return 0
 })
 
+/**
+ * A histogram is drawn in a 200-unit-wide SVG. Lay each one out 200 px wide
+ * from the left edge, so a pointer's `clientX` is its position in the chart.
+ */
+const HISTOGRAM_WIDTH = 200
+const layOut = Element.prototype.getBoundingClientRect
+vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+  if (this.tagName.toLowerCase() === 'svg')
+    return DOMRect.fromRect({ x: 0, y: 0, width: HISTOGRAM_WIDTH, height: 48 })
+  return layOut.call(this)
+})
+
 beforeAll(async () => {
   // Parquet is registered by URL and read in place: the Node worker answers
   // the signed URL from the local file.
@@ -126,6 +138,49 @@ function bodyRows(w: VueWrapper) {
     .filter(cells => cells.length > 1)
 }
 
+/** The title of every column, as its header shows it. */
+function columnTitles(w: VueWrapper) {
+  return w.findAll('thead th').map(th => th.find('span').text())
+}
+
+/** The column summary in the header of `column`, if it has one. */
+function summaryOf(w: VueWrapper, column: string) {
+  const index = columnTitles(w).indexOf(column)
+  expect(index).toBeGreaterThanOrEqual(0)
+  return w.findAll('thead th')[index]!.find('figure')
+}
+
+/** The height of each bar of one layer of a histogram: its column's total, or the rows the filters leave. */
+function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered') {
+  return summaryOf(w, column).findAll(`[data-layer="${layer}"] rect`).map(rect => Number(rect.attributes('height')))
+}
+
+function sum(values: number[]) {
+  return values.reduce((a, b) => a + b, 0)
+}
+
+/** Send a pointer event to the histogram of `column`, `x` px from its left edge. */
+async function point(w: VueWrapper, column: string, type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointerleave', x: number) {
+  summaryOf(w, column).find('svg').element.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
+  await nextTick()
+}
+
+/** Drag across the histogram of `column` from `from` to `to` px. */
+async function drag(w: VueWrapper, column: string, from: number, to: number) {
+  await point(w, column, 'pointerdown', from)
+  await point(w, column, 'pointermove', (from + to) / 2)
+  await point(w, column, 'pointermove', to)
+  await point(w, column, 'pointerup', to)
+}
+
+/** Wait until the histograms have drawn both their layers. */
+async function untilSummarised(w: VueWrapper) {
+  await vi.waitFor(() => {
+    expect(barHeights(w, 'id', 'total').length).toBeGreaterThan(0)
+    expect(barHeights(w, 'score', 'filtered').length).toBeGreaterThan(0)
+  }, { timeout: 15_000 })
+}
+
 async function untilLoaded(w: VueWrapper, rowCount = '250 rows') {
   await vi.waitFor(() => {
     expect(w.text()).toContain(rowCount)
@@ -139,7 +194,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
 
-    expect(w.findAll('thead th').map(th => th.text())).toEqual(['id', 'system', 'score', 'complete'])
+    expect(columnTitles(w)).toEqual(['id', 'system', 'score', 'complete'])
     expect(bodyRows(w).slice(0, 3)).toEqual([
       ['1', 'Gabija', '7.3', 'false'],
       ['2', 'Zorya', '14.6', 'false'],
@@ -152,7 +207,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.tsv')
     await untilLoaded(w)
 
-    expect(w.findAll('thead th').map(th => th.text())).toEqual(['id', 'system', 'score', 'complete'])
+    expect(columnTitles(w)).toEqual(['id', 'system', 'score', 'complete'])
     expect(bodyRows(w)[0]).toEqual(['1', 'Gabija', '7.3', 'false'])
     expect(downloads).toEqual([signedUrl('systems.tsv')])
   })
@@ -161,7 +216,7 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.parquet')
     await untilLoaded(w)
 
-    expect(w.findAll('thead th').map(th => th.text())).toEqual(['id', 'system', 'score', 'complete'])
+    expect(columnTitles(w)).toEqual(['id', 'system', 'score', 'complete'])
     expect(bodyRows(w).slice(0, 3)).toEqual([
       ['1', 'Gabija', '7.3', 'false'],
       ['2', 'Zorya', '14.6', 'false'],
@@ -207,8 +262,10 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await untilLoaded(w, '3 rows')
 
     expect(bodyRows(w)[0]).toEqual(['1', 'Wadjet', '1.5', 'true'])
-    // The rows and the count of the current file, nothing for the overtaken one.
-    expect(usePageEngine().coordinator.clients.size).toBe(2)
+    // The rows, the count and the two histograms (id, score) of the current
+    // file, nothing for the overtaken one.
+    await untilSummarised(w)
+    expect(usePageEngine().coordinator.clients.size).toBe(4)
   })
 
   it('shows the new file\'s rows when a loaded table changes source', async () => {
@@ -315,3 +372,109 @@ async function scrollToRow(w: VueWrapper, index: number) {
   root.dispatchEvent(new Event('scroll'))
   await nextTick()
 }
+
+// `id` runs from 1 to 250: 18 bins of 14 ids span 1 to 253, so a pixel of the
+// 200 px chart is 1.26 ids, and x px is id 1 + 1.26x (x = 100 is id 127, 150 is
+// 190). `score` runs from 0.1 to 99.4 and is not ordered by id.
+describe('column summaries', { timeout: 30_000 }, () => {
+  it('draws a histogram captioned with its range over each column of numbers, and none over text', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+
+    expect(summaryOf(w, 'id').find('figcaption').text()).toBe('1 to 250')
+    expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.1 to 99.4')
+    expect(summaryOf(w, 'system').exists()).toBe(false)
+    expect(summaryOf(w, 'complete').exists()).toBe(false)
+    // Unfiltered, the coloured layer covers the grey total exactly.
+    expect(barHeights(w, 'score', 'filtered')).toEqual(barHeights(w, 'score', 'total'))
+  })
+
+  it('narrows the other columns\' coloured layer to a brushed range, never its own', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const idTotal = barHeights(w, 'id', 'total')
+    const scoreTotal = barHeights(w, 'score', 'total')
+
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '64 of 250 rows')
+
+    // 64 of 250 rows are left, so the coloured layer holds about a quarter of
+    // the total. Waited for: the drag passed through a narrower range first.
+    await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / sum(scoreTotal)).toBeCloseTo(64 / 250, 1), { timeout: 10_000 })
+    expect(barHeights(w, 'score', 'total')).toEqual(scoreTotal)
+    expect(barHeights(w, 'id', 'total')).toEqual(idTotal)
+    expect(barHeights(w, 'id', 'filtered')).toEqual(idTotal)
+  })
+
+  it('narrows the rows and their count to a brushed range', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+
+    await drag(w, 'id', 100, 150)
+
+    await untilLoaded(w, '64 of 250 rows')
+    const ids = () => bodyRows(w).map(cells => Number(cells[0]))
+    expect(ids()[0]).toBe(127)
+    await scrollToRow(w, 60)
+    await vi.waitFor(() => expect(ids()).toContain(190))
+    expect(Math.min(...ids())).toBeGreaterThanOrEqual(127)
+    expect(Math.max(...ids())).toBe(190)
+  })
+
+  it('moves and resizes a brushed range', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '64 of 250 rows')
+
+    // Dragged from inside, the range moves: 150 to 200 px is ids 190 to 250.
+    await drag(w, 'id', 125, 175)
+    await untilLoaded(w, '61 of 250 rows')
+
+    // Dragged by its left edge, it is resized: 175 to 200 px is ids 221.5 to 253, so 222 to 250.
+    await drag(w, 'id', 150, 175)
+    await untilLoaded(w, '29 of 250 rows')
+  })
+
+  it('shows a bin\'s range, row count and share of the column on hover', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+
+    // The first bin holds ids 1 to 14.
+    await point(w, 'id', 'pointermove', 5)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toBe('1 to 14: 14 rows, 5.6 %')
+    // A column of decimals is cut in 18 bins of (99.4 - 0.1) / 18, about 5.52.
+    await point(w, 'score', 'pointermove', 5)
+    expect(summaryOf(w, 'score').find('[role="tooltip"]').text()).toBe('0.1 to 5.62: 14 rows, 5.6 %')
+
+    // With a filter on another column, the readout counts the rows it leaves.
+    await drag(w, 'score', 0, 100)
+    await vi.waitFor(() => expect(w.text()).toMatch(/\d+ of 250 rows/), { timeout: 10_000 })
+    await point(w, 'id', 'pointermove', 5)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toMatch(/^1 to 14: \d+ of 14 rows, \d+(\.\d)? %$/)
+
+    await point(w, 'id', 'pointerleave', 5)
+    expect(summaryOf(w, 'id').find('[role="tooltip"]').exists()).toBe(false)
+  })
+
+  it('clears a brushed range on a click outside it', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const scoreTotal = barHeights(w, 'score', 'total')
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '64 of 250 rows')
+
+    await point(w, 'id', 'pointerdown', 20)
+    await point(w, 'id', 'pointerup', 20)
+
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(w.text()).toContain('250 rows')
+    await vi.waitFor(() => expect(barHeights(w, 'score', 'filtered')).toEqual(scoreTotal), { timeout: 10_000 })
+  })
+})

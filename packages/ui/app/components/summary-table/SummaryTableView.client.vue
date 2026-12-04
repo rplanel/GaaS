@@ -4,14 +4,17 @@ import type { SummaryTableRow, SummaryTableRows } from '../../composables/summar
 import type { SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
+import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { usePageEngine } from '../../composables/usePageEngine'
+import SummaryTableHistogram from './SummaryTableHistogram.vue'
 
 /**
  * The summary table itself, in the browser only (`SummaryTable` wraps it):
  * the source is loaded into the page engine, and its rows are fetched a page
- * at a time as the reader scrolls.
+ * at a time as the reader scrolls. Each column of numbers carries a histogram
+ * in its header, and brushing one filters the rows and every other histogram.
  */
 const props = defineProps<{
   source: SummaryTableSource
@@ -31,19 +34,26 @@ const loadError = ref<string>()
 const columns = computed(() => tableRows.value?.columns.value ?? [])
 const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
+const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
 const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
 
-const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(name => ({
+const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(({ name, type }) => ({
   id: name,
-  header: name,
+  header: () => h('div', { class: 'flex flex-col gap-1' }, [
+    h('span', name),
+    isNumbersType(type)
+      ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName, column: name, type, selection })
+      : null,
+  ]),
   accessorFn: row => row[name],
   cell: ({ getValue }) => display(getValue()),
 })))
 
 const rowCount = computed(() => {
-  if (total.value === undefined)
+  if (total.value === undefined || rowsInTable.value === undefined)
     return undefined
-  return `${total.value.toLocaleString('en')} ${total.value === 1 ? 'row' : 'rows'}`
+  const all = `${rowsInTable.value.toLocaleString('en')} ${rowsInTable.value === 1 ? 'row' : 'rows'}`
+  return total.value === rowsInTable.value ? all : `${total.value.toLocaleString('en')} of ${all}`
 })
 
 function display(value: unknown) {

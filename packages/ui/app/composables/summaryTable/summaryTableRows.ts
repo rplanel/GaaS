@@ -12,18 +12,27 @@ export const ROWS_PAGE_SIZE = 100
 
 export type SummaryTableRow = Record<string, unknown>
 
+/** A column of a loaded table. */
+export interface SummaryTableColumn {
+  name: string
+  /** Its DuckDB type, as `DESCRIBE` names it. */
+  type: string
+}
+
 /** The part of a Mosaic query result, a Flechette table, read here. */
 interface FlechetteTable {
   toArray: () => SummaryTableRow[]
 }
 
 export interface SummaryTableRows {
-  /** The table's column names, in table order. */
-  columns: ShallowRef<string[]>
+  /** The table's columns, in table order. */
+  columns: ShallowRef<SummaryTableColumn[]>
   /** The rows fetched so far, from the first one on. */
   rows: ShallowRef<SummaryTableRow[]>
   /** How many rows the filters leave, once counted. */
   total: Ref<number | undefined>
+  /** How many rows the table has, once counted. */
+  rowsInTable: Ref<number | undefined>
   error: Ref<Error | undefined>
   /** Fetch the next page of rows, unless one is on its way or none is left. */
   loadMore: () => void
@@ -41,9 +50,10 @@ export function connectSummaryTableRows(params: {
   selection: Selection
 }): SummaryTableRows {
   const { coordinator, table, selection } = params
-  const columns = shallowRef<string[]>([])
+  const columns = shallowRef<SummaryTableColumn[]>([])
   const rows = shallowRef<SummaryTableRow[]>([])
   const total = ref<number>()
+  const rowsInTable = ref<number>()
   const error = ref<Error>()
 
   function fail(cause: Error) {
@@ -66,7 +76,7 @@ export function connectSummaryTableRows(params: {
 
     override async prepare() {
       const described = await coordinator.query(`DESCRIBE ${table}`) as FlechetteTable
-      columns.value = described.toArray().map(column => String(column.column_name))
+      columns.value = described.toArray().map(column => ({ name: String(column.column_name), type: String(column.column_type) }))
     }
 
     // Every query Mosaic sends comes from here, including the one it sends on
@@ -105,6 +115,26 @@ export function connectSummaryTableRows(params: {
   }
 
   class CountClient extends MosaicClient {
+    destroyed = false
+
+    // Mosaic does not catch a failed `prepare()`; one that fails once the
+    // table is gone has nothing to tell anyone.
+    override async prepare() {
+      try {
+        const counted = await coordinator.query(Query.from(table).select({ count: count() })) as FlechetteTable
+        rowsInTable.value = Number(counted.toArray()[0]?.count ?? 0)
+      }
+      catch (cause) {
+        if (!this.destroyed)
+          fail(cause as Error)
+      }
+    }
+
+    override destroy() {
+      this.destroyed = true
+      super.destroy()
+    }
+
     override query(filter?: FilterExpr | null) {
       return Query.from(table).select({ count: count() }).where(filter ?? [])
     }
@@ -129,6 +159,7 @@ export function connectSummaryTableRows(params: {
     columns,
     rows,
     total,
+    rowsInTable,
     error,
     loadMore: () => rowsClient.loadMore(),
     destroy: () => {
