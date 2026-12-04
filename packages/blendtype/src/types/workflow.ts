@@ -10,7 +10,6 @@ export type GalaxyWorkflowInput = Record<
     id: string
     src: SrcInput
     uuid?: string
-    dbid?: number
   }
 >
 
