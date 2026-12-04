@@ -186,6 +186,28 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
     expect(titles(w)).toEqual(['name', 'size'])
     expect(bodyRows(w)[0]).toEqual(['Gabija', '12'])
   })
+
+  // Galaxy's csv and tsv datatypes take their column names from a first line
+  // with no `#`, and record that line as a comment (`BaseCSV.set_meta`, 26.1).
+  it('skips a csv dataset\'s header row, which Galaxy named the columns from', async () => {
+    const w = await mountDataset(dataset('others.csv', {
+      extension: 'csv',
+      column_types: ['int', 'str', 'float', 'str'],
+      column_names: ['id', 'system', 'score', 'complete'],
+    }))
+    await untilLoaded(w, '3 rows')
+
+    expect(titles(w)).toEqual(['id', 'system', 'score', 'complete'])
+    expect(bodyRows(w)[0]).toEqual(['1', 'Wadjet', '1.5', 'true'])
+  })
+
+  it('reads a csv dataset Galaxy found no header in from its first line', async () => {
+    const w = await mountDataset(dataset('others.csv', { extension: 'csv', column_names: [] }))
+    await untilLoaded(w, '4 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2', 'c3', 'c4'])
+    expect(bodyRows(w)[0]).toEqual(['id', 'system', 'score', 'complete'])
+  })
 })
 
 describe('a failed load', { timeout: 30_000 }, () => {

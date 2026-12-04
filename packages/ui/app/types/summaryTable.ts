@@ -18,12 +18,14 @@ export type SummaryTableColumnType = 'integer' | 'decimal' | 'text'
  * How a CSV or TSV source is laid out, when its file does not say it in a
  * header row DuckDB can detect, as a Galaxy tabular dataset does not.
  *
- * With a layout, the file is read with no header row. A first line starting
- * with `#` is a header line: it is never loaded as a row, and it names the
- * columns `titles` leaves unnamed. A column named by neither is `c1`, `c2`, …
- * by position.
+ * With a layout, the file is read with no header row unless `headerRow`
+ * says it has one. A first line starting with `#` is a header line: it is
+ * never loaded as a row, and it names the columns `titles` leaves unnamed. A
+ * column named by neither is `c1`, `c2`, … by position.
  */
 export interface SummaryTableLayout {
+  /** Whether the first line is a header row, with or without `#`: it is never loaded as a row. */
+  headerRow?: boolean
   /** The title of each column, by position. */
   titles?: string[]
   /** The type of each column, by position; a column with none is text. */

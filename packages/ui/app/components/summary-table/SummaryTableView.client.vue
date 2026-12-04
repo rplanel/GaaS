@@ -67,7 +67,7 @@ function display(value: unknown) {
 }
 
 /** A size in bytes, in decimal units, as the ceiling is set: 10⁸ bytes is 100 MB. */
-function bytes(size: number) {
+function formatBytes(size: number) {
   const units = ['B', 'kB', 'MB', 'GB', 'TB']
   let unit = 0
   while (size >= 1000 && unit < units.length - 1) {
@@ -203,7 +203,7 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
       variant="subtle"
       icon="i-lucide-file-warning"
       title="This file is too large to explore in the browser"
-      :description="`It is ${bytes(refusal.size)}, above this table's ceiling of ${bytes(refusal.ceiling)}. Download it to open it elsewhere.`"
+      :description="`It is ${formatBytes(refusal.size)}, above this table's ceiling of ${formatBytes(refusal.ceiling)}. Download it to open it elsewhere.`"
       :actions="[{ label: 'Download the file', icon: 'i-lucide-download', to: refusal.downloadUrl, external: true, target: '_blank' }]"
     />
     <template v-else>

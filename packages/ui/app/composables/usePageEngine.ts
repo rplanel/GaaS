@@ -189,7 +189,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    */
   async function loadLaidOut(name: string, file: string, delim: string, headerLine: string | undefined, layout: SummaryTableLayout) {
     const staged = `${name}_text`
-    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, delim = ${sqlString(delim)}, header = false, all_varchar = true, skip = ${headerLine ? 1 : 0})`)
+    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, delim = ${sqlString(delim)}, header = false, all_varchar = true, skip = ${headerLine || layout.headerRow ? 1 : 0})`)
     try {
       const described = await coordinator.query(`DESCRIBE ${staged}`)
       const fileColumns = described.toArray().map(column => String(column.column_name))

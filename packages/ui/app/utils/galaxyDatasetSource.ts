@@ -23,6 +23,8 @@ interface DatasetMetadata {
  *   column Galaxy gave no type is text.
  * - A column's title comes from Galaxy's `column_names`, else from the file's
  *   `#` header line, else it is `c1`, `c2`, … (see `SummaryTableLayout`).
+ * - A `csv` or `tsv` dataset Galaxy found column names for has them on a
+ *   first line with no `#`, which is a header row (`BaseCSV.set_meta`).
  *
  * Galaxy sends `[]` for a tabular dataset with no types or names set, which
  * reads as none. A Parquet file carries its own schema, so it gets no layout.
@@ -32,13 +34,15 @@ export function galaxyDatasetSource(dataset: DatasetRow): SummaryTableSource {
     throw new Error(`Dataset ${dataset.dataset_name} has no stored copy to read`)
   const metadata = (dataset.galaxy_metadata ?? {}) as DatasetMetadata
   const format = formatOf(metadata.extension)
+  const titles = metadata.column_names?.length ? metadata.column_names : undefined
   const source: SummaryTableSource = { bucket: DATASETS_BUCKET, path: dataset.storage_path, format }
   if (format === 'parquet')
     return source
   return {
     ...source,
     layout: {
-      titles: metadata.column_names?.length ? metadata.column_names : undefined,
+      titles,
+      headerRow: !!titles && (metadata.extension === 'csv' || metadata.extension === 'tsv'),
       types: metadata.column_types?.length ? metadata.column_types.map(typeOf) : undefined,
     },
   }
