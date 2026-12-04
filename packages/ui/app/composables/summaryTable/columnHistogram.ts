@@ -1,14 +1,20 @@
-import type { Coordinator, Selection } from '@uwdata/mosaic-core'
-import type { ExprNode, FilterExpr } from '@uwdata/mosaic-sql'
+import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-core'
+import type { ExprNode, ExprValue, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import { clauseInterval, MosaicClient } from '@uwdata/mosaic-core'
-import { column, count, isNotNull, literal, max, min, Query, sql } from '@uwdata/mosaic-sql'
+import { column, count, float64, floor, isBetween, isNotNull, literal, max, min, mul, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { ref, shallowRef } from 'vue'
 import { errorText } from './errorText'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
 export const HISTOGRAM_BINS = 18
+
+/**
+ * A histogram's width in pixels, which is also a brush's resolution: a
+ * brushed range keeps the rows whose values fall in the pixels it covers.
+ */
+export const HISTOGRAM_WIDTH = 200
 
 /** DuckDB's numeric types, as `DESCRIBE` names them. */
 const NUMERIC_TYPE = /^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|FLOAT|DOUBLE|REAL|DECIMAL\b.*)$/i
@@ -46,6 +52,11 @@ export interface ColumnHistogram {
   error: Ref<Error | undefined>
   /** Filter the rows to values from `range[0]` to `range[1]`, or clear the filter with null. */
   filter: (range: [number, number] | null) => void
+  /**
+   * Say a brush is about to start, so Mosaic pre-aggregates the other
+   * summaries before the first move rather than on it.
+   */
+  activate: () => void
   destroy: () => void
 }
 
@@ -101,6 +112,11 @@ export function connectColumnHistogram(params: {
   const total = shallowRef<number[]>([])
   const filtered = shallowRef<number[]>([])
   const error = ref<Error>()
+  /**
+   * Whether Mosaic can pre-aggregate by this column's pixels. Its binning
+   * casts each value's pixel to an integer, which fails on NaN or infinity.
+   */
+  let pixelBinnable = true
 
   function fail(cause: Error) {
     const message = errorText(cause)
@@ -116,12 +132,6 @@ export function connectColumnHistogram(params: {
   }
 
   class HistogramClient extends MosaicClient {
-    // A brush moves on every pointer move; Mosaic's pre-aggregation would
-    // build a table for each column on the first one. Not measured yet (#289).
-    override get filterStable() {
-      return false
-    }
-
     destroyed = false
 
     // Mosaic does not catch a failed `prepare()`. One that fails after the
@@ -143,6 +153,12 @@ export function connectColumnHistogram(params: {
       const [row] = range.toArray()
       if (row?.min === null || row?.min === undefined || row.max === null || row.max === undefined)
         return
+      if (FLOATING_TYPE.test(params.type)) {
+        const unplaced = await coordinator.query(
+          Query.from(table).select({ count: count() }).where(sql`NOT isfinite(${field})`),
+        ) as FlechetteTable
+        pixelBinnable = Number(unplaced.toArray()[0]?.count ?? 0) === 0
+      }
       const current = binsOver(Number(row.min), Number(row.max), INTEGER_TYPE.test(params.type))
       const counts = await coordinator.query(countsQuery(current)) as FlechetteTable
       total.value = countsOf(counts, current.count)
@@ -177,15 +193,44 @@ export function connectColumnHistogram(params: {
   const client = new HistogramClient(selection)
   coordinator.connect(client)
 
+  /**
+   * The interval clause for `range`. Its scale lets Mosaic pre-aggregate the
+   * other summaries by the pixel each value falls in: on 2 million rows a
+   * brush move then redraws them in about 6 ms rather than 120 (!284). The
+   * rows cannot be pre-aggregated, so the clause's own predicate filters
+   * them by the same pixels, and the count agrees with the rows listed.
+   */
+  function intervalClause(range: [number, number] | null): SelectionClause {
+    const current = bins.value
+    if (!range || !current)
+      return clauseInterval(field, null, { source: client })
+    const domain: [number, number] = [current.start, current.start + current.count * current.step]
+    const clause = clauseInterval(field, range, {
+      source: client,
+      scale: pixelBinnable ? { type: 'linear', domain, range: [0, HISTOGRAM_WIDTH] } : undefined,
+      pixelSize: 1,
+    })
+    // As Mosaic bins an interval, without its cast to an integer, which fails
+    // on the NaN a column of decimals may hold.
+    const scale = HISTOGRAM_WIDTH / (domain[1] - domain[0])
+    const pixel = (value: ExprValue) => floor(mul(float64(scale), sub(value, float64(domain[0]))))
+    return { ...clause, predicate: isBetween(pixel(field), [pixel(literal(range[0])), pixel(literal(range[1]))]) }
+  }
+
   return {
     bins,
     total,
     filtered,
     error,
-    filter: range => selection.update(clauseInterval(field, range, { source: client })),
+    filter: range => selection.update(intervalClause(range)),
+    activate: () => {
+      const current = bins.value
+      if (current)
+        selection.activate(intervalClause([current.min, current.max]))
+    },
     destroy: () => {
       // Its clause goes with it, so no filter is left that nothing shows.
-      selection.update(clauseInterval(field, null, { source: client }))
+      selection.update(intervalClause(null))
       client.destroy()
     },
   }

@@ -110,6 +110,9 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       return
     loaded.delete(name)
     await coordinator.exec(`DROP ${table.kind} IF EXISTS ${name}`)
+    // Mosaic pre-aggregates into tables of its own schema, which it never
+    // drops. They are rebuilt on the next brush.
+    await coordinator.preaggregator.dropSchema()
     await (await db()).dropFile(table.file)
     // Mosaic caches results by SQL text, which a table loaded again under
     // the same name would answer from.

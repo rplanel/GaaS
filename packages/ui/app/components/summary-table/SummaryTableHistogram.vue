@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Coordinator, Selection } from '@uwdata/mosaic-core'
 import type { HistogramBins } from '../../composables/summaryTable/columnHistogram'
-import { connectColumnHistogram } from '../../composables/summaryTable/columnHistogram'
+import { connectColumnHistogram, HISTOGRAM_WIDTH } from '../../composables/summaryTable/columnHistogram'
 
 /**
  * The column summary of a column of numbers: a histogram of its total in
@@ -19,7 +19,7 @@ const props = defineProps<{
 }>()
 
 /** The chart's size in SVG units: one unit is one pixel. */
-const WIDTH = 200
+const WIDTH = HISTOGRAM_WIDTH
 const HEIGHT = 48
 /** How close to a brush's edge, in pixels, a drag resizes it rather than moving it. */
 const EDGE = 4
@@ -126,6 +126,12 @@ function publish() {
   histogram.filter(range && range[1] > range[0] ? brushedValues(range[0], range[1]) : null)
 }
 
+// A brush is likely next: have Mosaic pre-aggregate now, not on its first move.
+function onPointerEnter(event: PointerEvent) {
+  if (!event.buttons)
+    histogram.activate()
+}
+
 function onPointerDown(event: PointerEvent) {
   if (!bins.value)
     return
@@ -197,6 +203,7 @@ function onPointerUp(event: PointerEvent) {
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
+      @pointerenter="onPointerEnter"
       @pointerleave="hovered = undefined"
     >
       <g data-layer="total" class="fill-(--ui-border-accented)">

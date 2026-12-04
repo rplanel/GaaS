@@ -131,6 +131,14 @@ async function loadedTables() {
   return result.toArray().map(row => ({ name: String(row.name), type: String(row.type) }))
 }
 
+/** The tables Mosaic pre-aggregated into, in its own schema. */
+async function preaggregatedTables() {
+  const result = await usePageEngine().coordinator.query(
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'mosaic'`,
+  )
+  return result.toArray().map(row => String(row.name))
+}
+
 /** The text of every cell of the rendered body rows. */
 function bodyRows(w: VueWrapper) {
   return w.findAll('tbody tr')
@@ -160,7 +168,7 @@ function sum(values: number[]) {
 }
 
 /** Send a pointer event to the histogram of `column`, `x` px from its left edge. */
-async function point(w: VueWrapper, column: string, type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointerleave', x: number) {
+async function point(w: VueWrapper, column: string, type: 'pointerenter' | 'pointerdown' | 'pointermove' | 'pointerup' | 'pointerleave', x: number) {
   summaryOf(w, column).find('svg').element.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
   await nextTick()
 }
@@ -302,8 +310,19 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
     expect(await loadedTables()).toHaveLength(1)
+    // A brush on id has Mosaic pre-aggregate, into tables of its own, what
+    // it redraws: score's summary and the row count (the rows themselves
+    // cannot be pre-aggregated).
+    await untilSummarised(w)
+    await point(w, 'id', 'pointerenter', 100)
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toHaveLength(2), { timeout: 10_000 })
     w.unmount()
     wrapper = undefined
+
+    // Dropped after the queries the unmount sets off.
+    await vi.waitFor(async () => expect(await preaggregatedTables()).toEqual([]), { timeout: 10_000 })
 
     await vi.waitFor(async () => expect(await loadedTables()).toEqual([]))
   })
@@ -375,7 +394,9 @@ async function scrollToRow(w: VueWrapper, index: number) {
 
 // `id` runs from 1 to 250: 18 bins of 14 ids span 1 to 253, so a pixel of the
 // 200 px chart is 1.26 ids, and x px is id 1 + 1.26x (x = 100 is id 127, 150 is
-// 190). `score` runs from 0.1 to 99.4 and is not ordered by id.
+// 190). A brush filters by whole pixels, the resolution Mosaic pre-aggregates
+// at: brushing ids 127 to 190 keeps 127 to 191, since 191 falls in 190's pixel
+// (150). `score` runs from 0.1 to 99.4 and is not ordered by id.
 describe('column summaries', { timeout: 30_000 }, () => {
   it('draws a histogram captioned with its range over each column of numbers, and none over text', async () => {
     const w = await mountTable('systems.csv')
@@ -398,30 +419,39 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const scoreTotal = barHeights(w, 'score', 'total')
 
     await drag(w, 'id', 100, 150)
-    await untilLoaded(w, '64 of 250 rows')
+    await untilLoaded(w, '65 of 250 rows')
 
-    // 64 of 250 rows are left, so the coloured layer holds about a quarter of
+    // 65 of 250 rows are left, so the coloured layer holds about a quarter of
     // the total. Waited for: the drag passed through a narrower range first.
-    await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / sum(scoreTotal)).toBeCloseTo(64 / 250, 1), { timeout: 10_000 })
+    await vi.waitFor(() => expect(sum(barHeights(w, 'score', 'filtered')) / sum(scoreTotal)).toBeCloseTo(65 / 250, 1), { timeout: 10_000 })
     expect(barHeights(w, 'score', 'total')).toEqual(scoreTotal)
     expect(barHeights(w, 'id', 'total')).toEqual(idTotal)
     expect(barHeights(w, 'id', 'filtered')).toEqual(idTotal)
   })
 
-  it('narrows the rows and their count to a brushed range', async () => {
+  it('narrows the rows to a brushed range, listing exactly the rows it counts', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
     await untilSummarised(w)
 
     await drag(w, 'id', 100, 150)
 
-    await untilLoaded(w, '64 of 250 rows')
-    const ids = () => bodyRows(w).map(cells => Number(cells[0]))
-    expect(ids()[0]).toBe(127)
-    await scrollToRow(w, 60)
-    await vi.waitFor(() => expect(ids()).toContain(190))
-    expect(Math.min(...ids())).toBeGreaterThanOrEqual(127)
-    expect(Math.max(...ids())).toBe(190)
+    await untilLoaded(w, '65 of 250 rows')
+    // The table draws only the rows in view: scroll through them all.
+    const listed = new Set<number>()
+    const collect = () => bodyRows(w).forEach(cells => listed.add(Number(cells[0])))
+    await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('127'), { timeout: 10_000 })
+    for (const row of [0, 10, 20, 30, 40, 50, 60]) {
+      await scrollToRow(w, row)
+      collect()
+    }
+    await vi.waitFor(() => {
+      collect()
+      expect(listed.has(191)).toBe(true)
+    })
+    expect(listed.size).toBe(65)
+    expect(Math.min(...listed)).toBe(127)
+    expect(Math.max(...listed)).toBe(191)
   })
 
   it('moves and resizes a brushed range', async () => {
@@ -429,7 +459,7 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await untilLoaded(w)
     await untilSummarised(w)
     await drag(w, 'id', 100, 150)
-    await untilLoaded(w, '64 of 250 rows')
+    await untilLoaded(w, '65 of 250 rows')
 
     // Dragged from inside, the range moves: 150 to 200 px is ids 190 to 250.
     await drag(w, 'id', 125, 175)
@@ -457,7 +487,8 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await drag(w, 'score', 0, 100)
     await vi.waitFor(() => expect(w.text()).toMatch(/\d+ of 250 rows/), { timeout: 10_000 })
     await point(w, 'id', 'pointermove', 5)
-    expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toMatch(/^1 to 14: \d+ of 14 rows, \d+(\.\d)? %$/)
+    // id's layer redraws apart from the count: wait for it too.
+    await vi.waitFor(() => expect(summaryOf(w, 'id').find('[role="tooltip"]').text()).toMatch(/^1 to 14: \d+ of 14 rows, \d+(\.\d)? %$/), { timeout: 10_000 })
 
     await point(w, 'id', 'pointerleave', 5)
     expect(summaryOf(w, 'id').find('[role="tooltip"]').exists()).toBe(false)
@@ -468,6 +499,20 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const w = await mountTable('edges.csv')
     await untilLoaded(w, '5 rows')
     await vi.waitFor(() => expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.5 to 2.5'), { timeout: 10_000 })
+  })
+
+  it('brushes a column that holds NaN', async () => {
+    const w = await mountTable('edges.csv')
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.5 to 2.5'), { timeout: 10_000 })
+
+    const logged = vi.spyOn(log, 'error')
+    // The whole chart: every score but the NaN.
+    await drag(w, 'score', 0, 200)
+    await untilLoaded(w, '4 of 5 rows')
+    // Mosaic cannot pre-aggregate by a column holding NaN, and is not asked to.
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
   })
 
   it('brushes a whole integer when the brush lies within its bin', async () => {
@@ -513,7 +558,7 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await untilSummarised(w)
     const scoreTotal = barHeights(w, 'score', 'total')
     await drag(w, 'id', 100, 150)
-    await untilLoaded(w, '64 of 250 rows')
+    await untilLoaded(w, '65 of 250 rows')
 
     await point(w, 'id', 'pointerdown', 20)
     await point(w, 'id', 'pointerup', 20)
