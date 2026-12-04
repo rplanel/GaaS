@@ -4,6 +4,7 @@ import type { SummaryTableRow, SummaryTableRows } from '../../composables/summar
 import type { SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
+import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { usePageEngine } from '../../composables/usePageEngine'
 
@@ -87,20 +88,22 @@ async function loadSource(source: SummaryTableSource, isCurrent: () => boolean) 
   catch (cause) {
     if (!isCurrent())
       return
-    loadError.value = cause instanceof Error ? cause.message : String(cause)
-    log.error({ action: 'summary_table:load_failed', tag: 'SummaryTableView', bucket: source.bucket, path: source.path, error: String(cause) })
+    loadError.value = errorText(cause)
+    log.error({ action: 'summary_table:load_failed', tag: 'SummaryTableView', bucket: source.bucket, path: source.path, error: loadError.value })
   }
 }
 
-watch(() => props.source, (source, _, onCleanup) => {
+// Watched by its fields: a parent that builds the source afresh on each render
+// does not reload the table.
+watch([() => props.source.bucket, () => props.source.path, () => props.source.format], ([bucket, path, format], _, onCleanup) => {
   let current = true
   onCleanup(() => {
     current = false
     tableRows.value?.destroy()
     tableRows.value = undefined
   })
-  void loadSource(source, () => current)
-}, { immediate: true, deep: true })
+  void loadSource({ bucket, path, format }, () => current)
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   // A CSV table holds its whole file in the page's memory.

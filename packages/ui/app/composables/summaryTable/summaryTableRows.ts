@@ -5,6 +5,7 @@ import { MosaicClient } from '@uwdata/mosaic-core'
 import { count, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { ref, shallowRef } from 'vue'
+import { errorText } from './errorText'
 
 /** Rows fetched per query as the reader scrolls. */
 export const ROWS_PAGE_SIZE = 100
@@ -46,8 +47,9 @@ export function connectSummaryTableRows(params: {
   const error = ref<Error>()
 
   function fail(cause: Error) {
-    error.value = cause
-    log.error({ action: 'summary_table:query_failed', tag: 'connectSummaryTableRows', table, error: String(cause) })
+    const message = errorText(cause)
+    error.value = new Error(message)
+    log.error({ action: 'summary_table:query_failed', tag: 'connectSummaryTableRows', table, error: message })
   }
 
   class RowsClient extends MosaicClient {

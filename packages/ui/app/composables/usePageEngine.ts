@@ -49,18 +49,25 @@ export function usePageEngine(options: PageEngineOptions = {}): PageEngine {
   if (import.meta.server)
     throw new Error('The summary-table engine runs in the browser only')
   if (!engine) {
-    const duckdb = options.duckdb ?? bootDuckDB(extensionRepository()).catch((cause) => {
-      // A failed boot is not kept: the next table to open tries again.
-      engine = undefined
-      throw cause
-    })
-    engine = createEngine(duckdb)
+    const { duckdb } = options
+    engine = createEngine(duckdb ? () => Promise.resolve(duckdb) : retryingBoot())
   }
   return engine
 }
 
-function createEngine(duckdb: AsyncDuckDB | Promise<AsyncDuckDB>): PageEngine {
-  const db = Promise.resolve(duckdb)
+/**
+ * DuckDB, booted on first use. A failed boot is not kept: the next use boots
+ * again, so a table that met the failure recovers without being remounted.
+ */
+function retryingBoot(): () => Promise<AsyncDuckDB> {
+  let booting: Promise<AsyncDuckDB> | undefined
+  return () => booting ??= bootDuckDB(extensionRepository()).catch((cause) => {
+    booting = undefined
+    throw cause
+  })
+}
+
+function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   const coordinator = new Coordinator(bootingConnector(db))
   /** What each loaded name is in DuckDB, and the file registered for it. */
   const loaded = new Map<string, { kind: 'TABLE' | 'VIEW', file: string }>()
@@ -80,7 +87,7 @@ function createEngine(duckdb: AsyncDuckDB | Promise<AsyncDuckDB>): PageEngine {
       return
     loaded.delete(name)
     await coordinator.exec(`DROP ${table.kind} IF EXISTS ${name}`)
-    await (await db).dropFile(table.file)
+    await (await db()).dropFile(table.file)
     // Mosaic caches results by SQL text, which a table loaded again under
     // the same name would answer from.
     coordinator.manager.cache().clear()
@@ -90,7 +97,7 @@ function createEngine(duckdb: AsyncDuckDB | Promise<AsyncDuckDB>): PageEngine {
     if (!TABLE_NAME.test(name))
       throw new Error(`Not a table name: ${name}`)
     await dropNow(name)
-    const duckdb = await db
+    const duckdb = await db()
     const file = `${name}.${source.format}`
     if (source.format === 'parquet') {
       await duckdb.registerFileURL(file, source.url, DuckDBDataProtocol.HTTP, false)
@@ -119,11 +126,18 @@ function createEngine(duckdb: AsyncDuckDB | Promise<AsyncDuckDB>): PageEngine {
  * it. Mosaic's `wasmConnector` is handed the instance, so it never boots one of
  * its own (which it would fetch from jsDelivr).
  */
-function bootingConnector(db: Promise<AsyncDuckDB>): Connector {
-  const connector = db.then(duckdb => wasmConnector({ duckdb }))
+function bootingConnector(db: () => Promise<AsyncDuckDB>): Connector {
+  const connectors = new WeakMap<AsyncDuckDB, ReturnType<typeof wasmConnector>>()
   return {
-    query: (async (request: ConnectorQueryRequest) =>
-      (await connector).query(request as ArrowQueryRequest)) as Connector['query'],
+    query: (async (request: ConnectorQueryRequest) => {
+      const duckdb = await db()
+      let connector = connectors.get(duckdb)
+      if (!connector) {
+        connector = wasmConnector({ duckdb })
+        connectors.set(duckdb, connector)
+      }
+      return connector.query(request as ArrowQueryRequest)
+    }) as Connector['query'],
   }
 }
 
