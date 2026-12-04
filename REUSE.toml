@@ -192,12 +192,36 @@ SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
 # DuckDB's Parquet extension, as DuckDB built and signed it (from
 # extensions.duckdb.org/v2.0.0/wasm_eh/), so that a summary table reads
 # Parquet without the browser reaching DuckDB's servers (#281). Refresh it
-# whenever @duckdb/duckdb-wasm's DuckDB version changes.
+# whenever @duckdb/duckdb-wasm's DuckDB version changes, and re-check this
+# entry when you do.
+#
+# The binary is more than DuckDB's own code. DuckDB compiles into the
+# extension (extension/parquet/CMakeLists.txt at source id d54cbbe3df,
+# which the vendored build reports) its third_party copies of:
+# - Apache Thrift's C++ library and parquet_types.cpp, generated from
+#   Apache Parquet Format's parquet.thrift: Apache-2.0, The Apache Software
+#   Foundation (the two lines are the projects' NOTICE files; DuckDB ships
+#   neither NOTICE, nor any other);
+# - Snappy: BSD-3-Clause, Google Inc.;
+# - Brotli: MIT, the Brotli Authors;
+# - LZ4: BSD-2-Clause, Yann Collet.
+# The wasm defines their symbols (duckdb_apache::thrift, duckdb_parquet,
+# duckdb_snappy, duckdb_brotli) or, for LZ4, whose functions are hidden,
+# holds its inc32table and dec64table, which the core module does not.
+# zstd, miniz, yyjson, fastpforlib and mbedtls are linked against but
+# imported from duckdb-wasm's core module, so are not in this file.
 [[annotations]]
 path = "packages/ui/public/duckdb-extensions/**"
 precedence = "override"
-SPDX-FileCopyrightText = "2018-2026 Stichting DuckDB Foundation"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = [
+  "2018-2026 Stichting DuckDB Foundation",
+  "2006-2019 The Apache Software Foundation (Apache Thrift)",
+  "2014 The Apache Software Foundation (Apache Parquet Format)",
+  "2011 Google Inc. (Snappy)",
+  "2009, 2010, 2013-2016 the Brotli Authors",
+  "2011-2020 Yann Collet (LZ4)",
+]
+SPDX-License-Identifier = "MIT AND Apache-2.0 AND BSD-3-Clause AND BSD-2-Clause"
 
 # Template content. The hero background is nuxt-ui-templates/saas's SVG,
 # copied as is; the four wiki pages are nuxt-ui-templates/docs's, edited by
