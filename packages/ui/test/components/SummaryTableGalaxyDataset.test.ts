@@ -310,9 +310,15 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(bodyRows(w)[0]).toEqual(['UserReplicon_cfPICI_1', 'UserReplicon', '248', 'quorum not reached: 1'])
   })
 
-  // The last `#` line has one field, as the first row does, but Galaxy read
-  // its names off the first `#` line: the header row is the first line that
-  // is not a comment (R14).
+  // R26: the file's only `#` line is a note of one field, and the header row
+  // has more.
+  it('titles a tsv dataset from its header row when its only # line has fewer fields', async () => {
+    const w = await mountDataset(dataset('lone_note.tsv', { extension: 'tsv', column_names: ['# produced by tool x'] }))
+    await untilLoaded(w, '2 rows')
+    expect(titles(w)).toEqual(['gene', 'count'])
+    expect(bodyRows(w)).toEqual([['A', '3'], ['B', '5']])
+  })
+
   // R18: a `#` header line after another `#` line, as in VCF-like and
   // snpEff outputs. Galaxy read its names off the first `#` line.
   it('titles a tsv dataset from its last # line when it has the rows\' fields, past other # lines', async () => {
@@ -366,6 +372,9 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(titles(wrapper)).toEqual(['gene'])
   })
 
+  // The last `#` line has one field, as the first row does, but Galaxy read
+  // its names off the first `#` line: the header row is the first line that
+  // is not a comment (R14).
   it('titles a one-column tsv dataset from its first line that is not a comment, past several # lines', async () => {
     const w = await mountDataset(dataset('one_column.tsv', {
       extension: 'tsv',
@@ -394,6 +403,14 @@ describe('comment lines', { timeout: 30_000 }, () => {
     await untilLoaded(w, '4 rows')
 
     expect(titles(w)).toEqual(['c1', 'c2', 'c3', 'c4'])
+  })
+
+  // R24: with no row and no header row, Galaxy's names set the width.
+  it('keeps every column Galaxy named for a tabular dataset of comments alone', async () => {
+    const w = await mountDataset(dataset('blastn_no_hits.tabular', { extension: 'tabular', column_names: ['qseqid', 'sseqid', 'pident'] }))
+    await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(w)).toEqual(['qseqid', 'sseqid', 'pident'])
+    expect(bodyRows(w)).toEqual([])
   })
 
   it('shows a dataset of comments alone as a table with no rows', async () => {
@@ -604,6 +621,17 @@ describe('the CSV/TSV ceiling', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(wrapper!.text()).toContain('too large to explore in the browser'))
     expect(wrapper.text()).toContain('150 MB')
     expect(storageCalls.filter(call => call.startsWith('info'))).toEqual([])
+    expect(downloads).toEqual([])
+  })
+
+  // R25: with no size, the ceiling cannot be checked, so nothing is loaded.
+  it('fails, and fetches nothing, when Storage cannot tell the size', async () => {
+    const w = await mountDataset(dataset('no_info.tabular'))
+
+    await vi.waitFor(() => expect(w.text()).toContain('Object not found'), { timeout: 15_000 })
+    expect(w.find('button').text()).toContain('Retry')
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(storageCalls).toEqual(['info analysis_files/owner/0b5e/no_info.tabular'])
     expect(downloads).toEqual([])
   })
 
