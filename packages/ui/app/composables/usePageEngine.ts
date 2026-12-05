@@ -263,9 +263,10 @@ interface FileRows {
  *
  * - Every `#` line and blank line before the first other line is a comment.
  * - With `headerRow`, the header row is found there: with `first`, the first
- *   line that is not a comment; with `lone-comment-or-first`, the file's
- *   first line, its `#` taken off, when it is the only `#` line before the
- *   first other line and has as many fields as that line, else that line.
+ *   line that is not a comment; with `comment-or-first`, the last `#` line
+ *   before it, its `#` taken off, when that `#` line has as many fields as
+ *   the first other line and either has more than one or is the file's first
+ *   and only `#` line; else the first other line.
  *   Read `quoted`, the header row ends where its record ends, so a quoted
  *   cell's line break stays inside it.
  * - Read `split`, every line after it is cut at every delimiter, and one
@@ -299,15 +300,20 @@ function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): F
     }
     from = end
   }
-  // The file's first line, when it is the only `#` line before the first row.
-  const loneComment = commentLines === 1 && bytes[0] === HASH ? lastComment : undefined
+  // The last `#` line, when it can be a header: it has more than one field
+  // (a tab-separated `#chrom start end`, after `##` lines or not), or it is
+  // the file's first and only `#` line. A lone field after other `#` lines
+  // is a note.
+  const headerComment = (lastComment?.length ?? 0) > 1 || (commentLines === 1 && bytes[0] === HASH)
+    ? lastComment
+    : undefined
 
   let header: string[] | undefined
   if (layout.headerRow && from < bytes.length) {
     const end = quoted ? recordEnd(bytes, from, delim) : lineEnd(bytes, from)
     const first = fieldsOf(text(bytes.subarray(from, end)))
-    if (layout.headerRow === 'lone-comment-or-first' && loneComment?.length === first.length) {
-      header = loneComment
+    if (layout.headerRow === 'comment-or-first' && headerComment?.length === first.length) {
+      header = headerComment
     }
     else {
       header = first

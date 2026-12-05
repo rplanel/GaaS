@@ -313,6 +313,31 @@ describe('comment lines', { timeout: 30_000 }, () => {
   // The last `#` line has one field, as the first row does, but Galaxy read
   // its names off the first `#` line: the header row is the first line that
   // is not a comment (R14).
+  // R18: a `#` header line after another `#` line, as in VCF-like and
+  // snpEff outputs. Galaxy read its names off the first `#` line.
+  it('titles a tsv dataset from its last # line when it has the rows\' fields, past other # lines', async () => {
+    const source = await mountDataset(dataset('source_then_header.tsv', { extension: 'tsv', column_names: ['##source=x'] }))
+    await untilLoaded(source, '2 rows')
+    expect(titles(source)).toEqual(['chrom', 'start', 'end'])
+    expect(bodyRows(source)).toEqual([['chr1', '1', '2'], ['chr2', '3', '4']])
+    source.unmount()
+
+    const note = await mountDataset(dataset('note_then_header.tsv', { extension: 'tsv', column_names: ['# The following table is formatted as tab separated values.'] }))
+    await untilLoaded(note, '2 rows')
+    expect(titles(note)).toEqual(['GeneName', 'GeneId', 'variants'])
+    expect(bodyRows(note)).toEqual([['A', 'g1', '3'], ['B', 'g2', '5']])
+  })
+
+  it('titles a one-column tsv dataset from its first line when it is its only # line', async () => {
+    const wrapper = await mountDataset(dataset('hash_one_column.tsv', { extension: 'tsv', column_names: ['#gene'] }))
+    // `bodyRows` passes over a row of one cell: read the cells themselves.
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('2 rows')
+      expect(wrapper.findAll('tbody tr[data-selectable] td').map(td => td.text())).toEqual(['A', 'B'])
+    }, { timeout: 15_000 })
+    expect(titles(wrapper)).toEqual(['gene'])
+  })
+
   it('titles a one-column tsv dataset from its first line that is not a comment, past several # lines', async () => {
     const w = await mountDataset(dataset('one_column.tsv', {
       extension: 'tsv',

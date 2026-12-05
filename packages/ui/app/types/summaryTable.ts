@@ -48,15 +48,16 @@ export interface SummaryTableLayout {
    * Which line is the header row, never a row itself:
    *
    * - `first`: the first line that is not a comment.
-   * - `lone-comment-or-first`, for column names read off the file's first
-   *   line when it starts with `#`: that line, its `#` taken off, when it is
-   *   the only `#` line before the first line that is not a comment (blank
-   *   lines may come between them) and has as many fields as that line; else
-   *   the first line that is not a comment.
+   * - `comment-or-first`, for column names read off the file's first line
+   *   when it starts with `#`: the last `#` line before the first line that
+   *   is not a comment (blank lines may come between them), its `#` taken
+   *   off, when it has as many fields as that line and either has more than
+   *   one field or is the file's first and only `#` line; else the first
+   *   line that is not a comment.
    *
    * With none, every line that is not a comment is a row.
    */
-  headerRow?: 'first' | 'lone-comment-or-first'
+  headerRow?: 'first' | 'comment-or-first'
   /** The title of each column, by position. */
   titles?: string[]
   /** The type of each column, by position; a column with none is text. */
