@@ -15,6 +15,9 @@ const analysisId = toRef(() => props.analysisId)
 const workflow = computed(() => props.analysis.workflows)
 const inputs = computed(() => props.analysis.analysis_inputs)
 const outputs = computed(() => props.analysis.analysis_outputs)
+// A tabular output is shown as a summary table, any other as its text.
+const tables = computed(() => tableOutputs(outputs.value))
+const tableNames = computed(() => new Set(tables.value.map(({ datasets }) => datasets.dataset_name)))
 
 // The one thing the prop cannot carry is the files themselves: they live in
 // Storage and are downloaded here, in the browser, on top of the rows the
@@ -43,8 +46,11 @@ interface ParsedOutput {
 
 const parsedOutputs = ref<ParsedOutput[]>([])
 
+// The outputs shown as their text: the ones that are not summary tables.
+const textBlobs = computed(() => outputBlobs.value.filter(({ entry }) => !tableNames.value.has(entry.dataset_name ?? '')))
+
 watch(
-  outputBlobs,
+  textBlobs,
   async (blobs) => {
     if (!blobs.length) {
       parsedOutputs.value = []
@@ -162,6 +168,14 @@ watch(
           </UBadge>
         </li>
       </ul>
+      <UCard v-for="output in tables" :key="output.id" variant="outline" class="my-4">
+        <template #title>
+          <h3 class="font-semibold">
+            {{ output.datasets.dataset_name }}
+          </h3>
+        </template>
+        <SummaryTable :source="galaxyDatasetSource(output.datasets)" />
+      </UCard>
       <UCard v-for="(item, i) in parsedOutputs" :key="`output-${i}`" variant="outline" class="my-4">
         <template #title>
           <h3 class="font-semibold">

@@ -6,15 +6,7 @@ import type { ResultsViewProps } from '#nuxt-galaxy'
 const props = defineProps<ResultsViewProps>()
 
 const workflow = computed(() => props.analysis.workflows)
-
-// Galaxy's tab-separated formats, and the two a summary table reads as such.
-const TABLE_EXTENSIONS = new Set(['tabular', 'tsv', 'csv', 'parquet', 'bed', 'interval'])
-
-// Each tabular output with a stored copy gets a summary table (#284).
-const tables = computed(() => props.analysis.analysis_outputs.filter(({ datasets }) => {
-  const { extension } = datasets.galaxy_metadata as { extension?: string }
-  return !!datasets.storage_path && !!extension && TABLE_EXTENSIONS.has(extension)
-}))
+const tables = computed(() => tableOutputs(props.analysis.analysis_outputs))
 </script>
 
 <template>
