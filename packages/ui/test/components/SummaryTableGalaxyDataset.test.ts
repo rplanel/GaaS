@@ -128,7 +128,7 @@ async function mountDataset(row: DatasetRow, props: { ceiling?: number } = {}) {
 }
 
 function titles(w: VueWrapper) {
-  return w.findAll('thead th').map(th => th.text())
+  return w.findAll('thead th').map(th => th.find('span').text())
 }
 
 function bodyRows(w: VueWrapper) {
@@ -153,6 +153,9 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
     await untilLoaded(w, '3 rows')
 
     expect(titles(w)).toEqual(['hits', 'score', 'accession'])
+    // A column of numbers carries a histogram in its header; one of
+    // categories does not.
+    await vi.waitFor(() => expect(w.findAll('thead th').map(th => th.find('figure').exists())).toEqual([true, true, false]), { timeout: 15_000 })
     // Numbers are read as numbers (0012 is 12, NA is empty); categories keep
     // their text as written (007 stays 007).
     expect(bodyRows(w)).toEqual([
