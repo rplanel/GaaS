@@ -262,8 +262,12 @@ interface FileRows {
  * its widest row, as `layout` says (see `SummaryTableLayout`):
  *
  * - Every `#` line and blank line before the first other line is a comment.
- * - With `headerRow`, the header row is found there. It is read as one line,
- *   so a header row with a quoted line break is misread.
+ * - With `headerRow`, the header row is found there: with `first`, the first
+ *   line that is not a comment; with `lone-comment-or-first`, the file's
+ *   first line, its `#` taken off, when it is the only `#` line before the
+ *   first other line and has as many fields as that line, else that line.
+ *   It is read as one line, so a header row with a quoted line break is
+ *   misread.
  * - Read `split`, every line after it is cut at every delimiter, and one
  *   starting with `#`, or blank, is a comment too.
  * - Read `quoted`, what follows is handed to DuckDB as it is, and its fields
@@ -282,22 +286,28 @@ function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): F
 
   let from = 0
   let lastComment: string[] | undefined
+  let commentLines = 0
   while (from < bytes.length) {
     const end = lineEnd(bytes, from)
     const line = bytes.subarray(from, end)
-    if (line[0] === HASH)
+    if (line[0] === HASH) {
       lastComment = fieldsOf(text(line.subarray(1)))
-    else if (!isBlank(line))
+      commentLines++
+    }
+    else if (!isBlank(line)) {
       break
+    }
     from = end
   }
+  // The file's first line, when it is the only `#` line before the first row.
+  const loneComment = commentLines === 1 && bytes[0] === HASH ? lastComment : undefined
 
   let header: string[] | undefined
   if (layout.headerRow && from < bytes.length) {
-    const end = lineEnd(bytes, from)
+    const end = quoted ? recordEnd(bytes, from, delim) : lineEnd(bytes, from)
     const first = fieldsOf(text(bytes.subarray(from, end)))
-    if (layout.headerRow === 'comment-or-first' && lastComment?.length === first.length) {
-      header = lastComment
+    if (layout.headerRow === 'lone-comment-or-first' && loneComment?.length === first.length) {
+      header = loneComment
     }
     else {
       header = first
@@ -312,6 +322,33 @@ function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): F
     lastComment,
     columnCount: Math.max(header?.length ?? 0, body.columnCount),
   }
+}
+
+/**
+ * The end of the quoted record starting at `from`, its line break included:
+ * a line break inside a quoted cell does not end it.
+ */
+function recordEnd(bytes: Uint8Array, from: number, delim: string) {
+  const delimiter = delim.charCodeAt(0)
+  let inQuotes = false
+  let cellStart = true
+  for (let i = from; i < bytes.length; i++) {
+    const byte = bytes[i]
+    if (inQuotes) {
+      if (byte === QUOTE) {
+        if (bytes[i + 1] === QUOTE)
+          i++
+        else
+          inQuotes = false
+      }
+      continue
+    }
+    if (byte === NEWLINE)
+      return i + 1
+    inQuotes = byte === QUOTE && cellStart
+    cellStart = byte === delimiter
+  }
+  return bytes.length
 }
 
 /** The end of the line starting at `from`, its line break included. */
@@ -397,6 +434,10 @@ function quotedRows(bytes: Uint8Array, from: number, delim: string): Pick<FileRo
       blank = false
     }
   }
+  // A quote still open at the end is one last row, as Python's `csv` module
+  // reads it; DuckDB reads it too, or fails the load.
+  if (inQuotes)
+    columnCount = Math.max(columnCount, fields)
   return { bytes: from === 0 ? bytes : bytes.slice(from), columnCount, hasData: columnCount > 0 }
 }
 

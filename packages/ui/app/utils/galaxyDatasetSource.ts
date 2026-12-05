@@ -45,10 +45,12 @@ export function isGalaxyTableDataset(dataset: DatasetRow): boolean {
  *   Galaxy reads the names off the file's first line. When they do not start
  *   with `#`, that line is the header row and the names title the columns.
  *   When they do, the line was a comment, and the header row is found in the
- *   file (`headerRow: 'comment-or-first'`), which titles the columns: it is
- *   the last `#` line before the first row when it has as many fields (a
- *   `#chrom` header), else the first line that is not a comment (the
- *   MacSyFinder outputs, whose first line is `# macsyfinder 2.0`).
+ *   file (`headerRow: 'lone-comment-or-first'`), which titles the columns:
+ *   it is that first line, its `#` taken off, when it is the only `#` line
+ *   before the first line that is not a comment and has as many fields as
+ *   that line (a `#chrom` header), else the first line that is not a comment
+ *   (the MacSyFinder outputs, which start with `# macsyfinder 2.0` and more
+ *   `#` lines).
  * - Any other dataset has no header row, and Galaxy's `column_names`, if
  *   any, title its columns, a leading `#` taken off the first.
  *
@@ -78,7 +80,7 @@ function linesOf(quoted: boolean, names: string[]): Omit<SummaryTableLayout, 'ty
   if (!names.length)
     return { reading: 'quoted' }
   if (names[0]!.startsWith('#'))
-    return { reading: 'quoted', headerRow: 'comment-or-first' }
+    return { reading: 'quoted', headerRow: 'lone-comment-or-first' }
   return { reading: 'quoted', headerRow: 'first', titles: names }
 }
 

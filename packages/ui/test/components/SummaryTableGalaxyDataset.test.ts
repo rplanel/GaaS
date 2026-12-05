@@ -242,6 +242,36 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
     expect(titles(empty)).toEqual(['c1', 'genome', 'genome_2', 'set_id'])
   })
 
+  // R16
+  it('types the columns of a dataset with no rows as Galaxy did', async () => {
+    const w = await mountDataset(dataset('no_results.csv', {
+      extension: 'csv',
+      column_names: ['', 'genome', 'r16_systems', 'r16_set'],
+      column_types: ['int', 'str', 'int', 'float'],
+    }))
+    await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
+
+    const described = await usePageEngine().coordinator.query(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE column_name IN ('r16_systems', 'r16_set') ORDER BY ordinal_position`,
+    )
+    expect(described.toArray().map(row => [row.column_name, row.data_type])).toEqual([
+      ['r16_systems', 'BIGINT'],
+      ['r16_set', 'DOUBLE'],
+    ])
+  })
+
+  // R17: DuckDB's column names ignore case.
+  it('tells apart titles that differ only in case, with rows or without', async () => {
+    const w = await mountDataset(dataset('hits.tabular', { column_names: ['Name', 'name', 'x'] }))
+    await untilLoaded(w, '3 rows')
+    expect(titles(w)).toEqual(['Name', 'name_2', 'x'])
+    w.unmount()
+
+    const empty = await mountDataset(dataset('no_results.csv', { extension: 'csv', column_names: ['', 'Genome', 'genome', 'set_id'] }))
+    await vi.waitFor(() => expect(empty.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(empty)).toEqual(['c1', 'Genome', 'genome_2', 'set_id'])
+  })
+
   // R12
   it('loads the table again when only the dataset\'s layout changes', async () => {
     const row = dataset('systems_bare.tabular')
@@ -278,6 +308,23 @@ describe('comment lines', { timeout: 30_000 }, () => {
 
     expect(titles(w)).toEqual(['candidate_id', 'replicon', 'hit_pos', 'reasons'])
     expect(bodyRows(w)[0]).toEqual(['UserReplicon_cfPICI_1', 'UserReplicon', '248', 'quorum not reached: 1'])
+  })
+
+  // The last `#` line has one field, as the first row does, but Galaxy read
+  // its names off the first `#` line: the header row is the first line that
+  // is not a comment (R14).
+  it('titles a one-column tsv dataset from its first line that is not a comment, past several # lines', async () => {
+    const w = await mountDataset(dataset('one_column.tsv', {
+      extension: 'tsv',
+      column_names: ['# macsyfinder 2.0'],
+      column_types: ['str'],
+    }))
+    // `bodyRows` passes over a row of one cell: read the cells themselves.
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('2 rows')
+      expect(w.findAll('tbody tr[data-selectable] td').map(td => td.text())).toEqual(['X', 'Y'])
+    }, { timeout: 15_000 })
+    expect(titles(w)).toEqual(['candidate_id'])
   })
 
   it('keeps a # that does not start a line, and drops a # line after the first row', async () => {
@@ -363,6 +410,24 @@ describe('how a line is read', { timeout: 30_000 }, () => {
 
     expect(titles(w)).toEqual(['chrom', 'start', 'end'])
     expect(bodyRows(w)).toEqual([['chr1', '10', '20'], ['chr2', '30', '40']])
+  })
+
+  // R13: Python's `csv` module, which Galaxy reads csv with, reads the open
+  // quote to the end of the file: one row.
+  it('never shows a csv dataset whose quote stays open as an empty table', async () => {
+    const w = await mountDataset(dataset('unterminated.csv', { extension: 'csv', column_names: ['id', 'note'] }))
+
+    await vi.waitFor(() => expect(w.text()).toMatch(/1 row|could not be loaded/), { timeout: 15_000 })
+    expect(w.text()).not.toContain('0 rows')
+  })
+
+  // R15
+  it('ends a csv dataset\'s header row where its quoted cell ends, line break included', async () => {
+    const w = await mountDataset(dataset('header_break.csv', { extension: 'csv', column_names: ['long\nname', 'x'] }))
+    await untilLoaded(w, '1 row')
+
+    expect(bodyRows(w)).toEqual([['1', '2']])
+    expect(titles(w)[1]).toBe('x')
   })
 
   it('keeps a csv row whose first cell starts with #', async () => {
