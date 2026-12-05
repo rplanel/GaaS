@@ -48,8 +48,8 @@ export interface SummaryTableLayout {
    * Which line is the header row, never a row itself:
    *
    * - `first`: the first line that is not a comment.
-   * - `comment-or-first`, for column names read off the file's first line
-   *   when it starts with `#`: the last `#` line before the first line that
+   * - `comment-or-first`, for a tab-separated file whose column names were
+   *   read off its first line when it starts with `#`: the last `#` line before the first line that
    *   is not a comment (blank lines may come between them), its `#` taken
    *   off, when it has as many fields as that line and either has more than
    *   one field or is the file's first and only `#` line; else the first

@@ -328,6 +328,21 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(bodyRows(note)).toEqual([['A', 'g1', '3'], ['B', 'g2', '5']])
   })
 
+  // A `#` header line is a tab-separated convention; a csv comment is prose
+  // that may hold commas, and never titles the columns.
+  it('titles a csv dataset from its first line that is not a comment, even when a # line has as many fields', async () => {
+    const after = await mountDataset(dataset('csv_comma_note_after.csv', { extension: 'csv', column_names: ['# produced by tool x'] }))
+    await untilLoaded(after, '2 rows')
+    expect(titles(after)).toEqual(['gene', 'count'])
+    expect(bodyRows(after)).toEqual([['A', '3'], ['B', '5']])
+    after.unmount()
+
+    const lone = await mountDataset(dataset('csv_comma_note_lone.csv', { extension: 'csv', column_names: ['# run date', '2026-12-01'] }))
+    await untilLoaded(lone, '2 rows')
+    expect(titles(lone)).toEqual(['gene', 'count'])
+    expect(bodyRows(lone)).toEqual([['A', '3'], ['B', '5']])
+  })
+
   it('titles a one-column tsv dataset from its first line when it is its only # line', async () => {
     const wrapper = await mountDataset(dataset('hash_one_column.tsv', { extension: 'tsv', column_names: ['#gene'] }))
     // `bodyRows` passes over a row of one cell: read the cells themselves.

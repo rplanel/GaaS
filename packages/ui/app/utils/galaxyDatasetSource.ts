@@ -45,13 +45,16 @@ export function isGalaxyTableDataset(dataset: DatasetRow): boolean {
  *   Galaxy reads the names off the file's first line. When they do not start
  *   with `#`, that line is the header row and the names title the columns.
  *   When they do, the line was a comment, and the header row is found in the
- *   file (`headerRow: 'comment-or-first'`), which titles the columns: it is
- *   the last `#` line before the first line that is not a comment, its `#`
- *   taken off, when it has as many fields as that line and either has more
- *   than one field or is the file's only `#` line (a `#chrom` header, after
- *   `##` lines or not), else the first line that is not a comment (the
- *   MacSyFinder outputs, which start with `# macsyfinder 2.0` and more `#`
- *   lines of one field).
+ *   file, which titles the columns. In a `tsv` (`headerRow:
+ *   'comment-or-first'`), it is the last `#` line before the first line that
+ *   is not a comment, its `#` taken off, when it has as many fields as that
+ *   line and either has more than one field or is the file's only `#` line
+ *   (a `#chrom` header, after `##` lines or not), else the first line that
+ *   is not a comment (the MacSyFinder outputs, which start with
+ *   `# macsyfinder 2.0` and more `#` lines of one field). In a `csv`
+ *   (`headerRow: 'first'`), it is always the first line that is not a
+ *   comment: a `#` header line is a tab-separated convention, and a csv
+ *   comment is prose that may hold commas (`# run date,2026-12-01`).
  * - Any other dataset has no header row, and Galaxy's `column_names`, if
  *   any, title its columns, a leading `#` taken off the first.
  *
@@ -71,17 +74,17 @@ export function galaxyDatasetSource(dataset: DatasetRow): SummaryTableSource {
     return source
   const names = metadata.column_names ?? []
   const types = metadata.column_types?.length ? metadata.column_types.map(typeOf) : undefined
-  return { ...source, layout: { ...linesOf(extension === 'csv' || extension === 'tsv', names), types } }
+  return { ...source, layout: { ...linesOf(extension, names), types } }
 }
 
 /** How a dataset's lines are read, and what titles its columns. */
-function linesOf(quoted: boolean, names: string[]): Omit<SummaryTableLayout, 'types'> {
-  if (!quoted)
+function linesOf(extension: string | undefined, names: string[]): Omit<SummaryTableLayout, 'types'> {
+  if (extension !== 'csv' && extension !== 'tsv')
     return { reading: 'split', titles: names.length ? [names[0]!.replace(/^#\s*/, ''), ...names.slice(1)] : undefined }
   if (!names.length)
     return { reading: 'quoted' }
   if (names[0]!.startsWith('#'))
-    return { reading: 'quoted', headerRow: 'comment-or-first' }
+    return { reading: 'quoted', headerRow: extension === 'tsv' ? 'comment-or-first' : 'first' }
   return { reading: 'quoted', headerRow: 'first', titles: names }
 }
 
