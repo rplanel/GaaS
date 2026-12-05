@@ -189,9 +189,9 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    * column is cast to its type and titled.
    */
   async function loadLaidOut(name: string, file: string, delim: string, rows: FileRows, layout: SummaryTableLayout) {
-    const { header, lastComment } = rows
+    const { header, headerComment } = rows
     const columnCount = rows.hasData ? rows.columnCount : Math.max(rows.columnCount, layout.titles?.length ?? 0, 1)
-    const commentTitles = !header && lastComment?.length === columnCount ? lastComment : undefined
+    const commentTitles = !header && headerComment?.length === columnCount ? headerComment : undefined
     const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) =>
       layout.titles?.[i] || header?.[i] || commentTitles?.[i] || `c${i + 1}`))
     if (!rows.hasData) {
@@ -249,8 +249,13 @@ interface FileRows {
   bytes: Uint8Array
   /** The fields of the header row, when the file has one. */
   header?: string[]
-  /** The fields of the last `#` line before the first row, without its `#`. */
-  lastComment?: string[]
+  /**
+   * The fields of the last `#` line before the first row, without its `#`,
+   * when that line can be a header: it has more than one field, or it is the
+   * file's first and only `#` line. A one-field `#` line after other `#`
+   * lines is a note, and leaves this unset.
+   */
+  headerComment?: string[]
   /** The fields of the widest row, header row included. */
   columnCount: number
   /** Whether the file has a row. */
@@ -262,6 +267,8 @@ interface FileRows {
  * its widest row, as `layout` says (see `SummaryTableLayout`):
  *
  * - Every `#` line and blank line before the first other line is a comment.
+ *   The last `#` line is kept as `headerComment` when it can be a header:
+ *   it has more than one field, or it is the file's first and only `#` line.
  * - With `headerRow`, the header row is found there: with `first`, the first
  *   line that is not a comment; with `comment-or-first`, the last `#` line
  *   before it, its `#` taken off, when that `#` line has as many fields as
@@ -325,7 +332,7 @@ function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): F
   return {
     ...body,
     header,
-    lastComment,
+    headerComment,
     columnCount: Math.max(header?.length ?? 0, body.columnCount),
   }
 }

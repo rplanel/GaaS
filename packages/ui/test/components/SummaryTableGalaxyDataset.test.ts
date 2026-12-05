@@ -328,19 +328,32 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(bodyRows(note)).toEqual([['A', 'g1', '3'], ['B', 'g2', '5']])
   })
 
-  // A `#` header line is a tab-separated convention; a csv comment is prose
-  // that may hold commas, and never titles the columns.
-  it('titles a csv dataset from its first line that is not a comment, even when a # line has as many fields', async () => {
+  // R22: a csv's `#` header line is its header row, as a tsv's is: taking
+  // the first line that is not a comment instead drops a row.
+  it('titles a csv dataset from its # header line, and keeps every row', async () => {
+    const chrom = await mountDataset(dataset('hash_header.csv', { extension: 'csv', column_names: ['#chrom', 'start', 'end'] }))
+    await untilLoaded(chrom, '2 rows')
+    expect(titles(chrom)).toEqual(['chrom', 'start', 'end'])
+    expect(bodyRows(chrom)).toEqual([['chr1', '1', '2'], ['chr2', '3', '4']])
+    chrom.unmount()
+
+    const oneRow = await mountDataset(dataset('hash_header_one_row.csv', { extension: 'csv', column_names: ['#id', 'score'], column_types: ['int', 'float'] }))
+    await untilLoaded(oneRow, '1 row')
+    expect(titles(oneRow)).toEqual(['id', 'score'])
+    expect(bodyRows(oneRow)).toEqual([['1', '2.5']])
+  })
+
+  // R22: a csv comment holding as many commas as the header row is taken for
+  // the header row, which then shows as a row: wrong, but no line is lost.
+  it('shows every csv line that is not a comment when a # line has the rows\' fields', async () => {
     const after = await mountDataset(dataset('csv_comma_note_after.csv', { extension: 'csv', column_names: ['# produced by tool x'] }))
-    await untilLoaded(after, '2 rows')
-    expect(titles(after)).toEqual(['gene', 'count'])
-    expect(bodyRows(after)).toEqual([['A', '3'], ['B', '5']])
+    await untilLoaded(after, '3 rows')
+    expect(bodyRows(after)).toEqual([['gene', 'count'], ['A', '3'], ['B', '5']])
     after.unmount()
 
     const lone = await mountDataset(dataset('csv_comma_note_lone.csv', { extension: 'csv', column_names: ['# run date', '2026-12-01'] }))
-    await untilLoaded(lone, '2 rows')
-    expect(titles(lone)).toEqual(['gene', 'count'])
-    expect(bodyRows(lone)).toEqual([['A', '3'], ['B', '5']])
+    await untilLoaded(lone, '3 rows')
+    expect(bodyRows(lone)).toEqual([['gene', 'count'], ['A', '3'], ['B', '5']])
   })
 
   it('titles a one-column tsv dataset from its first line when it is its only # line', async () => {
@@ -389,6 +402,20 @@ describe('comment lines', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
     expect(bodyRows(w)).toEqual([])
     expect(w.text()).not.toContain('SatelliteFinder')
+    // R23: its last `#` line, one field after other `#` lines, is a note.
+    expect(titles(w)).toEqual(['c1'])
+  })
+
+  // R23: a `#` line of one field after other `#` lines is a note, which
+  // titles no column, as it is no header row.
+  it('titles no column from a # note of one field after other # lines', async () => {
+    const w = await mountDataset(dataset('blastn_note.tabular', { column_names: [] }))
+    // `bodyRows` passes over a row of one cell: read the cells themselves.
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('2 rows')
+      expect(w.findAll('tbody tr[data-selectable] td').map(td => td.text())).toEqual(['WP_1', 'WP_2'])
+    }, { timeout: 15_000 })
+    expect(titles(w)).toEqual(['c1'])
   })
 
   it('keeps every title of a csv dataset with a header row and no rows', async () => {

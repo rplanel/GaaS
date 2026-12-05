@@ -22,10 +22,12 @@ export type SummaryTableColumnType = 'integer' | 'decimal' | 'text'
  * fields: the table has as many columns as the widest row, and a shorter
  * row is padded with empty cells. A `#` line or a blank line before the
  * header row (or the first row) is a comment, never a row. A column's title
- * comes from `titles`, else from the header row, else, with no `headerRow`,
+ * comes from `titles`, else from the header row, else, with no header row,
  * from the last `#` line before the first row when that line has as many
- * fields as the table has columns; a column named by none is `c1`, `c2`, …
- * by position. A file with no row is a table with no rows, keeping its
+ * fields as the table has columns and either has more than one field or is
+ * the file's first and only `#` line (a `#` line of one field after other
+ * `#` lines is a note); a column named by none is `c1`, `c2`, … by
+ * position. A file with no row is a table with no rows, keeping its
  * titles.
  */
 export interface SummaryTableLayout {
@@ -48,8 +50,8 @@ export interface SummaryTableLayout {
    * Which line is the header row, never a row itself:
    *
    * - `first`: the first line that is not a comment.
-   * - `comment-or-first`, for a tab-separated file whose column names were
-   *   read off its first line when it starts with `#`: the last `#` line before the first line that
+   * - `comment-or-first`, for column names read off the file's first line
+   *   when it starts with `#`: the last `#` line before the first line that
    *   is not a comment (blank lines may come between them), its `#` taken
    *   off, when it has as many fields as that line and either has more than
    *   one field or is the file's first and only `#` line; else the first
