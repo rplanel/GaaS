@@ -7,7 +7,7 @@ import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
-import { galaxyDatasetSource } from '../../app/utils/galaxyDatasetSource'
+import { galaxyDatasetSource, isGalaxyTableDataset } from '../../app/utils/galaxyDatasetSource'
 import { createNodeDuckDB } from '../nodeDuckDB'
 
 /**
@@ -211,6 +211,48 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
     expect(titles(w)).toEqual(['c1', 'c2', 'c3', 'c4'])
     expect(bodyRows(w)[0]).toEqual(['id', 'system', 'score', 'complete'])
   })
+
+  // A whole number is stored as one, not as a decimal that rounds (R8).
+  it('stores a column Galaxy typed int as whole numbers, and float as decimals', async () => {
+    const w = await mountDataset(dataset('hits.tabular', {
+      column_types: ['int', 'float', 'str'],
+      column_names: ['hits', 'score', 'accession'],
+    }))
+    await untilLoaded(w, '3 rows')
+
+    const described = await usePageEngine().coordinator.query(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE column_name IN ('hits', 'score', 'accession') ORDER BY ordinal_position`,
+    )
+    expect(described.toArray().map(row => [row.column_name, row.data_type])).toEqual([
+      ['hits', 'BIGINT'],
+      ['score', 'DOUBLE'],
+      ['accession', 'VARCHAR'],
+    ])
+  })
+
+  // R10
+  it('tells repeated titles apart, with rows or without', async () => {
+    const w = await mountDataset(dataset('hits.tabular', { column_names: ['id', 'score', 'score'] }))
+    await untilLoaded(w, '3 rows')
+    expect(titles(w)).toEqual(['id', 'score', 'score_2'])
+    w.unmount()
+
+    const empty = await mountDataset(dataset('no_results.csv', { extension: 'csv', column_names: ['', 'genome', 'genome', 'set_id'] }))
+    await vi.waitFor(() => expect(empty.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(empty)).toEqual(['c1', 'genome', 'genome_2', 'set_id'])
+  })
+
+  // R12
+  it('loads the table again when only the dataset\'s layout changes', async () => {
+    const row = dataset('systems_bare.tabular')
+    const w = await mountDataset(row)
+    await untilLoaded(w, '2 rows')
+    expect(titles(w)).toEqual(['c1', 'c2'])
+
+    await w.setProps({ source: galaxyDatasetSource(dataset('systems_bare.tabular', { column_names: ['system', 'length'] })) })
+
+    await vi.waitFor(() => expect(titles(w)).toEqual(['system', 'length']), { timeout: 15_000 })
+  })
 })
 
 // Galaxy counts every line starting with `#`, and every blank line, as a
@@ -243,6 +285,8 @@ describe('comment lines', { timeout: 30_000 }, () => {
     await untilLoaded(w, '2 rows')
 
     expect(bodyRows(w)).toEqual([['Gabija', '12'], ['Druantia #2', '3']])
+    // A # line after the first row titles nothing (R9).
+    expect(titles(w)).toEqual(['c1', 'c2'])
   })
 
   it('titles the columns from the last # line only when it has as many fields as the rows', async () => {
@@ -269,6 +313,90 @@ describe('comment lines', { timeout: 30_000 }, () => {
 
     await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
     expect(titles(w)).toEqual(['c1', 'genome', 'macsyfinder_system_id', 'set_id'])
+  })
+})
+
+// Galaxy reads `tabular`, `bed`, `interval`, … by splitting each line at its
+// tabs (`Tabular.set_meta`), and `csv` and `tsv` with Python's `csv` module,
+// which honours quotes (`BaseCSV.set_meta`, 26.1).
+describe('how a line is read', { timeout: 30_000 }, () => {
+  it('reads a " in a tabular dataset as text, and splits the line at every tab', async () => {
+    const w = await mountDataset(dataset('quote_tab.tabular'))
+    await untilLoaded(w, '2 rows')
+
+    // Read with quotes, the second line would be two cells, `Zorya\t7` and `y`.
+    expect(bodyRows(w)).toEqual([['Gabija', '12', ''], ['"Zorya', '7"', 'y']])
+  })
+
+  it('reads a quoted cell of a tsv dataset whole, tab included', async () => {
+    const w = await mountDataset(dataset('quote_tab.tsv', { extension: 'tsv', column_names: ['id', 'note'], column_types: ['int', 'str'] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(bodyRows(w)).toEqual([['1', 'tab\there'], ['2', 'plain']])
+  })
+
+  it('keeps a first row with fewer fields than the next, padded with empty cells', async () => {
+    const w = await mountDataset(dataset('ragged_first.tabular'))
+    await untilLoaded(w, '3 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2'])
+    expect(bodyRows(w)).toEqual([['Gabija', ''], ['Zorya', '7'], ['Druantia', '3']])
+  })
+
+  it('gives the table as many columns as the widest row, and pads the shorter rows', async () => {
+    const w = await mountDataset(dataset('ragged.tabular', { column_types: ['str', 'int'] }))
+    await untilLoaded(w, '3 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2', 'c3'])
+    expect(bodyRows(w)).toEqual([['Gabija', '12', ''], ['Zorya', '7', 'partial'], ['Druantia', '', '']])
+  })
+
+  // Galaxy took the names off the `#` line, which is the header line: it has
+  // as many fields as the rows.
+  it('titles a tsv dataset from a # header line Galaxy named the columns from, and keeps every row', async () => {
+    const w = await mountDataset(dataset('chrom.tsv', {
+      extension: 'tsv',
+      column_names: ['#chrom', 'start', 'end'],
+      column_types: ['str', 'int', 'int'],
+    }))
+    await untilLoaded(w, '2 rows')
+
+    expect(titles(w)).toEqual(['chrom', 'start', 'end'])
+    expect(bodyRows(w)).toEqual([['chr1', '10', '20'], ['chr2', '30', '40']])
+  })
+
+  it('keeps a csv row whose first cell starts with #', async () => {
+    const w = await mountDataset(dataset('hash_row.csv', { extension: 'csv', column_names: ['id', 'system'] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(bodyRows(w)).toEqual([['1', 'Wadjet'], ['#2', 'Druantia']])
+  })
+
+  it('keeps a quoted csv cell whole across its line breaks, blank and # lines included', async () => {
+    const w = await mountDataset(dataset('multiline.csv', { extension: 'csv', column_names: ['id', 'note'], column_types: ['int', 'str'] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(bodyRows(w)).toEqual([['1', 'first\n\n#not a comment'], ['2', 'plain']])
+  })
+})
+
+describe('which datasets are tables', () => {
+  it('takes Galaxy\'s tab-separated formats, csv and parquet', () => {
+    for (const extension of ['tabular', 'tsv', 'csv', 'parquet', 'bed', 'interval'])
+      expect(isGalaxyTableDataset(dataset('x', { extension }))).toBe(true)
+    for (const extension of ['fasta', 'txt', 'html', undefined])
+      expect(isGalaxyTableDataset(dataset('x', { extension }))).toBe(false)
+  })
+
+  it('titles a tabular dataset with Galaxy\'s names, a leading # taken off', () => {
+    const { layout } = galaxyDatasetSource(dataset('regions.bed', { extension: 'bed', column_names: ['#chrom', 'start'] }))
+    expect(layout).toMatchObject({ reading: 'split', titles: ['chrom', 'start'] })
+    expect(layout?.headerRow).toBeUndefined()
+  })
+
+  it('refuses to read a dataset of any other format as a table', () => {
+    expect(() => galaxyDatasetSource(dataset('genome.fasta', { extension: 'fasta' })))
+      .toThrow('Dataset genome.fasta is fasta, which a summary table cannot read')
   })
 })
 
@@ -320,6 +448,18 @@ describe('the CSV/TSV ceiling', { timeout: 30_000 }, () => {
     sizes.set('hits.tabular', 150_000_000)
     const large = await mountDataset(dataset('hits.tabular'), { ceiling: 200_000_000 })
     await untilLoaded(large, '3 rows')
+  })
+
+  // R11
+  it('takes the size a source gives over the one Storage reports', async () => {
+    wrapper = await mountSuspended(SummaryTable, {
+      props: { source: { ...galaxyDatasetSource(dataset('hits.tabular')), size: 150_000_000 } },
+    })
+
+    await vi.waitFor(() => expect(wrapper!.text()).toContain('too large to explore in the browser'))
+    expect(wrapper.text()).toContain('150 MB')
+    expect(storageCalls.filter(call => call.startsWith('info'))).toEqual([])
+    expect(downloads).toEqual([])
   })
 
   it('sets no ceiling on a Parquet dataset', async () => {

@@ -18,17 +18,43 @@ export type SummaryTableColumnType = 'integer' | 'decimal' | 'text'
  * How a CSV or TSV source is laid out, when its file does not say it in a
  * header row DuckDB can detect, as a Galaxy tabular dataset does not.
  *
- * With a layout, a line starting with `#`, or a blank line, is a comment
- * wherever it is in the file, as Galaxy counts one: it is never loaded as a
- * row. With `headerRow`, the first other line is the header row, also never
- * a row. A column's title comes from `titles`, else from the header row,
- * else from the last `#` line before the first row when that line has as
- * many fields as the rows; a column named by none is `c1`, `c2`, … by
- * position. A file with no row is a table with no rows, keeping its titles.
+ * Every line is read as `reading` says, and a row may have any number of
+ * fields: the table has as many columns as the widest row, and a shorter
+ * row is padded with empty cells. A `#` line or a blank line before the
+ * header row (or the first row) is a comment, never a row. A column's title
+ * comes from `titles`, else from the header row, else, with no `headerRow`,
+ * from the last `#` line before the first row when that line has as many
+ * fields as the table has columns; a column named by none is `c1`, `c2`, …
+ * by position. A file with no row is a table with no rows, keeping its
+ * titles.
  */
 export interface SummaryTableLayout {
-  /** Whether the first line that is not a comment is a header row. */
-  headerRow?: boolean
+  /**
+   * How a line is read, as Galaxy reads the dataset's format:
+   *
+   * - `split` (the default), as `Tabular.set_meta` reads `tabular`, `bed`,
+   *   `interval`, …: a line is a row, cut at every delimiter, and a `"` is
+   *   text like any other character. A line starting with `#`, or a blank
+   *   line, is a comment wherever it is.
+   * - `quoted`, as `BaseCSV.set_meta` reads `csv` and `tsv`, with Python's
+   *   `csv` module: a cell may be quoted with `"`, and a quoted cell may hold
+   *   the delimiter, line breaks and `""` for a `"`. Only the comments before
+   *   the header row (or the first row) are taken out: after it every line
+   *   is data, one starting with `#` included, and only a blank line between
+   *   rows is skipped.
+   */
+  reading?: 'split' | 'quoted'
+  /**
+   * Which line is the header row, never a row itself:
+   *
+   * - `first`: the first line that is not a comment.
+   * - `comment-or-first`, for column names read off a `#` line: the last `#`
+   *   line before the first other line, its `#` taken off, when it has as
+   *   many fields as that line; else that line.
+   *
+   * With none, every line that is not a comment is a row.
+   */
+  headerRow?: 'first' | 'comment-or-first'
   /** The title of each column, by position. */
   titles?: string[]
   /** The type of each column, by position; a column with none is text. */

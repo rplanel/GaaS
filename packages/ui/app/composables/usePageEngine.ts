@@ -173,7 +173,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const bytes = new Uint8Array(await response.arrayBuffer())
     const delim = source.format === 'tsv' ? '\t' : ','
     // Read before registering: the buffer is transferred to DuckDB's worker.
-    const rows = source.layout ? rowsOf(bytes, !!source.layout.headerRow) : undefined
+    const rows = source.layout ? rowsOf(bytes, source.layout, delim) : undefined
     await duckdb.registerFileBuffer(file, rows?.bytes ?? bytes)
     loaded.set(name, { kind: 'TABLE', file })
     if (source.layout && rows)
@@ -183,30 +183,42 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   }
 
   /**
-   * Load a CSV or TSV file with no header row DuckDB can detect: every cell
-   * is read as text, then each column is cast to its type and titled as
-   * `layout` says (see `SummaryTableLayout`).
+   * Load a CSV or TSV file laid out as `layout` says (see
+   * `SummaryTableLayout`), from its rows as `rowsOf` found them: every cell
+   * is read as text into as many columns as the widest row has, then each
+   * column is cast to its type and titled.
    */
-  async function loadLaidOut(name: string, file: string, delim: string, lines: FileRows, layout: SummaryTableLayout) {
-    const headerTitles = lines.header?.split(delim).map(title => title.trim())
-    const commentTitles = lines.lastComment?.split(delim).map(title => title.trim())
-    const titleOf = (i: number, columnCount: number) =>
-      layout.titles?.[i] || headerTitles?.[i] || (commentTitles?.length === columnCount ? commentTitles[i] : undefined) || `c${i + 1}`
-    if (!lines.hasData) {
-      const columnCount = layout.titles?.length || headerTitles?.length || 1
-      const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) => titleOf(i, -1)))
+  async function loadLaidOut(name: string, file: string, delim: string, rows: FileRows, layout: SummaryTableLayout) {
+    const { header, lastComment } = rows
+    const columnCount = rows.hasData ? rows.columnCount : Math.max(rows.columnCount, layout.titles?.length ?? 0, 1)
+    const commentTitles = !header && lastComment?.length === columnCount ? lastComment : undefined
+    const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) =>
+      layout.titles?.[i] || header?.[i] || commentTitles?.[i] || `c${i + 1}`))
+    if (!rows.hasData) {
       const columns = titles.map((title, i) => `${sqlIdentifier(title)} ${sqlType(layout.types?.[i] ?? 'text')}`)
       await coordinator.exec(`CREATE TABLE ${name} (${columns.join(', ')})`)
       return
     }
+    // Nothing is left to DuckDB's sniffer, which guesses quotes in a
+    // tab-split file, takes `#` for a comment, and sizes the table on the
+    // first rows. A row with fewer fields than `columns` is padded with NULL.
+    const cells = titles.map((_, i) => `c${i + 1}`)
+    const options = [
+      `delim = ${sqlString(delim)}`,
+      'header = false',
+      'auto_detect = false',
+      `columns = {${cells.map(cell => `${sqlString(cell)}: 'VARCHAR'`).join(', ')}}`,
+      'null_padding = true',
+      'comment = \'\'',
+      // The parallel reader refuses `null_padding` over a quoted cell that
+      // holds a line break.
+      ...layout.reading === 'quoted' ? ['quote = \'"\'', 'escape = \'"\'', 'parallel = false'] : ['quote = \'\'', 'escape = \'\''],
+    ]
     const staged = `${name}_text`
-    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, delim = ${sqlString(delim)}, header = false, all_varchar = true)`)
+    await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, ${options.join(', ')})`)
     try {
-      const described = await coordinator.query(`DESCRIBE ${staged}`)
-      const fileColumns = described.toArray().map(column => String(column.column_name))
-      const titles = uniqueTitles(fileColumns.map((_, i) => titleOf(i, fileColumns.length)))
-      const select = fileColumns.map((column, i) =>
-        `${castTo(sqlIdentifier(column), layout.types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
+      const select = cells.map((cell, i) =>
+        `${castTo(sqlIdentifier(cell), layout.types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
       )
       // Cast from a table, not from `read_csv`: DuckDB 2.0 pushes a cast on
       // the reader's output down into the reader, `TRY_CAST` included, and
@@ -226,62 +238,200 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   }
 }
 
+const HASH = 0x23
+const QUOTE = 0x22
+const NEWLINE = 0x0A
+const RETURN = 0x0D
+
 /** A file's rows, and what the lines before its first row say. */
 interface FileRows {
-  /** The file without its comment lines, blank lines and header row. */
+  /** The file's rows: what follows its header row, comments taken out. */
   bytes: Uint8Array
-  /** The header row, when the file has one. */
-  header?: string
-  /** The text of the last comment line before the first row, without its `#`. */
-  lastComment?: string
+  /** The fields of the header row, when the file has one. */
+  header?: string[]
+  /** The fields of the last `#` line before the first row, without its `#`. */
+  lastComment?: string[]
+  /** The fields of the widest row, header row included. */
+  columnCount: number
   /** Whether the file has a row. */
   hasData: boolean
 }
 
 /**
- * Take a file's comment lines, blank lines and header row out of it. A line
- * starting with `#`, or a blank line, is a comment wherever it is, as Galaxy
- * counts one (`Tabular.set_meta`); a `#` further on in a line is text. With
- * `headerRow`, the first other line is the header row.
+ * Take a file's comments and header row out of it, and count the fields of
+ * its widest row, as `layout` says (see `SummaryTableLayout`):
+ *
+ * - Every `#` line and blank line before the first other line is a comment.
+ * - With `headerRow`, the header row is found there. It is read as one line,
+ *   so a header row with a quoted line break is misread.
+ * - Read `split`, every line after it is cut at every delimiter, and one
+ *   starting with `#`, or blank, is a comment too.
+ * - Read `quoted`, what follows is handed to DuckDB as it is, and its fields
+ *   are counted the way DuckDB and Python's `csv` module read a well-formed
+ *   file: a `"` opens a quoted cell only at the start of a cell. A malformed
+ *   quote that DuckDB reads otherwise fails the load.
  *
  * DuckDB's own `comment` option cuts a line at any `#`, and its sniffer
- * fails on a file whose `#` lines have fewer fields than its rows.
+ * sizes the table on the first rows; neither is used.
  */
-function rowsOf(bytes: Uint8Array, headerRow: boolean): FileRows {
+function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): FileRows {
+  const quoted = layout.reading === 'quoted'
   const decoder = new TextDecoder()
-  const kept: Uint8Array[] = []
-  const rows: Omit<FileRows, 'bytes'> = { hasData: false }
-  let length = 0
-  for (let from = 0; from < bytes.length;) {
-    const newline = bytes.indexOf(0x0A, from)
-    const end = newline === -1 ? bytes.length : newline + 1
+  const text = (line: Uint8Array) => decoder.decode(line).replace(/\r?\n$/, '')
+  const fieldsOf = (line: string) => (quoted ? quotedFields(line, delim) : line.split(delim)).map(field => field.trim())
+
+  let from = 0
+  let lastComment: string[] | undefined
+  while (from < bytes.length) {
+    const end = lineEnd(bytes, from)
     const line = bytes.subarray(from, end)
+    if (line[0] === HASH)
+      lastComment = fieldsOf(text(line.subarray(1)))
+    else if (!isBlank(line))
+      break
     from = end
-    if (line[0] === 0x23) {
-      if (!rows.hasData)
-        rows.lastComment = decoder.decode(line.subarray(1)).replace(/\r?\n$/, '')
-    }
-    else if (line[0] === 0x0A || (line[0] === 0x0D && line[1] === 0x0A)) {
-      // A blank line.
-    }
-    else if (headerRow && rows.header === undefined) {
-      rows.header = decoder.decode(line).replace(/\r?\n$/, '')
+  }
+
+  let header: string[] | undefined
+  if (layout.headerRow && from < bytes.length) {
+    const end = lineEnd(bytes, from)
+    const first = fieldsOf(text(bytes.subarray(from, end)))
+    if (layout.headerRow === 'comment-or-first' && lastComment?.length === first.length) {
+      header = lastComment
     }
     else {
-      rows.hasData = true
-      kept.push(line)
-      length += line.length
+      header = first
+      from = end
     }
   }
+
+  const body = quoted ? quotedRows(bytes, from, delim) : splitRows(bytes, from, delim)
+  return {
+    ...body,
+    header,
+    lastComment,
+    columnCount: Math.max(header?.length ?? 0, body.columnCount),
+  }
+}
+
+/** The end of the line starting at `from`, its line break included. */
+function lineEnd(bytes: Uint8Array, from: number) {
+  const newline = bytes.indexOf(NEWLINE, from)
+  return newline === -1 ? bytes.length : newline + 1
+}
+
+function isBlank(line: Uint8Array) {
+  return line.length === 0 || line[0] === NEWLINE || (line[0] === RETURN && (line.length === 1 || line[1] === NEWLINE))
+}
+
+/**
+ * The rows of a split file from `from` on: every line but those starting
+ * with `#` and blank ones, each cut at every delimiter (`Tabular.set_meta`).
+ */
+function splitRows(bytes: Uint8Array, from: number, delim: string): Pick<FileRows, 'bytes' | 'columnCount' | 'hasData'> {
+  const delimiter = delim.charCodeAt(0)
+  const kept: Uint8Array[] = []
+  let length = 0
+  let columnCount = 0
+  while (from < bytes.length) {
+    const end = lineEnd(bytes, from)
+    const line = bytes.subarray(from, end)
+    from = end
+    if (line[0] === HASH || isBlank(line))
+      continue
+    let fields = 1
+    for (let at = line.indexOf(delimiter); at !== -1; at = line.indexOf(delimiter, at + 1))
+      fields++
+    columnCount = Math.max(columnCount, fields)
+    kept.push(line)
+    length += line.length
+  }
   if (length === bytes.length)
-    return { ...rows, bytes }
+    return { bytes, columnCount, hasData: length > 0 }
   const out = new Uint8Array(length)
   let at = 0
   for (const line of kept) {
     out.set(line, at)
     at += line.length
   }
-  return { ...rows, bytes: out }
+  return { bytes: out, columnCount, hasData: length > 0 }
+}
+
+/**
+ * The rows of a quoted file from `from` on, left whole, and the fields of the
+ * widest. A blank line between rows is no row; DuckDB skips it too.
+ */
+function quotedRows(bytes: Uint8Array, from: number, delim: string): Pick<FileRows, 'bytes' | 'columnCount' | 'hasData'> {
+  const delimiter = delim.charCodeAt(0)
+  let columnCount = 0
+  let fields = 1
+  let inQuotes = false
+  let cellStart = true
+  let blank = true
+  for (let i = from; i <= bytes.length; i++) {
+    const byte = i < bytes.length ? bytes[i] : NEWLINE
+    if (inQuotes) {
+      if (byte === QUOTE) {
+        if (bytes[i + 1] === QUOTE)
+          i++
+        else
+          inQuotes = false
+      }
+      continue
+    }
+    if (byte === NEWLINE) {
+      if (!blank)
+        columnCount = Math.max(columnCount, fields)
+      fields = 1
+      cellStart = true
+      blank = true
+    }
+    else if (byte === delimiter) {
+      fields++
+      cellStart = true
+      blank = false
+    }
+    else if (byte !== RETURN) {
+      inQuotes = byte === QUOTE && cellStart
+      cellStart = false
+      blank = false
+    }
+  }
+  return { bytes: from === 0 ? bytes : bytes.slice(from), columnCount, hasData: columnCount > 0 }
+}
+
+/** The cells of one line of a quoted file, unquoted. */
+function quotedFields(line: string, delim: string): string[] {
+  const fields: string[] = []
+  let field = ''
+  let inQuotes = false
+  let cellStart = true
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i]!
+    if (inQuotes) {
+      if (char !== '"')
+        field += char
+      else if (line[i + 1] === '"')
+        field += line[++i]
+      else
+        inQuotes = false
+    }
+    else if (char === delim) {
+      fields.push(field)
+      field = ''
+      cellStart = true
+      continue
+    }
+    else if (char === '"' && cellStart) {
+      inQuotes = true
+    }
+    else {
+      field += char
+    }
+    cellStart = false
+  }
+  fields.push(field)
+  return fields
 }
 
 /** Titles made distinct, a repeated one taking a `_2`, `_3`, … suffix: they name the table's columns. */
