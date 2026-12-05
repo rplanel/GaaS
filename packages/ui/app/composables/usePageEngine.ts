@@ -266,8 +266,8 @@ interface FileRows {
  *   line that is not a comment; with `lone-comment-or-first`, the file's
  *   first line, its `#` taken off, when it is the only `#` line before the
  *   first other line and has as many fields as that line, else that line.
- *   It is read as one line, so a header row with a quoted line break is
- *   misread.
+ *   Read `quoted`, the header row ends where its record ends, so a quoted
+ *   cell's line break stays inside it.
  * - Read `split`, every line after it is cut at every delimiter, and one
  *   starting with `#`, or blank, is a comment too.
  * - Read `quoted`, what follows is handed to DuckDB as it is, and its fields

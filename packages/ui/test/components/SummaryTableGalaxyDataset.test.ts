@@ -430,6 +430,15 @@ describe('how a line is read', { timeout: 30_000 }, () => {
     expect(titles(w)[1]).toBe('x')
   })
 
+  // R20
+  it('ends a csv dataset\'s header row where a later quoted cell ends', async () => {
+    const w = await mountDataset(dataset('header_break_later.csv', { extension: 'csv', column_names: ['x', 'long\nname'] }))
+    await untilLoaded(w, '1 row')
+
+    expect(bodyRows(w)).toEqual([['1', '2']])
+    expect(titles(w)[0]).toBe('x')
+  })
+
   it('keeps a csv row whose first cell starts with #', async () => {
     const w = await mountDataset(dataset('hash_row.csv', { extension: 'csv', column_names: ['id', 'system'] }))
     await untilLoaded(w, '2 rows')
@@ -493,6 +502,10 @@ describe('the CSV/TSV ceiling', { timeout: 30_000 }, () => {
     const link = w.find('a[href]')
     expect(link.text()).toContain('Download')
     expect(link.attributes('href')).toBe(`${signedUrl('owner/0b5e/hits.tabular')}&download=`)
+    // Nothing is loaded after the refusal either: the file is signed once,
+    // for its download link, and never fetched (R19).
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(storageCalls).toEqual(['info analysis_files/owner/0b5e/hits.tabular', 'sign analysis_files/owner/0b5e/hits.tabular'])
     expect(downloads).toEqual([])
     expect(w.find('table').exists()).toBe(false)
   })
