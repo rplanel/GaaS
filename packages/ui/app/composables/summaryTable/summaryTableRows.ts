@@ -6,6 +6,7 @@ import { asc, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
+import { isEmptyCell } from './columnTypes'
 import { errorText } from './errorText'
 
 /** Rows fetched per query as the reader scrolls. */
@@ -20,7 +21,10 @@ export interface SummaryTableColumn {
   type: string
 }
 
-/** How the rows are sorted: by one column, ascending or descending, its empty cells last. */
+/**
+ * How the rows are sorted: by one column, ascending or descending, its empty
+ * cells (`isEmptyCell`) last.
+ */
 export interface SummaryTableSort {
   column: string
   descending: boolean
@@ -108,13 +112,17 @@ export function connectSummaryTableRows(params: {
       const offset = this.#nextOffset
       this.#nextOffset = 0
       this.#sent.push(offset)
-      // DuckDB sorts NULL last either way. Rows that tie keep no promised
+      // Empty cells last either way: NULL, and an empty string or NaN, which
+      // DuckDB would sort among the values. Rows that tie keep no promised
       // order, as unsorted rows keep none: pages are read in one thread.
       const sort = this.#sort
+      const sorted = sort && columns.value.find(({ name }) => name === sort.column)
       return Query.from(table)
         .select(columns.value.map(column => column.name))
         .where(filter ?? [])
-        .orderby(sort ? (sort.descending ? desc : asc)(column(sort.column)) : [])
+        .orderby(sort && sorted
+          ? [asc(isEmptyCell(column(sort.column), sorted.type)), (sort.descending ? desc : asc)(column(sort.column))]
+          : [])
         .limit(ROWS_PAGE_SIZE)
         .offset(offset)
     }

@@ -1,7 +1,8 @@
 import type { ColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
 import { Selection } from '@uwdata/mosaic-core'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { connectColumnHistogram, isNumbersType } from '../../app/composables/summaryTable/columnHistogram'
+import { connectColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
+import { isNumbersType } from '../../app/composables/summaryTable/columnTypes'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
 

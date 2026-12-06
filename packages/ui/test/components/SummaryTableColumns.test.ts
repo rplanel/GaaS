@@ -21,6 +21,16 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `columns.tsv`, read as a Galaxy tabular dataset with a header row: 5 rows
  * of `id` (1 to 5), `system` (Thoeris, Gabija, Zorya, Thoeris, Wadjet),
  * `hits` (12, 3, NA, 7, 25) and `accession` (NP_A to NP_E).
+ *
+ * `decimals.tsv` and `whole.tsv`: 3 rows of `id` and a text `score`, which
+ * holds 2, 3.5 and 0x10, or 2, 1e20 and 0x10. DuckDB reads 0x10 as the
+ * BIGINT 16 but as no DOUBLE, so as no number, and 1e20 as no BIGINT.
+ *
+ * `sniffed.csv`: 3 rows of `id` and `count` (12, NA, 7), which DuckDB detects
+ * as text. `dates.csv`: 2 rows of `id` and `day`, which it detects as dates.
+ *
+ * `empties.parquet`: 7 rows. `name` is NULL in row 2 and an empty string in
+ * row 3; `score` is NULL in row 2 and NaN in row 3.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -72,7 +82,11 @@ vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function
 })
 
 beforeAll(async () => {
-  usePageEngine({ duckdb: await createNodeDuckDB() })
+  usePageEngine({
+    duckdb: await createNodeDuckDB({
+      [signedUrl('empties.parquet')]: fixture('empties.parquet'),
+    }),
+  })
 }, 30_000)
 
 let wrapper: VueWrapper | undefined
@@ -189,6 +203,63 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(bodyRows(w).map(cells => cells[1])).toEqual(['2', '3.5', ''])
   })
 
+  it('reads a value too large for a whole number as a decimal one, and 0x10 as no number', async () => {
+    const w = await mountTable({
+      source: { bucket: 'analysis_files', path: 'whole.tsv', layout: { headerRow: 'first' } },
+      columns: { score: { kind: 'numbers' } },
+    })
+    await untilLoaded(w, '3 rows')
+
+    expect(await summaryKind(w, 'score')).toBe('histogram')
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['2', '100000000000000000000', ''])
+  })
+
+  it('reads numbers into a text column of a CSV file whose types DuckDB detected', async () => {
+    const source: SummaryTableSource = { bucket: 'analysis_files', path: 'sniffed.csv' }
+    const plain = await mountTable({ source })
+    await untilLoaded(plain, '3 rows')
+    expect(await summaryKind(plain, 'count')).toBe('categories')
+    plain.unmount()
+
+    const w = await mountTable({ source, columns: { count: { kind: 'numbers' } } })
+    await untilLoaded(w, '3 rows')
+
+    expect(await summaryKind(w, 'count')).toBe('histogram')
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['12', '', '7'])
+  })
+
+  it('reads numbers into a text column of a Parquet file, and still searches the others', async () => {
+    const w = await mountTable({
+      source: { bucket: 'analysis_files', path: 'empties.parquet' },
+      columns: { name: { kind: 'numbers' } },
+    })
+    await untilLoaded(w, '7 rows')
+
+    expect(await summaryKind(w, 'name')).toBe('histogram')
+    expect(bodyRows(w).every(cells => cells[columnTitles(w).indexOf('name')] === '')).toBe(true)
+  })
+
+  it('leaves a column of dates as categories when told it holds numbers', async () => {
+    const w = await mountTable({
+      source: { bucket: 'analysis_files', path: 'dates.csv' },
+      columns: { day: { kind: 'numbers' } },
+    })
+    await untilLoaded(w, '2 rows')
+
+    // Loaded, its dates kept: no cell is empty.
+    expect(await summaryKind(w, 'day')).toBe('categories')
+    expect(bodyRows(w).map(cells => cells[1]).every(Boolean)).toBe(true)
+  })
+
+  it('offers to clear a filter the shared filter state held before the table loaded', async () => {
+    const selection = Selection.crossfilter()
+    selection.update(clausePoint('system', 'Thoeris', { source: {} }))
+    const w = await mountTable({ selection })
+    await untilLoaded(w, '2 of 5 rows')
+
+    expect(w.findAll('button').some(button => button.text() === 'Clear filters')).toBe(true)
+  })
+
   it('summarises a column of numbers as categories when told to', async () => {
     const source = columnsSource(['integer', 'text', 'integer', 'text'])
     const plain = await mountTable({ source })
@@ -257,6 +328,10 @@ describe('sorting', { timeout: 30_000 }, () => {
     return w.findAll('thead th')[index]!.find('button[data-sort]').trigger('click')
   }
 
+  function sortState(w: VueWrapper, title: string) {
+    return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('button[data-sort]').attributes('data-sort')
+  }
+
   async function untilIds(w: VueWrapper, expected: string[]) {
     await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(expected), { timeout: 15_000 })
   }
@@ -287,6 +362,37 @@ describe('sorting', { timeout: 30_000 }, () => {
 
     await untilSearched(w, '', '5 rows')
     await untilIds(w, ['2', '4', '1', '5', '3'])
+  })
+
+  it('sorts an empty string and NaN last, as empty cells', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'empties.parquet' } })
+    await untilLoaded(w, '7 rows')
+    const cellsOf = (title: string) => bodyRows(w).map(cells => cells[columnTitles(w).indexOf(title)])
+
+    for (const title of ['name', 'score']) {
+      await sortBy(w, title)
+      await vi.waitFor(() => expect(cellsOf(title).slice(0, 5)).not.toContain(''), { timeout: 15_000 })
+      expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')
+      await sortBy(w, title)
+      await vi.waitFor(() => expect(sortState(w, title)).toBe('descending'), { timeout: 15_000 })
+      await vi.waitFor(() => {
+        expect(cellsOf(title).slice(0, 5)).not.toContain('')
+        expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')
+      }, { timeout: 15_000 })
+    }
+  })
+
+  it('drops the sort when its column is hidden', async () => {
+    const w = await mountTable({ source })
+    await untilLoaded(w, '5 rows')
+    await sortBy(w, 'hits')
+    await untilIds(w, ['2', '4', '1', '5', '3'])
+
+    await w.setProps({ columns: { hits: { hidden: true } } })
+
+    await untilIds(w, ['1', '2', '3', '4', '5'])
+    await sortBy(w, 'system')
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[1])).toEqual(['Gabija', 'Thoeris', 'Thoeris', 'Wadjet', 'Zorya']), { timeout: 15_000 })
   })
 
   it('sorts by one column at a time', async () => {

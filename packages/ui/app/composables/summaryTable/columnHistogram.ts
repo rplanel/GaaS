@@ -6,6 +6,7 @@ import { and, column, count, float64, floor, isBetween, isNotNull, isNull, liter
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
+import { isFloatingType } from './columnTypes'
 import { errorText } from './errorText'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
@@ -17,16 +18,7 @@ export const HISTOGRAM_BINS = 18
  */
 export const HISTOGRAM_WIDTH = 200
 
-/** DuckDB's numeric types, as `DESCRIBE` names them. */
-const NUMERIC_TYPE = /^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|FLOAT|DOUBLE|REAL|DECIMAL\b.*)$/i
 const INTEGER_TYPE = /INT/i
-/** The floating-point types, whose columns can hold NaN and infinities. */
-const FLOATING_TYPE = /^(?:FLOAT|DOUBLE|REAL)$/i
-
-/** Whether a column of this DuckDB type is summarised as numbers. */
-export function isNumbersType(type: string) {
-  return NUMERIC_TYPE.test(type)
-}
 
 /**
  * The equal-width bins of a column: `count` bins of `step` from `start`. A
@@ -149,7 +141,7 @@ export function connectColumnHistogram(params: {
   const field = column(params.column)
   // NaN is no number: it counts as empty with NULL. An infinity is a value,
   // drawn in an end bin, though the bins span the finite values alone.
-  const floating = FLOATING_TYPE.test(params.type)
+  const floating = isFloatingType(params.type)
   const valued = floating ? and(isNotNull(field), sql`NOT isnan(${field})`) : isNotNull(field)
   const empty = floating ? or(isNull(field), sql`isnan(${field})`) : isNull(field)
   const bins = shallowRef<HistogramBins>()

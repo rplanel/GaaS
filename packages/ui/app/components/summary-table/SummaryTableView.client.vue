@@ -5,7 +5,7 @@ import type { SummaryTableRow, SummaryTableRows, SummaryTableSort } from '../../
 import type { SummaryTableColumnConfig, SummaryTableColumnKind, SummaryTableColumns, SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { clauseMatch, Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
-import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
+import { isNumbersType } from '../../composables/summaryTable/columnTypes'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { searchPredicate, usePageEngine } from '../../composables/usePageEngine'
@@ -37,8 +37,8 @@ const UButton = resolveComponent('UButton')
 
 const supabase = useSupabaseClient()
 const engine = usePageEngine()
-// Read once: the column summaries and the rows are connected to it.
-
+// Read once: the column summaries and the rows are connected to it, so a
+// `selection` the parent swaps for another later is not followed.
 const selection = props.selection ?? Selection.crossfilter()
 
 /** Whether any filter narrows the rows. */
@@ -46,6 +46,8 @@ const filtering = ref(false)
 function onFilterChange() {
   filtering.value = selection.clauses.some(clause => clause.predicate)
 }
+// A shared filter state may hold filters already.
+onFilterChange()
 selection.addEventListener('value', onFilterChange)
 onBeforeUnmount(() => selection.removeEventListener('value', onFilterChange))
 
@@ -114,7 +116,9 @@ function dropSearch() {
 
 /** The cell slots given (`<column>-cell`), passed through to `UTable`. */
 const slots = useSlots()
-const cellSlots = computed(() => Object.keys(slots).filter(name => name.endsWith('-cell')))
+function cellSlots() {
+  return Object.keys(slots).filter(name => name.endsWith('-cell'))
+}
 
 /** The loaded table's name in the page engine, once its rows are connected. */
 const tableName = ref<string>()
@@ -123,7 +127,7 @@ const loadError = ref<string>()
 /** A CSV or TSV source above the ceiling: its size, and where to download it instead. */
 const refusal = ref<{ size: number, ceiling: number, downloadUrl: string }>()
 
-const columns = computed(() => tableRows.value?.columns.value ?? [])
+const loadedColumns = computed(() => tableRows.value?.columns.value ?? [])
 const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
 const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
@@ -137,7 +141,7 @@ const error = computed(() => loadError.value ?? tableRows.value?.error.value?.me
  */
 const drawnColumns = computed(() => {
   const config = props.columns ?? {}
-  const ordered = columns.value
+  const ordered = loadedColumns.value
     .map((column, position) => ({ ...column, position, order: config[column.name]?.order }))
     .filter(column => !config[column.name]?.hidden)
   return ordered.sort((a, b) =>
@@ -171,9 +175,21 @@ function cycleSort(name: string) {
   tableRows.value?.sortBy(sort.value)
 }
 
-/** A column's kind: the configured one, else the one its DuckDB type gives. */
+// A column the configuration hides, once drawn no more, sorts nothing.
+watch(drawnColumns, (drawn) => {
+  if (sort.value && !drawn.some(column => column.name === sort.value!.column)) {
+    sort.value = undefined
+    tableRows.value?.sortBy(undefined)
+  }
+})
+
+/**
+ * A column's kind: the one its DuckDB type gives, unless it is configured as
+ * categories. A column configured as numbers was cast at load, if its type
+ * could be.
+ */
 function kindOf(name: string, type: string): SummaryTableColumnKind {
-  return props.columns?.[name]?.kind ?? (isNumbersType(type) ? 'numbers' : 'categories')
+  return props.columns?.[name]?.kind !== 'categories' && isNumbersType(type) ? 'numbers' : 'categories'
 }
 
 const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => drawnColumns.value.map(({ name, type }) => ({
@@ -405,7 +421,7 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
         :virtualize="{ onChange: onVirtualChange }"
         class="h-[60vh]"
       >
-        <template v-for="slotName in cellSlots" #[slotName]="slotProps">
+        <template v-for="slotName in cellSlots()" #[slotName]="slotProps">
           <slot :name="slotName" v-bind="slotProps" />
         </template>
       </UTable>

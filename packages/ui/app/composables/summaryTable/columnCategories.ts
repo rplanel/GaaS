@@ -7,6 +7,7 @@ import { cast, column, count, isNull, literal, or, Query, sql } from '@uwdata/mo
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
+import { isTextType } from './columnTypes'
 import { errorText } from './errorText'
 
 /**
@@ -79,11 +80,6 @@ const TAIL = LABELLED_VALUES + 1
 const UNIQUE = LABELLED_VALUES + 2
 const EMPTY = -1
 
-/** Whether a column of this DuckDB type holds text: its empty string is empty too. */
-function isText(type: string) {
-  return /^VARCHAR$/i.test(type)
-}
-
 /**
  * The column summary of a column of categories, over the page's engine. The
  * column's values and their counts are read once into a table derived from
@@ -105,8 +101,8 @@ export function connectColumnCategories(params: {
   // Every filter of this column is written over this one node: Mosaic
   // pre-aggregates the other summaries by it, and rewrites each filter of
   // this column to read the pre-aggregated column in its place.
-  const value: ExprNode = isText(params.type) ? field : cast(field, 'VARCHAR')
-  const empty: ExprNode = isText(params.type) ? or(isNull(value), sql`${value} = ''`) : isNull(value)
+  const value: ExprNode = isTextType(params.type) ? field : cast(field, 'VARCHAR')
+  const empty: ExprNode = isTextType(params.type) ? or(isNull(value), sql`${value} = ''`) : isNull(value)
 
   const segments = shallowRef<CategorySegment[]>([])
   const distinct = ref<number>()

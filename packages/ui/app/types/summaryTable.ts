@@ -105,10 +105,12 @@ export interface SummaryTableColumnConfig {
   order?: number
   /**
    * Its kind, over the one its type gives (Galaxy's column type, a Parquet
-   * schema or CSV detection). A column made `numbers` is read as numbers
-   * when the table is loaded: as whole numbers if every value that reads as
-   * a number is one, else as decimal numbers, and a cell that reads as no
-   * number is empty. A column made `categories` keeps its type.
+   * schema or CSV detection). A column of text or of true/false made
+   * `numbers` is read as numbers when the table is loaded: as whole numbers
+   * if every value that reads as a number is one, else as decimal numbers,
+   * and a cell that reads as no number is empty; a column of another type,
+   * such as dates, stays categories. A column made `categories` keeps its
+   * type.
    */
   kind?: SummaryTableColumnKind
   /**
