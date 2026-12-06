@@ -19,15 +19,15 @@ export type SummaryTableColumnType = 'integer' | 'decimal' | 'text'
  * header row DuckDB can detect, as a Galaxy tabular dataset does not.
  *
  * Every line is read as `reading` says, and a row may have any number of
- * fields: the table has as many columns as the widest row, and a shorter
- * row is padded with empty cells. A `#` line or a blank line before the
- * header row (or the first row) is a comment, never a row. A column's title
- * comes from `titles`, else from the header row, else, with no header row,
- * from the last `#` line before the first row when that line has as many
- * fields as the table has columns and either has more than one field or is
- * the file's first and only `#` line (a `#` line of one field after other
- * `#` lines is a note); a column named by none is `c1`, `c2`, … by
- * position. A file with no row is a table with no rows, keeping its
+ * fields: the table has as many columns as the widest row, header row
+ * included, and a shorter row is padded with empty cells. A `#` line or a
+ * blank line before the header row (or the first row) is a comment, never a
+ * row. A column's title comes from `titles`, else from the header row,
+ * else, with no header row, from the last `#` line before the first row
+ * when that line has more than one field, or when it is the file's first
+ * and only `#` line and the table has one column (a `#` line of one field
+ * after other `#` lines is a note); a column named by none is `c1`, `c2`, …
+ * by position. A file with no row is a table with no rows, keeping its
  * titles.
  */
 export interface SummaryTableLayout {
@@ -53,9 +53,9 @@ export interface SummaryTableLayout {
    * - `comment-or-first`, for column names read off the file's first line
    *   when it starts with `#`: the last `#` line before the first line that
    *   is not a comment (blank lines may come between them), its `#` taken
-   *   off, when it has as many fields as that line and either has more than
-   *   one field or is the file's first and only `#` line; else the first
-   *   line that is not a comment.
+   *   off, when it has more than one field, however many that line has, or
+   *   when it is the file's first and only `#` line and both have one field;
+   *   else the first line that is not a comment.
    *
    * With none, every line that is not a comment is a row.
    */

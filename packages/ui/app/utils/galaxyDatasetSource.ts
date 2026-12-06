@@ -47,13 +47,14 @@ export function isGalaxyTableDataset(dataset: DatasetRow): boolean {
  *   When they do, the line was a comment, and the header row is found in the
  *   file (`headerRow: 'comment-or-first'`), which titles the columns: it is
  *   the last `#` line before the first line that is not a comment, its `#`
- *   taken off, when it has as many fields as that line and either has more
- *   than one field or is the file's only `#` line (a `#chrom` header, after
- *   `##` lines or not), else the first line that is not a comment (the
- *   MacSyFinder outputs, which start with `# macsyfinder 2.0` and more `#`
- *   lines of one field). A `csv` comment holding commas that splits into as
- *   many fields (`# run date,2026-12-01`) is therefore taken for the header
- *   row, and the real header row is read as a row.
+ *   taken off, when it has more than one field, however many that line has
+ *   (a `#chrom` header, after `##` lines or not), or when it is the file's
+ *   only `#` line and both have one field; else the first line that is not
+ *   a comment (the MacSyFinder outputs, which start with
+ *   `# macsyfinder 2.0` and more `#` lines of one field). A last `#` line
+ *   that is a comment holding a comma in a `csv` (`# run date,2026-12-01`),
+ *   or a tab in a `tsv`, is therefore taken for the header row, and the
+ *   real header row is read as a row.
  * - Any other dataset has no header row, and Galaxy's `column_names`, if
  *   any, title its columns, a leading `#` taken off the first.
  *

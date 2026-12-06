@@ -334,6 +334,39 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(bodyRows(note)).toEqual([['A', 'g1', '3'], ['B', 'g2', '5']])
   })
 
+  // R28: a `#` line of more than one field is the header row however many
+  // fields the rows have. Taking the first row for the header row instead
+  // drops it, and titles the columns with its cells.
+  it('titles a tsv dataset from its # header line when the rows have one more field, and keeps every row', async () => {
+    const w = await mountDataset(dataset('trailing_tab.tsv', { extension: 'tsv', column_names: ['#chrom', 'start', 'end'] }))
+    await untilLoaded(w, '2 rows')
+    expect(titles(w)).toEqual(['chrom', 'start', 'end', 'c4'])
+    expect(bodyRows(w)).toEqual([['chr1', '1', '2', ''], ['chr2', '3', '4', '']])
+  })
+
+  // R28: the rows are padded to the header row's width, and a column past
+  // its last field is titled by position.
+  it('titles a tsv dataset from a # header line wider than its rows, and keeps every row', async () => {
+    const trailing = await mountDataset(dataset('header_trailing_tab.tsv', { extension: 'tsv', column_names: ['#chrom', 'start', 'end', ''] }))
+    await untilLoaded(trailing, '2 rows')
+    expect(titles(trailing)).toEqual(['chrom', 'start', 'end', 'c4'])
+    expect(bodyRows(trailing)).toEqual([['chr1', '1', '2', ''], ['chr2', '3', '4', '']])
+    trailing.unmount()
+
+    const wide = await mountDataset(dataset('wide_header.tsv', { extension: 'tsv', column_names: ['#a', 'b', 'c'] }))
+    await untilLoaded(wide, '2 rows')
+    expect(titles(wide)).toEqual(['a', 'b', 'c'])
+    expect(bodyRows(wide)).toEqual([['1', '2', ''], ['3', '4', '']])
+  })
+
+  // R28: past other `#` lines too.
+  it('titles a tsv dataset from its last # line when the rows have one more field, past other # lines', async () => {
+    const w = await mountDataset(dataset('source_then_trailing_tab.tsv', { extension: 'tsv', column_names: ['##source=x'] }))
+    await untilLoaded(w, '2 rows')
+    expect(titles(w)).toEqual(['chrom', 'start', 'end', 'c4'])
+    expect(bodyRows(w)).toEqual([['chr1', '1', '2', ''], ['chr2', '3', '4', '']])
+  })
+
   // R22: a csv's `#` header line is its header row, as a tsv's is: taking
   // the first line that is not a comment instead drops a row.
   it('titles a csv dataset from its # header line, and keeps every row', async () => {
@@ -398,11 +431,27 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(titles(w)).toEqual(['c1', 'c2'])
   })
 
-  it('titles the columns from the last # line only when it has as many fields as the rows', async () => {
+  // R28: with no header row, a `#` line names the columns by the rule that
+  // picks a header row: one of more than one field however many fields the
+  // rows have, one of one field only rows of one field.
+  it('titles the columns from the last # line of more than one field, however many fields the rows have', async () => {
+    const w = await mountDataset(dataset('trailing_tab.tsv', { extension: 'tabular', column_names: [] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(titles(w)).toEqual(['chrom', 'start', 'end', 'c4'])
+    expect(bodyRows(w)).toEqual([['chr1', '1', '2', ''], ['chr2', '3', '4', '']])
+  })
+
+  it('titles no column of rows of more than one field from a # line of one field', async () => {
     const w = await mountDataset(dataset('rejected_candidates.tsv', { extension: 'tabular', column_names: [] }))
     await untilLoaded(w, '4 rows')
-
     expect(titles(w)).toEqual(['c1', 'c2', 'c3', 'c4'])
+    w.unmount()
+
+    // The file's first and only `#` line, of one field.
+    const lone = await mountDataset(dataset('lone_note.tsv', { extension: 'tabular', column_names: [] }))
+    await untilLoaded(lone, '3 rows')
+    expect(titles(lone)).toEqual(['c1', 'c2'])
   })
 
   // R24: with no row and no header row, Galaxy's names set the width.

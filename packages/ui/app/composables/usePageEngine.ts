@@ -191,7 +191,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   async function loadLaidOut(name: string, file: string, delim: string, rows: FileRows, layout: SummaryTableLayout) {
     const { header, headerComment } = rows
     const columnCount = rows.hasData ? rows.columnCount : Math.max(rows.columnCount, layout.titles?.length ?? 0, 1)
-    const commentTitles = !header && headerComment?.length === columnCount ? headerComment : undefined
+    const commentTitles = header ? undefined : commentNames(headerComment, columnCount)
     const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) =>
       layout.titles?.[i] || header?.[i] || commentTitles?.[i] || `c${i + 1}`))
     if (!rows.hasData) {
@@ -253,7 +253,8 @@ interface FileRows {
    * The fields of the last `#` line before the first row, without its `#`,
    * when that line can be a header: it has more than one field, or it is the
    * file's first and only `#` line. A one-field `#` line after other `#`
-   * lines is a note, and leaves this unset.
+   * lines is a note, and leaves this unset. Whether it names the columns
+   * depends on the table's width too (`commentNames`).
    */
   headerComment?: string[]
   /** The fields of the widest row, header row included. */
@@ -270,10 +271,9 @@ interface FileRows {
  *   The last `#` line is kept as `headerComment` when it can be a header:
  *   it has more than one field, or it is the file's first and only `#` line.
  * - With `headerRow`, the header row is found there: with `first`, the first
- *   line that is not a comment; with `comment-or-first`, the last `#` line
- *   before it, its `#` taken off, when that `#` line has as many fields as
- *   the first other line and either has more than one or is the file's first
- *   and only `#` line; else the first other line.
+ *   line that is not a comment; with `comment-or-first`, `headerComment`
+ *   when it has more than one field, however many the first other line
+ *   has, or when both have one (`commentNames`); else the first other line.
  *   Read `quoted`, the header row ends where its record ends, so a quoted
  *   cell's line break stays inside it.
  * - Read `split`, every line after it is cut at every delimiter, and one
@@ -319,8 +319,9 @@ function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): F
   if (layout.headerRow && from < bytes.length) {
     const end = quoted ? recordEnd(bytes, from, delim) : lineEnd(bytes, from)
     const first = fieldsOf(text(bytes.subarray(from, end)))
-    if (layout.headerRow === 'comment-or-first' && headerComment?.length === first.length) {
-      header = headerComment
+    const named = layout.headerRow === 'comment-or-first' ? commentNames(headerComment, first.length) : undefined
+    if (named) {
+      header = named
     }
     else {
       header = first
@@ -335,6 +336,16 @@ function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): F
     headerComment,
     columnCount: Math.max(header?.length ?? 0, body.columnCount),
   }
+}
+
+/**
+ * The names a `#` line kept as `FileRows.headerComment` gives the columns of
+ * rows `width` fields wide: with more than one field, it names them however
+ * many fields the rows have (the table is as wide as the wider of the two);
+ * a lone field names them only when the rows have one field too.
+ */
+function commentNames(headerComment: string[] | undefined, width: number) {
+  return headerComment && (headerComment.length > 1 || width === 1) ? headerComment : undefined
 }
 
 /**
