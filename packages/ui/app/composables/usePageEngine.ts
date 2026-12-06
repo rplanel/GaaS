@@ -190,7 +190,11 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    */
   async function loadLaidOut(name: string, file: string, delim: string, rows: FileRows, layout: SummaryTableLayout) {
     const { header, headerComment } = rows
-    const columnCount = rows.hasData ? rows.columnCount : Math.max(rows.columnCount, layout.titles?.length ?? 0, 1)
+    // A file with no row is as wide as what names its columns: Galaxy's
+    // names, its header row, or a `#` line that can be one (R27).
+    const columnCount = rows.hasData
+      ? rows.columnCount
+      : Math.max(rows.columnCount, layout.titles?.length ?? 0, header ? 0 : headerComment?.length ?? 0, 1)
     const commentTitles = header ? undefined : commentNames(headerComment, columnCount)
     const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) =>
       layout.titles?.[i] || header?.[i] || commentTitles?.[i] || `c${i + 1}`))

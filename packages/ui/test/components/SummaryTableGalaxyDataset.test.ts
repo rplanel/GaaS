@@ -230,6 +230,14 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
     ])
   })
 
+  // R30: Galaxy counts the header row's fields too.
+  it('keeps the columns of a csv header row wider than every row', async () => {
+    const w = await mountDataset(dataset('header_wider.csv', { extension: 'csv', column_names: ['id', 'name', 'score'] }))
+    await untilLoaded(w, '2 rows')
+    expect(titles(w)).toEqual(['id', 'name', 'score'])
+    expect(bodyRows(w)).toEqual([['1', 'a', ''], ['2', 'b', '']])
+  })
+
   // R10
   it('tells repeated titles apart, with rows or without', async () => {
     const w = await mountDataset(dataset('hits.tabular', { column_names: ['id', 'score', 'score'] }))
@@ -460,6 +468,45 @@ describe('comment lines', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(w.text()).toContain('0 rows'), { timeout: 15_000 })
     expect(titles(w)).toEqual(['qseqid', 'sseqid', 'pident'])
     expect(bodyRows(w)).toEqual([])
+  })
+
+  // R27: a file of a `#` header line alone keeps the titles it gives.
+  it('titles a dataset of a # header line alone from that line, with no rows', async () => {
+    const tsv = await mountDataset(dataset('hash_header_only.tsv', { extension: 'tsv', column_names: ['#chrom', 'start', 'end'] }))
+    await vi.waitFor(() => expect(tsv.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(tsv)).toEqual(['chrom', 'start', 'end'])
+    tsv.unmount()
+
+    const csv = await mountDataset(dataset('hash_header_only.csv', { extension: 'csv', column_names: ['#id', 'score'], column_types: ['int', 'float'] }))
+    await vi.waitFor(() => expect(csv.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(csv)).toEqual(['id', 'score'])
+    csv.unmount()
+
+    const tabular = await mountDataset(dataset('hash_header_only.tabular', { extension: 'tabular', column_names: [] }))
+    await vi.waitFor(() => expect(tabular.text()).toContain('0 rows'), { timeout: 15_000 })
+    expect(titles(tabular)).toEqual(['system', 'length'])
+  })
+
+  // R29: a lone `#` line names the columns only when it is the file's first
+  // line.
+  it('titles no column from a lone # line of one field after a blank line', async () => {
+    const w = await mountDataset(dataset('blank_then_note.tabular', { extension: 'tabular', column_names: [] }))
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('2 rows')
+      expect(w.findAll('tbody tr[data-selectable] td').map(td => td.text())).toEqual(['WP_1', 'WP_2'])
+    }, { timeout: 15_000 })
+    expect(titles(w)).toEqual(['c1'])
+  })
+
+  // R31: read off DuckDB, since a wrapper's text is trimmed.
+  it('takes the spaces off a # header line\'s fields', async () => {
+    const w = await mountDataset(dataset('space_hash.tsv', { extension: 'tsv', column_names: ['# r31_chrom', 'r31_start', 'r31_end'] }))
+    await untilLoaded(w, '2 rows')
+
+    const described = await usePageEngine().coordinator.query(
+      `SELECT column_name FROM information_schema.columns WHERE column_name LIKE '%r31_%' ORDER BY ordinal_position`,
+    )
+    expect(described.toArray().map(row => row.column_name)).toEqual(['r31_chrom', 'r31_start', 'r31_end'])
   })
 
   it('shows a dataset of comments alone as a table with no rows', async () => {
