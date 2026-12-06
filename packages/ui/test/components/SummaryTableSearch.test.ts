@@ -223,23 +223,29 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
   it('filters once typing settles, not on every keystroke', async () => {
     const w = await mountTable('search.csv')
     await untilLoaded(w, '8 rows')
-    // Every row count the reader is shown from here on.
-    const counts: string[] = []
+    // Every row count the reader is shown from here on, read every 5 ms.
+    // Not through a MutationObserver: happy-dom holds its listener weakly,
+    // so a garbage collection can silence it.
+    const counts = new Set<string>()
     const count = w.find('p[aria-live="polite"]').element
-    const observer = new MutationObserver(() => counts.push(count.textContent!.trim()))
-    observer.observe(count, { childList: true, characterData: true, subtree: true })
+    const sampling = setInterval(() => counts.add(count.textContent!.trim()), 5)
 
-    // Keystrokes 50 ms apart, each well within the debounce of the last.
+    // Keystrokes 20 ms apart, each well within the debounce of the last.
     // Every prefix of `thoeris ii` but itself finds both Thoeris rows.
     const typed = 'thoeris ii'
+    let longestGap = 0
+    let last = performance.now()
     for (let end = 1; end <= typed.length; end++) {
       await search(w, typed.slice(0, end))
-      await new Promise(resolve => setTimeout(resolve, 50))
+      longestGap = Math.max(longestGap, performance.now() - last)
+      last = performance.now()
+      await new Promise(resolve => setTimeout(resolve, 20))
     }
 
     await untilRows(w, '1 of 8 rows', ['2'])
-    observer.disconnect()
-    expect(new Set(counts)).toEqual(new Set(['1 of 8 rows']))
+    clearInterval(sampling)
+    // A gap past the debounce would filter on a prefix rightly: say so.
+    expect(counts, `longest gap between keystrokes: ${Math.round(longestGap)} ms`).toEqual(new Set(['8 rows', '1 of 8 rows']))
   })
 
   it('empties the search box with "Clear filters"', async () => {
@@ -268,12 +274,28 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
 
   it('drops the search with the table it searched when the source changes', async () => {
     const logged = vi.spyOn(log, 'error')
+    // The queries sent, to tell whether any still reads a table once its
+    // source has changed. The engine's own drops go through `exec`, not here.
+    const sent: string[] = []
+    const { coordinator } = usePageEngine()
+    const query = coordinator.query.bind(coordinator)
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sql: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+      sent.push(String(sql))
+      return query(sql as never, options)
+    }) as typeof coordinator.query)
+    /** The loaded tables the queries sent so far read, forgetting those queries. */
+    const tablesRead = () => new Set(sent.splice(0).flatMap(sql => sql.match(/summary_table_\d+/g) ?? []))
+
     const w = await mountTable('search.csv')
     await untilLoaded(w, '8 rows')
     await search(w, 'thoer')
     await untilRows(w, '2 of 8 rows', ['1', '2'])
+    // Settled: Mosaic throttles a client's queries, so a summary can still
+    // send one for the search after the rows show it.
+    await vi.waitFor(() => expect(filteredValues(w, 'system').sort()).toEqual(['THOERIS II', 'Thoeris']), { timeout: 15_000 })
 
     // To a table with text columns: it opens unfiltered, the box empty.
+    let before = tablesRead()
     await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.parquet' } })
     await vi.waitFor(() => {
       expect(w.text()).toContain('250 rows')
@@ -281,11 +303,14 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
       expect(bodyRows(w).length).toBeGreaterThan(0)
     }, { timeout: 15_000 })
     expect((searchBox(w).element as HTMLInputElement).value).toBe('')
+    expect([...tablesRead()].filter(table => before.has(table))).toEqual([])
 
     // Searched again, then to a table with no text column, which has no
     // search column for the old search to read.
     await search(w, 'gab')
     await vi.waitFor(() => expect(w.text()).toContain('50 of 250 rows'), { timeout: 15_000 })
+    await vi.waitFor(() => expect(filteredValues(w, 'system')).toEqual(['Gabija']), { timeout: 15_000 })
+    before = tablesRead()
     await w.setProps({ source: { bucket: 'analysis_files', path: 'search.csv', layout: { headerRow: 'first', types: ['integer', 'integer', 'integer', 'integer'] } } })
     await vi.waitFor(() => {
       expect(w.text()).toContain('8 rows')
@@ -293,7 +318,9 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
       expect(bodyRows(w).length).toBeGreaterThan(0)
     }, { timeout: 15_000 })
     expect(w.text()).not.toContain('could not be loaded')
-    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+    await coordinator.query('SELECT 1', { cache: false })
+    expect([...tablesRead()].filter(table => before.has(table))).toEqual([])
+    spied.mockRestore()
     expect(logged).not.toHaveBeenCalled()
     logged.mockRestore()
   })
