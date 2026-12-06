@@ -485,7 +485,8 @@ describe('summaryTable', { timeout: 30_000 }, () => {
 
 /** Scroll the table's own scroll root so that row `index` (from 0) is at the top. */
 async function scrollToRow(w: VueWrapper, index: number) {
-  const root = w.find('[data-slot="root"]').element as HTMLElement
+  // The table's root, not the search box's, which is a `root` slot too.
+  const root = w.find('table').element.closest<HTMLElement>('[data-slot="root"]')!
   root.scrollTop = index * ROW_HEIGHT
   root.dispatchEvent(new Event('scroll'))
   await nextTick()

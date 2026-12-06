@@ -3,7 +3,7 @@ import type { ArrowQueryRequest, Connector, ConnectorQueryRequest } from '@uwdat
 import type { SummaryTableColumnType, SummaryTableFormat, SummaryTableLayout } from '../types/summaryTable'
 import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
 import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
-import { isTableRef, loadCSV, loadParquet, walk } from '@uwdata/mosaic-sql'
+import { column, contains, isTableRef, literal, loadCSV, lower, walk } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { errorText } from './summaryTable/errorText'
 
@@ -19,16 +19,44 @@ export interface EngineSource {
   format: SummaryTableFormat
   /** How a CSV or TSV file is laid out, when its header row does not say it. */
   layout?: SummaryTableLayout
+  /**
+   * Whether the table gets a search column over every text column, when it
+   * has one (`searchColumnName`).
+   */
+  search?: boolean
+}
+
+/**
+ * The column a summary table searches holds the lower-cased text of each
+ * row's text columns, joined by a separator taken out of every value first,
+ * so no match can span two columns (`searchPredicate`). It is named
+ * `SEARCH_COLUMN`, or that name with a `_2`, `_3`, … suffix when a column of
+ * the file holds it (`searchColumnName`), and no summary shows it.
+ */
+const SEARCH_COLUMN = '__gaas_search'
+
+/** What joins the columns of a search column: U+001F, the unit separator. */
+const SEARCH_SEPARATOR = '\u001F'
+
+/**
+ * Whether a row's search column `searchColumn` (`PageEngine.load`) holds
+ * `text`, ignoring case: `contains` matches it literally, `%`, `_` and `\`
+ * included. The text is lower-cased by DuckDB, as the column was, and loses
+ * its separators, as the values did.
+ */
+export function searchPredicate(searchColumn: string, text: string) {
+  return contains(column(searchColumn), lower(literal(text.replaceAll(SEARCH_SEPARATOR, ''))))
 }
 
 export interface PageEngine {
   coordinator: Coordinator
   /**
-   * Load a file into the table `name`, replacing any table of that name.
+   * Load a file into the table `name`, replacing any table of that name, and
+   * answer the name of its search column, when `source.search` gave it one.
    * Parquet is attached in place and read over HTTP range requests; CSV and
    * TSV are downloaded whole, then loaded.
    */
-  load: (name: string, source: EngineSource) => Promise<void>
+  load: (name: string, source: EngineSource) => Promise<string | undefined>
   /**
    * Drop the table `name`, the file behind it and the tables Mosaic
    * pre-aggregated over it, if loaded.
@@ -177,8 +205,12 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     if (source.format === 'parquet') {
       await duckdb.registerFileURL(file, source.url, DuckDBDataProtocol.HTTP, false)
       loaded.set(name, { kind: 'VIEW', file })
-      await coordinator.exec(loadParquet(name, file, { view: true }))
-      return
+      // A view: the file is read in place, so its search column is computed
+      // as it is read rather than stored.
+      const read = `read_parquet(${sqlString(file)})`
+      const search = source.search ? await searchExpression(read) : undefined
+      await coordinator.exec(`CREATE VIEW ${name} AS ${selectAll(read, search)}`)
+      return search?.column
     }
     const response = await fetch(source.url)
     if (!response.ok)
@@ -193,6 +225,40 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       await loadLaidOut(name, file, delim, rows, source.layout)
     else
       await coordinator.exec(loadCSV(name, file, { delim }))
+    return source.search ? await addSearchColumn(name) : undefined
+  }
+
+  /**
+   * The search column of `from`, a table or a table function: its name and
+   * its SQL over the text columns of `from`, or nothing when it has none.
+   */
+  async function searchExpression(from: string): Promise<SearchColumn | undefined> {
+    // Uncached: Mosaic caches an answer by its SQL text, and a table name
+    // can hold another table by the time it is asked again.
+    const described = await coordinator.query(`DESCRIBE SELECT * FROM ${from}`, { cache: false })
+    const columns = (described.toArray() as { column_name: unknown, column_type: unknown }[])
+      .map(column => ({ name: String(column.column_name), type: column.column_type }))
+    const texts = columns
+      .filter(column => column.type === 'VARCHAR')
+      .map(column => sqlIdentifier(column.name))
+    if (texts.length === 0)
+      return undefined
+    const separator = `chr(${SEARCH_SEPARATOR.charCodeAt(0)})`
+    return {
+      column: searchColumnName(columns.map(column => column.name)),
+      sql: `lower(concat_ws(${separator}, ${texts.map(text => `replace(${text}, ${separator}, '')`).join(', ')}))`,
+    }
+  }
+
+  /**
+   * Store a search column in the loaded table `name`, if it has a text
+   * column, and answer its name.
+   */
+  async function addSearchColumn(name: string) {
+    const search = await searchExpression(name)
+    if (search)
+      await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(name, search)}`)
+    return search?.column
   }
 
   /**
@@ -549,6 +615,31 @@ function castTo(cell: string, type: SummaryTableColumnType) {
 /** The SQL type a column of `type` is stored as. */
 function sqlType(type: SummaryTableColumnType) {
   return type === 'integer' ? 'BIGINT' : type === 'decimal' ? 'DOUBLE' : 'VARCHAR'
+}
+
+/** A search column to add to a table: its name, and the SQL that computes it. */
+interface SearchColumn {
+  column: string
+  sql: string
+}
+
+/**
+ * The name of the search column of a table whose columns are `names`:
+ * `SEARCH_COLUMN`, or it with a `_2`, `_3`, … suffix, the first that names
+ * none of them. Names are compared ignoring case, as DuckDB compares them: a
+ * name it took for a column's would have it rename the search column.
+ */
+function searchColumnName(names: string[]) {
+  const taken = new Set(names.map(name => name.toLowerCase()))
+  let name = SEARCH_COLUMN
+  for (let n = 2; taken.has(name); n++)
+    name = `${SEARCH_COLUMN}_${n}`
+  return name
+}
+
+/** Every column of `from`, then the search column `search`, if given. */
+function selectAll(from: string, search?: SearchColumn) {
+  return `SELECT *${search ? `, ${search.sql} AS ${sqlIdentifier(search.column)}` : ''} FROM ${from}`
 }
 
 function sqlString(value: string) {

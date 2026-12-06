@@ -26,8 +26,10 @@ interface FlechetteTable {
 }
 
 export interface SummaryTableRows {
-  /** The table's columns, in table order. */
+  /** The table's columns, in table order, its search column left out. */
   columns: ShallowRef<SummaryTableColumn[]>
+  /** Whether the table has its search column, once its columns are read. */
+  searchable: Ref<boolean>
   /** The rows fetched so far, from the first one on. */
   rows: ShallowRef<SummaryTableRow[]>
   /** How many rows the filters leave, once counted. */
@@ -49,10 +51,13 @@ export interface SummaryTableRows {
 export function connectSummaryTableRows(params: {
   coordinator: Coordinator
   table: string
+  /** The table's search column, as `PageEngine.load` named it, if it has one. */
+  searchColumn?: string
   selection: Selection
 }): SummaryTableRows {
-  const { coordinator, table, selection } = params
+  const { coordinator, table, searchColumn, selection } = params
   const columns = shallowRef<SummaryTableColumn[]>([])
+  const searchable = ref(false)
   const rows = shallowRef<SummaryTableRow[]>([])
   const total = ref<number>()
   const rowsInTable = ref<number>()
@@ -83,7 +88,9 @@ export function connectSummaryTableRows(params: {
 
     override async prepare() {
       const described = await coordinator.query(`DESCRIBE ${table}`) as FlechetteTable
-      columns.value = described.toArray().map(column => ({ name: String(column.column_name), type: String(column.column_type) }))
+      const all = described.toArray().map(column => ({ name: String(column.column_name), type: String(column.column_type) }))
+      columns.value = all.filter(column => column.name !== searchColumn)
+      searchable.value = all.length > columns.value.length
     }
 
     // Every query Mosaic sends comes from here, including the one it sends on
@@ -93,7 +100,7 @@ export function connectSummaryTableRows(params: {
       this.#nextOffset = 0
       this.#sent.push(offset)
       return Query.from(table)
-        .select('*')
+        .select(columns.value.map(column => column.name))
         .where(filter ?? [])
         .limit(ROWS_PAGE_SIZE)
         .offset(offset)
@@ -167,6 +174,7 @@ export function connectSummaryTableRows(params: {
 
   return {
     columns,
+    searchable,
     rows,
     total,
     rowsInTable,
