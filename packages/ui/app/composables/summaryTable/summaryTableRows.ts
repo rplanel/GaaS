@@ -5,7 +5,7 @@ import { MosaicClient } from '@uwdata/mosaic-core'
 import { count, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
-import { isRetriedByMosaic, SEARCH_COLUMN } from '../usePageEngine'
+import { isRetriedByMosaic } from '../usePageEngine'
 import { errorText } from './errorText'
 
 /** Rows fetched per query as the reader scrolls. */
@@ -28,7 +28,7 @@ interface FlechetteTable {
 export interface SummaryTableRows {
   /** The table's columns, in table order, its search column left out. */
   columns: ShallowRef<SummaryTableColumn[]>
-  /** Whether the table has a search column (`SEARCH_COLUMN`), once its columns are read. */
+  /** Whether the table has its search column, once its columns are read. */
   searchable: Ref<boolean>
   /** The rows fetched so far, from the first one on. */
   rows: ShallowRef<SummaryTableRow[]>
@@ -51,9 +51,11 @@ export interface SummaryTableRows {
 export function connectSummaryTableRows(params: {
   coordinator: Coordinator
   table: string
+  /** The table's search column, as `PageEngine.load` named it, if it has one. */
+  searchColumn?: string
   selection: Selection
 }): SummaryTableRows {
-  const { coordinator, table, selection } = params
+  const { coordinator, table, searchColumn, selection } = params
   const columns = shallowRef<SummaryTableColumn[]>([])
   const searchable = ref(false)
   const rows = shallowRef<SummaryTableRow[]>([])
@@ -87,7 +89,7 @@ export function connectSummaryTableRows(params: {
     override async prepare() {
       const described = await coordinator.query(`DESCRIBE ${table}`) as FlechetteTable
       const all = described.toArray().map(column => ({ name: String(column.column_name), type: String(column.column_type) }))
-      columns.value = all.filter(column => column.name !== SEARCH_COLUMN)
+      columns.value = all.filter(column => column.name !== searchColumn)
       searchable.value = all.length > columns.value.length
     }
 

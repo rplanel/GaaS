@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
@@ -20,6 +21,14 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * Gabija would find were the columns joined with nothing between them.
  *
  * `systems.parquet`: 250 rows, 50 of them of the system Gabija.
+ *
+ * `search_clash.csv` and `search_clash_upper.csv`: 2 rows of `id` and `name`
+ * (Thoeris, Gabija) and a text column of the file's own named as the engine
+ * names its search column, `__gaas_search`, or that name in upper case. Row 1
+ * holds `x` in it, row 2 `y`.
+ *
+ * `search_separator.csv`: 2 rows of `id` and `name`. Row 1's name is `Wad`,
+ * U+001F (the search column's separator), then `jet`; row 2's is Kiwa.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -181,6 +190,16 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     await search(w, 'gabija')
     await untilRows(w, '1 of 8 rows', ['3'])
 
+    // Nor joined by any character a reader can type between them.
+    for (const joined of ['ga bija', 'ga\tbija', 'ga,bija', 'ga;bija']) {
+      await search(w, joined)
+      await vi.waitFor(() => expect(w.text()).toContain('0 of 8 rows'), { timeout: 15_000 })
+    }
+
+    // Nor by the separator itself, pasted in: it is taken out of the search.
+    await search(w, 'ga\u001Fbija')
+    await untilRows(w, '1 of 8 rows', ['3'])
+
     // `5` is only in row 5's `id`, a column of numbers.
     await search(w, '5')
     await vi.waitFor(() => expect(w.text()).toContain('0 of 8 rows'), { timeout: 15_000 })
@@ -238,6 +257,47 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     expect((searchBox(w).element as HTMLInputElement).value).toBe('')
   })
 
+  it('finds a cell holding the separator by the text a reader sees', async () => {
+    const w = await mountTable('search_separator.csv')
+    await untilLoaded(w, '2 rows')
+
+    await search(w, 'wadjet')
+
+    await untilRows(w, '1 of 2 rows', ['1'])
+  })
+
+  it('drops the search with the table it searched when the source changes', async () => {
+    const logged = vi.spyOn(log, 'error')
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+
+    // To a table with text columns: it opens unfiltered, the box empty.
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.parquet' } })
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('250 rows')
+      expect(w.text()).not.toContain('of 250 rows')
+      expect(bodyRows(w).length).toBeGreaterThan(0)
+    }, { timeout: 15_000 })
+    expect((searchBox(w).element as HTMLInputElement).value).toBe('')
+
+    // Searched again, then to a table with no text column, which has no
+    // search column for the old search to read.
+    await search(w, 'gab')
+    await vi.waitFor(() => expect(w.text()).toContain('50 of 250 rows'), { timeout: 15_000 })
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'search.csv', layout: { headerRow: 'first', types: ['integer', 'integer', 'integer', 'integer'] } } })
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('8 rows')
+      expect(w.text()).not.toContain('of 8 rows')
+      expect(bodyRows(w).length).toBeGreaterThan(0)
+    }, { timeout: 15_000 })
+    expect(w.text()).not.toContain('could not be loaded')
+    await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+
   it('searches a Parquet file read in place', async () => {
     const w = await mountTable('systems.parquet')
     await untilLoaded(w, '250 rows')
@@ -260,6 +320,34 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     await search(w, 'thoer')
 
     await untilRows(w, '2 of 8 rows', ['1', '2'])
+  })
+
+  it('shows and searches a column of the file named as the search column', async () => {
+    const w = await mountTable('search_clash.csv')
+    await untilLoaded(w, '2 rows')
+    expect(columnTitles(w)).toEqual(['id', 'name', '__gaas_search'])
+    expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', 'x'])
+    await vi.waitFor(() => expect(filteredValues(w, '__gaas_search').sort()).toEqual(['x', 'y']), { timeout: 15_000 })
+
+    await search(w, 'thoer')
+    await untilRows(w, '1 of 2 rows', ['1'])
+
+    // The file's own column is searched as any other text column.
+    await search(w, 'x')
+    await untilRows(w, '1 of 2 rows', ['1'])
+  })
+
+  it('shows and searches a column of the file named as the search column in another case', async () => {
+    const w = await mountTable('search_clash_upper.csv')
+    await untilLoaded(w, '2 rows')
+    expect(searchBox(w).exists()).toBe(true)
+    expect(columnTitles(w)).toEqual(['id', 'name', '__GAAS_SEARCH'])
+
+    await search(w, 'gabi')
+    await untilRows(w, '1 of 2 rows', ['2'])
+
+    await search(w, 'y')
+    await untilRows(w, '1 of 2 rows', ['2'])
   })
 
   it('offers no search box over a table with no text column', async () => {

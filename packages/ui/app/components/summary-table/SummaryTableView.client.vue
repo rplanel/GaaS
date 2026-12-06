@@ -8,7 +8,7 @@ import { log } from 'evlog/client'
 import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
-import { SEARCH_COLUMN, searchPredicate, usePageEngine } from '../../composables/usePageEngine'
+import { searchPredicate, usePageEngine } from '../../composables/usePageEngine'
 import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
 import SummaryTableCategories from './SummaryTableCategories.vue'
 import SummaryTableHistogram from './SummaryTableHistogram.vue'
@@ -63,22 +63,26 @@ const searchSource = {
   },
 }
 
+/** The loaded table's search column (`PageEngine.load`), while it has one. */
+let searchColumn: string | undefined
+
 /**
- * The search box's filter, as Mosaic's `clauseMatch` builds one, except that
- * only the text is lower-cased: the column was lower-cased once, at load.
+ * The search box's filter over the column `column`, as Mosaic's
+ * `clauseMatch` builds one, except that only the text is lower-cased: the
+ * column was lower-cased once, at load.
  */
-function searchClause(text: string): SelectionClause {
+function searchClause(column: string, text: string): SelectionClause {
   return {
-    ...clauseMatch(SEARCH_COLUMN, text, { source: searchSource }),
-    predicate: text ? searchPredicate(text) : null,
+    ...clauseMatch(column, text, { source: searchSource }),
+    predicate: text ? searchPredicate(column, text) : null,
   }
 }
 
 function publishSearch(text: string) {
-  if (text === searchPublished)
+  if (text === searchPublished || !searchColumn)
     return
   searchPublished = text
-  selection.update(searchClause(text))
+  selection.update(searchClause(searchColumn, text))
 }
 
 watch(searchInput, (text) => {
@@ -86,12 +90,18 @@ watch(searchInput, (text) => {
   searchTimer = setTimeout(() => publishSearch(text), SEARCH_DEBOUNCE_MS)
 })
 
-/** Empty the search box, and drop its filter with the table it searched. */
+/**
+ * Empty the search box, and drop its filter with the table it searched.
+ * The filter goes once the table's column summaries have unmounted: Vue
+ * stops this component's watchers before it unmounts the headers, and a
+ * filter dropped sooner would have them query a table being dropped.
+ */
 function dropSearch() {
   const published = searchPublished
+  const column = searchColumn
   searchSource.reset()
-  if (published)
-    selection.update(searchClause(''))
+  if (published && column)
+    void nextTick(() => selection.update(searchClause(column, '')))
 }
 
 /** The loaded table's name in the page engine, once its rows are connected. */
@@ -197,13 +207,15 @@ async function loadSource(name: string, source: SummaryTableSource, ceiling: num
       return
     // Loads and drops of one name run in turn, so a load overtaken here is
     // dropped once done.
-    await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: true })
+    const loadedSearchColumn = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: true })
     if (!isCurrent())
       return
     tableName.value = name
+    searchColumn = loadedSearchColumn
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
       table: name,
+      searchColumn,
       selection,
     })
   }
@@ -228,9 +240,10 @@ watch([sourceKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) 
   onCleanup(() => {
     current = false
     // Destroyed first, so that dropping the search sends no query to the
-    // table being dropped.
+    // table being dropped (the column summaries go with the headers).
     tableRows.value?.destroy()
     dropSearch()
+    searchColumn = undefined
     tableRows.value = undefined
     tableName.value = undefined
     // A CSV table holds its whole file in the page's memory.

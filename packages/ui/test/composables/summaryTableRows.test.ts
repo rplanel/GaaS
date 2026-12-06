@@ -164,6 +164,19 @@ describe('a failed query', () => {
     expect(logged.mock.calls.map(([event]) => (event as { action?: string }).action)).not.toContain('summary_table:query_failed')
     logged.mockRestore()
   })
+
+  it('reads the rows without the search column, which no column lists', async () => {
+    const { coordinator } = usePageEngine()
+    await coordinator.exec(`CREATE TABLE searched AS SELECT range + 1 AS id, 'row ' || range AS name, lower('row ' || range) AS search FROM range(3)`)
+    connected = connectSummaryTableRows({ coordinator, table: 'searched', searchColumn: 'search', selection: Selection.crossfilter() })
+    const rows = connected
+    await vi.waitFor(() => expect(rows.rows.value).toHaveLength(3))
+
+    expect(rows.columns.value.map(column => column.name)).toEqual(['id', 'name'])
+    expect(rows.searchable.value).toBe(true)
+    // Each row is fetched with its shown cells only, not its text a second time.
+    expect(rows.rows.value.map(row => Object.keys(row))).toEqual([['id', 'name'], ['id', 'name'], ['id', 'name']])
+  })
 })
 
 describe('errorText', () => {
