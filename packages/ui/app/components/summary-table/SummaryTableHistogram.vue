@@ -70,6 +70,8 @@ const totalBars = computed(() => bars(histogram.total.value))
 const filteredBars = computed(() => error.value ? [] : bars(histogram.filtered.value))
 
 function format(value: number) {
+  if (!Number.isFinite(value))
+    return value > 0 ? '∞' : '−∞'
   if (Number.isInteger(value))
     return value.toLocaleString('en')
   return Math.abs(value) >= 1
@@ -77,16 +79,17 @@ function format(value: number) {
     : value.toLocaleString('en', { maximumSignificantDigits: 3 })
 }
 
-const caption = computed(() => bins.value ? `${format(bins.value.min)} to ${format(bins.value.max)}` : 'Every cell empty')
+const caption = computed(() => bins.value ? `${format(bins.value.lowest)} to ${format(bins.value.highest)}` : 'Every cell empty')
 
-/** The values bin `index` holds, as a reader reads them. */
+/** The values bin `index` holds, as a reader reads them: an end bin reaches an infinity the column holds. */
 function binRange(current: HistogramBins, index: number) {
-  const from = current.start + index * current.step
+  const from = index === 0 && current.lowest === -Infinity ? -Infinity : current.start + index * current.step
+  const last = index === current.count - 1
   if (current.integers) {
-    const to = Math.min(from + current.step - 1, current.max)
+    const to = Math.min(current.start + index * current.step + current.step - 1, current.max)
     return to === from ? format(from) : `${format(from)} to ${format(to)}`
   }
-  const to = index === current.count - 1 ? current.max : from + current.step
+  const to = last ? current.highest : current.start + (index + 1) * current.step
   return `${format(from)} to ${format(to)}`
 }
 

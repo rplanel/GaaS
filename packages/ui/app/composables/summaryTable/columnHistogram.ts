@@ -38,9 +38,15 @@ export interface HistogramBins {
   count: number
   /** Whether the column holds integers. */
   integers: boolean
-  /** The column's smallest and largest value. */
+  /** The column's smallest and largest finite value, which the bins span. */
   min: number
   max: number
+  /**
+   * The column's smallest and largest value, either of which may be infinite:
+   * -inf falls in the first bin and inf in the last.
+   */
+  lowest: number
+  highest: number
 }
 
 export interface ColumnHistogram {
@@ -50,7 +56,7 @@ export interface ColumnHistogram {
   total: ShallowRef<number[]>
   /** Rows per bin that the other columns' filters leave. */
   filtered: ShallowRef<number[]>
-  /** The column's empty rows, read once: NULL, NaN or infinite. */
+  /** The column's empty rows, read once: NULL or NaN. */
   emptyTotal: Ref<number>
   /** The empty rows that the other columns' filters leave. */
   emptyFiltered: Ref<number>
@@ -95,20 +101,31 @@ function countsOf(data: FlechetteTable, bins: number) {
   return { counts, empty }
 }
 
-/** The bins of a column from `min` to `max`. */
-export function binsOver(minimum: number, maximum: number, integers: boolean): HistogramBins {
+/**
+ * The bins of a column from `min` to `max`, its finite values; `lowest` and
+ * `highest` are its extremes, infinite or not.
+ */
+export function binsOver(minimum: number, maximum: number, integers: boolean, lowest = minimum, highest = maximum): HistogramBins {
+  const extremes = { min: minimum, max: maximum, lowest, highest }
   if (integers) {
     const step = Math.max(1, Math.ceil((maximum - minimum + 1) / HISTOGRAM_BINS))
-    return { start: minimum, step, count: Math.ceil((maximum - minimum + 1) / step), integers, min: minimum, max: maximum }
+    return { start: minimum, step, count: Math.ceil((maximum - minimum + 1) / step), integers, ...extremes }
   }
   if (minimum === maximum)
-    return { start: minimum, step: 1, count: 1, integers, min: minimum, max: maximum }
-  return { start: minimum, step: (maximum - minimum) / HISTOGRAM_BINS, count: HISTOGRAM_BINS, integers, min: minimum, max: maximum }
+    return { start: minimum, step: 1, count: 1, integers, ...extremes }
+  return { start: minimum, step: (maximum - minimum) / HISTOGRAM_BINS, count: HISTOGRAM_BINS, integers, ...extremes }
 }
 
-/** The bin of each value, the largest value falling in the last bin. */
-function binOf(field: ExprNode, bins: HistogramBins) {
-  return sql`LEAST(FLOOR((${field} - ${literal(bins.start)}) / ${literal(bins.step)})::INTEGER, ${literal(bins.count - 1)})`
+/**
+ * The bin of each value, the largest value falling in the last bin. In a
+ * column of floating-point numbers, -inf falls in the first and inf in the last.
+ */
+function binOf(field: ExprNode, bins: HistogramBins, floating: boolean) {
+  const last = literal(bins.count - 1)
+  const finiteBin = sql`LEAST(FLOOR((${field} - ${literal(bins.start)}) / ${literal(bins.step)})::INTEGER, ${last})`
+  if (!floating)
+    return finiteBin
+  return sql`CASE WHEN ${field} = '-infinity'::DOUBLE THEN 0 WHEN ${field} = 'infinity'::DOUBLE THEN ${last} ELSE ${finiteBin} END`
 }
 
 /**
@@ -130,11 +147,11 @@ export function connectColumnHistogram(params: {
 }): ColumnHistogram {
   const { coordinator, table, selection } = params
   const field = column(params.column)
-  // The values the bins are drawn over: NaN and infinities have no place on
-  // the axis, and count as empty with NULL.
+  // NaN is no number: it counts as empty with NULL. An infinity is a value,
+  // drawn in an end bin, though the bins span the finite values alone.
   const floating = FLOATING_TYPE.test(params.type)
-  const valued = floating ? and(isNotNull(field), sql`isfinite(${field})`) : isNotNull(field)
-  const empty = floating ? or(isNull(field), sql`NOT isfinite(${field})`) : isNull(field)
+  const valued = floating ? and(isNotNull(field), sql`NOT isnan(${field})`) : isNotNull(field)
+  const empty = floating ? or(isNull(field), sql`isnan(${field})`) : isNull(field)
   const bins = shallowRef<HistogramBins>()
   const total = shallowRef<number[]>([])
   const filtered = shallowRef<number[]>([])
@@ -163,7 +180,7 @@ export function connectColumnHistogram(params: {
 
   /** Rows per bin, the empty rows in a bin of their own. */
   function countsQuery(current: HistogramBins | undefined, filter?: FilterExpr | null) {
-    const bin = current ? binOf(field, current) : literal(0)
+    const bin = current ? binOf(field, current, floating) : literal(0)
     return Query.from(table)
       .select({ bin: sql`CASE WHEN ${valued} THEN ${bin} ELSE ${literal(EMPTY_BIN)} END`, count: count() })
       .where(filter ?? [])
@@ -186,19 +203,29 @@ export function connectColumnHistogram(params: {
     }
 
     async #readTotal() {
+      const finite = floating ? sql`isfinite(${field})` : isNotNull(field)
       const range = await coordinator.query(
-        Query.from(table).select({ min: min(field), max: max(field) }).where(valued),
+        Query.from(table).select({
+          min: sql`min(${field}) FILTER (WHERE ${finite})`,
+          max: sql`max(${field}) FILTER (WHERE ${finite})`,
+          lowest: min(field),
+          highest: max(field),
+        }).where(valued),
       ) as FlechetteTable
       const [row] = range.toArray()
       // A column with no value has no bins, only its empty rows.
-      const hasValues = !(row?.min === null || row?.min === undefined || row.max === null || row.max === undefined)
+      const hasValues = row?.lowest !== null && row?.lowest !== undefined
       if (floating && hasValues) {
         const unplaced = await coordinator.query(
           Query.from(table).select({ count: count() }).where(sql`NOT isfinite(${field})`),
         ) as FlechetteTable
         pixelBinnable = Number(unplaced.toArray()[0]?.count ?? 0) === 0
       }
-      const current = hasValues ? binsOver(Number(row!.min), Number(row!.max), INTEGER_TYPE.test(params.type)) : undefined
+      // A column of infinities alone has one bin, at 0, for them.
+      const finiteOf = (value: unknown) => value === null || value === undefined ? 0 : Number(value)
+      const current = hasValues
+        ? binsOver(finiteOf(row!.min), finiteOf(row!.max), INTEGER_TYPE.test(params.type), Number(row!.lowest), Number(row!.highest))
+        : undefined
       const counts = countsOf(await coordinator.query(countsQuery(current)) as FlechetteTable, current?.count ?? 0)
       total.value = counts.counts
       emptyTotal.value = counts.empty
@@ -287,10 +314,13 @@ export function connectColumnHistogram(params: {
       pixelSize: 1,
     })
     // As Mosaic bins an interval, without its cast to an integer, which fails
-    // on the NaN a column of decimals may hold.
+    // on the NaN a column of decimals may hold. An infinity is at an edge of
+    // the chart, so a brush reaching that edge keeps it; NaN, which DuckDB
+    // orders above every number, is never kept.
     const scale = HISTOGRAM_WIDTH / (domain[1] - domain[0])
     const pixel = (value: ExprValue) => floor(mul(float64(scale), sub(value, float64(domain[0]))))
-    return { ...clause, predicate: isBetween(pixel(field), [pixel(literal(range[0])), pixel(literal(range[1]))]) }
+    const placed = sql`LEAST(GREATEST(${pixel(field)}, 0), ${literal(HISTOGRAM_WIDTH)})`
+    return { ...clause, predicate: and(valued, isBetween(placed, [pixel(literal(range[0])), pixel(literal(range[1]))])) }
   }
 
   return {

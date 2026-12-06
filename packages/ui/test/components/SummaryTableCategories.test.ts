@@ -330,6 +330,50 @@ describe('empty cells', { timeout: 30_000 }, () => {
     expect(await readoutAt(w, 'name', middleOf(w, 'name', 'empty'))).toBe('Empty: 1 row, 20 %')
   })
 
+  // `infinities.tsv`, a decimal column: 1.5, inf, -inf, 2.5, NaN and 3.5 by
+  // `id`. Its 18 bins span 1.5 to 3.5, one pixel per hundredth.
+  describe('infinities', () => {
+    function mountInfinities() {
+      return mountTable('infinities.tsv', { layout: { headerRow: 'first', types: ['integer', 'decimal'] } })
+    }
+
+    it('counts -inf in the first bin and inf in the last, and NaN alone as empty', async () => {
+      const w = await mountInfinities()
+      await untilLoaded(w, '6 rows')
+      await untilHistogram(w, 'score')
+
+      expect(summaryOf(w, 'score').find('figcaption').text()).toBe('−∞ to ∞')
+      expect(await readoutAt(w, 'score', 5)).toBe('−∞ to 1.61: 2 rows, 33.3 %')
+      expect(await readoutAt(w, 'score', 195)).toBe('3.39 to ∞: 2 rows, 33.3 %')
+      expect(await emptyReadout(w, 'score')).toBe('Empty: 1 row, 16.7 %')
+    })
+
+    it.each([
+      ['to the right edge, inf with it', 100, 200, ['2', '4', '6']],
+      ['from the left edge, -inf with it', 0, 50, ['1', '3']],
+    ])('brushes %s, never NaN', async (_, from, to, ids) => {
+      const w = await mountInfinities()
+      await untilLoaded(w, '6 rows')
+      await untilHistogram(w, 'score')
+
+      await brush(w, 'score', from, to)
+
+      await untilLoaded(w, `${ids.length} of 6 rows`)
+      await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(ids), { timeout: 10_000 })
+    })
+
+    it('keeps only NaN when ∅ is picked', async () => {
+      const w = await mountInfinities()
+      await untilLoaded(w, '6 rows')
+      await untilHistogram(w, 'score')
+
+      await emptyBar(w, 'score', 'total').trigger('click')
+
+      await untilLoaded(w, '1 of 6 rows')
+      await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(['5']), { timeout: 10_000 })
+    })
+  })
+
   it('keeps exactly the empty rows when a histogram\'s ∅ bar is picked, and all of them when picked again', async () => {
     const w = await mountTypedEmpties()
     await untilLoaded(w, '5 rows')
