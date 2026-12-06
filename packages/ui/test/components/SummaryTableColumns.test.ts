@@ -1,0 +1,310 @@
+import type { VueWrapper } from '@vue/test-utils'
+import type { VNode } from 'vue'
+import type { SummaryTableRow } from '../../app/composables/summaryTable/summaryTableRows'
+import type { SummaryTableColumns, SummaryTableColumnType, SummaryTableSource } from '../../app/types/summaryTable'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { clausePoint, Selection } from '@uwdata/mosaic-core'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { h } from 'vue'
+import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
+import { usePageEngine } from '../../app/composables/usePageEngine'
+import { createNodeDuckDB } from '../nodeDuckDB'
+
+/**
+ * The columns configuration and sorting of a summary table (#286), mounted
+ * over real files in a real DuckDB (`test/nodeDuckDB.ts`). Storage is the
+ * only thing faked.
+ *
+ * `columns.tsv`, read as a Galaxy tabular dataset with a header row: 5 rows
+ * of `id` (1 to 5), `system` (Thoeris, Gabija, Zorya, Thoeris, Wadjet),
+ * `hits` (12, 3, NA, 7, 25) and `accession` (NP_A to NP_E).
+ */
+
+const STORAGE = 'http://storage.test/object/sign/analysis_files'
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), '../fixtures/summaryTable')
+
+function fixture(name: string) {
+  return join(fixtures, name)
+}
+
+function signedUrl(path: string) {
+  return `${STORAGE}/${path}?token=t`
+}
+
+mockNuxtImport('useSupabaseClient', () => () => ({
+  storage: {
+    from: () => ({
+      createSignedUrl: async (path: string) => ({ data: { signedUrl: signedUrl(path) }, error: null }),
+      info: async (path: string) => ({ data: { size: readFileSync(fixture(path)).byteLength }, error: null }),
+    }),
+  },
+}))
+
+const realFetch = globalThis.fetch
+vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  if (!url.startsWith(STORAGE))
+    return realFetch(input, init)
+  const name = new URL(url).pathname.split('/').pop()!
+  if (!existsSync(fixture(name)))
+    return new Response(null, { status: 404, statusText: 'Not Found' })
+  return new Response(readFileSync(fixture(name)))
+})
+
+// A virtualised table draws no row in a viewport 0 px high (see
+// `SummaryTable.test.ts`).
+vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+  if (this.dataset.slot === 'root')
+    return 650
+  if (this.dataset.slot === 'tr')
+    return 65
+  return 0
+})
+
+const layOut = Element.prototype.getBoundingClientRect
+vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+  if (this.tagName.toLowerCase() === 'svg')
+    return DOMRect.fromRect({ x: 0, y: 0, width: 200, height: 48 })
+  return layOut.call(this)
+})
+
+beforeAll(async () => {
+  usePageEngine({ duckdb: await createNodeDuckDB() })
+}, 30_000)
+
+let wrapper: VueWrapper | undefined
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+})
+
+/** `columns.tsv`, every column read as text unless `types` says otherwise. */
+function columnsSource(types?: SummaryTableColumnType[]): SummaryTableSource {
+  return { bucket: 'analysis_files', path: 'columns.tsv', layout: { headerRow: 'first', types } }
+}
+
+async function mountTable(props: { source?: SummaryTableSource, columns?: SummaryTableColumns, selection?: Selection } = {}, slots: Record<string, (props: { row: { original: SummaryTableRow } }) => VNode> = {}) {
+  wrapper = await mountSuspended(SummaryTable, {
+    props: { source: columnsSource(), ...props },
+    slots,
+  })
+  return wrapper
+}
+
+function bodyRows(w: VueWrapper) {
+  return w.findAll('tbody tr')
+    .map(tr => tr.findAll('td').map(td => td.text()))
+    .filter(cells => cells.length > 1)
+}
+
+function columnTitles(w: VueWrapper) {
+  return w.findAll('thead th').map(th => th.find('span').text())
+}
+
+/**
+ * Wait for the row count, the rows and every column summary: a table
+ * unmounted before its summaries are drawn has them query a dropped table.
+ */
+async function untilLoaded(w: VueWrapper, rowCount: string) {
+  await vi.waitFor(() => {
+    expect(w.text()).toContain(rowCount)
+    expect(bodyRows(w).length).toBeGreaterThan(0)
+    expect(w.findAll('thead th').every(th => th.find('figure').exists())).toBe(true)
+  }, { timeout: 15_000 })
+}
+
+/** The kind of summary drawn in the header of `title`, once one is drawn. */
+async function summaryKind(w: VueWrapper, title: string) {
+  let kind: string | undefined
+  await vi.waitFor(() => {
+    const index = columnTitles(w).indexOf(title)
+    expect(index).toBeGreaterThanOrEqual(0)
+    kind = w.findAll('thead th')[index]!.find('figure').attributes('data-summary')
+    expect(kind).toBeDefined()
+  }, { timeout: 15_000 })
+  return kind
+}
+
+describe('the columns configuration', { timeout: 30_000 }, () => {
+  it('titles, orders and hides columns as configured', async () => {
+    const w = await mountTable({
+      columns: {
+        accession: { title: 'Protein', order: 0 },
+        system: { title: 'Defence system', order: 1 },
+        hits: { hidden: true },
+      },
+    })
+    await untilLoaded(w, '5 rows')
+
+    // Ordered columns first, by `order`; the rest in the file's order.
+    expect(columnTitles(w)).toEqual(['Protein', 'Defence system', 'id'])
+    expect(bodyRows(w)[0]).toEqual(['NP_A', 'Thoeris', '1'])
+  })
+
+  it('still narrows the rows by a filter on a hidden column set in the shared filter state', async () => {
+    const selection = Selection.crossfilter()
+    const w = await mountTable({ columns: { system: { hidden: true } }, selection })
+    await untilLoaded(w, '5 rows')
+    expect(columnTitles(w)).toEqual(['id', 'hits', 'accession'])
+
+    // As a sibling plot on the page would set it.
+    selection.update(clausePoint('system', 'Thoeris', { source: {} }))
+
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('2 of 5 rows')
+      expect(bodyRows(w).map(cells => cells[0])).toEqual(['1', '4'])
+    }, { timeout: 15_000 })
+  })
+
+  it('summarises a text column of numbers as numbers when told to, its NA as empty', async () => {
+    // Every column is read as text: `hits` is one of categories by default.
+    const plain = await mountTable()
+    await untilLoaded(plain, '5 rows')
+    expect(await summaryKind(plain, 'hits')).toBe('categories')
+    plain.unmount()
+
+    const w = await mountTable({ columns: { hits: { kind: 'numbers' } } })
+    await untilLoaded(w, '5 rows')
+
+    expect(await summaryKind(w, 'hits')).toBe('histogram')
+    expect(bodyRows(w).map(cells => cells[2])).toEqual(['12', '3', '', '7', '25'])
+    // NA reads as no number: one empty cell, drawn as the ∅ bar.
+    await vi.waitFor(() => expect(w.find('thead [data-summary="histogram"] [data-segment="empty"]').exists()).toBe(true), { timeout: 15_000 })
+  })
+
+  it('reads a column told to be numbers as decimal numbers when one of its values is not whole', async () => {
+    // `decimals.tsv`: `score` holds 2, 3.5 and 0x10, which DuckDB reads as a
+    // whole number but not as a decimal one, so as no number.
+    const w = await mountTable({
+      source: { bucket: 'analysis_files', path: 'decimals.tsv', layout: { headerRow: 'first' } },
+      columns: { score: { kind: 'numbers' } },
+    })
+    await untilLoaded(w, '3 rows')
+
+    expect(await summaryKind(w, 'score')).toBe('histogram')
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['2', '3.5', ''])
+  })
+
+  it('summarises a column of numbers as categories when told to', async () => {
+    const source = columnsSource(['integer', 'text', 'integer', 'text'])
+    const plain = await mountTable({ source })
+    await untilLoaded(plain, '5 rows')
+    expect(await summaryKind(plain, 'id')).toBe('histogram')
+    plain.unmount()
+
+    const w = await mountTable({ source, columns: { id: { kind: 'categories' } } })
+    await untilLoaded(w, '5 rows')
+
+    expect(await summaryKind(w, 'id')).toBe('categories')
+    expect(await summaryKind(w, 'hits')).toBe('histogram')
+  })
+
+  it('searches a text column unless told not to, and another column when told to', async () => {
+    const source = columnsSource(['integer', 'text', 'integer', 'text'])
+    const plain = await mountTable({ source })
+    await untilLoaded(plain, '5 rows')
+    // `np_` is in every accession, `5` only in row 5's `id`.
+    await untilSearched(plain, 'np_', '5 rows')
+    await untilSearched(plain, '5', '0 of 5 rows')
+    plain.unmount()
+
+    const w = await mountTable({ source, columns: { accession: { searchable: false }, id: { searchable: true } } })
+    await untilLoaded(w, '5 rows')
+
+    await untilSearched(w, 'np_', '0 of 5 rows')
+    await untilSearched(w, '5', '1 of 5 rows')
+    expect(bodyRows(w).map(cells => cells[0])).toEqual(['5'])
+    // Still a text column, and still drawn as one.
+    expect(await summaryKind(w, 'accession')).toBe('categories')
+  })
+
+  it('draws a column\'s cells through its cell slot, with the row\'s other values at hand', async () => {
+    const w = await mountTable({}, {
+      'accession-cell': ({ row }) =>
+        h('a', { href: `https://www.ncbi.nlm.nih.gov/protein/${row.original.accession}` }, `${row.original.accession} (${row.original.system})`),
+    })
+    await untilLoaded(w, '5 rows')
+
+    const links = w.findAll('tbody a')
+    expect(links.map(link => link.text())).toEqual(['NP_A (Thoeris)', 'NP_B (Gabija)', 'NP_C (Zorya)', 'NP_D (Thoeris)', 'NP_E (Wadjet)'])
+    expect(links[0]!.attributes('href')).toBe('https://www.ncbi.nlm.nih.gov/protein/NP_A')
+    // The other columns are drawn as the table has them.
+    expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', '12', 'NP_A (Thoeris)'])
+  })
+
+  it('draws no search box when no column is searched', async () => {
+    const w = await mountTable({
+      source: columnsSource(['integer', 'text', 'integer', 'text']),
+      columns: { system: { searchable: false }, accession: { searchable: false } },
+    })
+    await untilLoaded(w, '5 rows')
+
+    expect(w.find('input[aria-label="Search the rows"]').exists()).toBe(false)
+  })
+})
+
+describe('sorting', { timeout: 30_000 }, () => {
+  // `hits` by `id`: 12, 3, empty, 7, 25.
+  const source = columnsSource(['integer', 'text', 'integer', 'text'])
+
+  function sortBy(w: VueWrapper, title: string) {
+    const index = columnTitles(w).indexOf(title)
+    expect(index).toBeGreaterThanOrEqual(0)
+    return w.findAll('thead th')[index]!.find('button[data-sort]').trigger('click')
+  }
+
+  async function untilIds(w: VueWrapper, expected: string[]) {
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(expected), { timeout: 15_000 })
+  }
+
+  it('sorts by a column ascending, then descending, then not at all, its empty cells last', async () => {
+    const w = await mountTable({ source })
+    await untilLoaded(w, '5 rows')
+    await untilIds(w, ['1', '2', '3', '4', '5'])
+
+    await sortBy(w, 'hits')
+    await untilIds(w, ['2', '4', '1', '5', '3'])
+
+    await sortBy(w, 'hits')
+    await untilIds(w, ['5', '1', '4', '2', '3'])
+
+    await sortBy(w, 'hits')
+    await untilIds(w, ['1', '2', '3', '4', '5'])
+  })
+
+  it('sorts the rows the filters leave, and keeps the sort as they change', async () => {
+    const w = await mountTable({ source })
+    await untilLoaded(w, '5 rows')
+
+    await untilSearched(w, 'thoeris', '2 of 5 rows')
+    await untilIds(w, ['1', '4'])
+    await sortBy(w, 'hits')
+    await untilIds(w, ['4', '1'])
+
+    await untilSearched(w, '', '5 rows')
+    await untilIds(w, ['2', '4', '1', '5', '3'])
+  })
+
+  it('sorts by one column at a time', async () => {
+    const w = await mountTable({ source })
+    await untilLoaded(w, '5 rows')
+
+    await sortBy(w, 'hits')
+    await untilIds(w, ['2', '4', '1', '5', '3'])
+    await sortBy(w, 'system')
+    // Gabija, Thoeris, Thoeris, Wadjet, Zorya, ties in no promised order.
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[1])).toEqual(['Gabija', 'Thoeris', 'Thoeris', 'Wadjet', 'Zorya']), { timeout: 15_000 })
+  })
+})
+
+/** Type `text` in the search box, and wait for the row count to read `rowCount`. */
+async function untilSearched(w: VueWrapper, text: string, rowCount: string) {
+  await w.find('input[aria-label="Search the rows"]').setValue(text)
+  await vi.waitFor(() => {
+    expect(w.find('p[aria-live="polite"]').text()).toBe(rowCount)
+  }, { timeout: 15_000 })
+}

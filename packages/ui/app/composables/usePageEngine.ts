@@ -20,10 +20,18 @@ export interface EngineSource {
   /** How a CSV or TSV file is laid out, when its header row does not say it. */
   layout?: SummaryTableLayout
   /**
-   * Whether the table gets a search column over every text column, when it
-   * has one (`searchColumnName`).
+   * Whether the table gets a search column (`searchColumnName`) over its
+   * searched columns, when it has one: every text column, unless `exclude`
+   * names it, and every column `include` names, in DuckDB's text form.
    */
-  search?: boolean
+  search?: boolean | SearchedColumns
+  /**
+   * Columns to read as numbers whatever their type: whole numbers when every
+   * value that reads as a number is one, else decimal numbers. A value that
+   * reads as no number is empty (NULL). A column already of numbers, or that
+   * the table does not have, is left as it is.
+   */
+  numbers?: string[]
 }
 
 /**
@@ -46,6 +54,12 @@ const SEARCH_SEPARATOR = '\u001F'
  */
 export function searchPredicate(searchColumn: string, text: string) {
   return contains(column(searchColumn), lower(literal(text.replaceAll(SEARCH_SEPARATOR, ''))))
+}
+
+/** The columns a search column holds beyond, or short of, every text column. */
+export interface SearchedColumns {
+  include?: string[]
+  exclude?: string[]
 }
 
 export interface PageEngine {
@@ -85,6 +99,12 @@ export interface PageEngineOptions {
 }
 
 let engine: PageEngine | undefined
+
+/**
+ * A DuckDB type of numbers, as `DESCRIBE` names it: the histogram's
+ * (`isNumbersType`), which imports this module, so it is not imported here.
+ */
+const NUMBERS_TYPE = /^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|FLOAT|DOUBLE|REAL|DECIMAL\b.*)$/i
 
 /** A name DuckDB takes unquoted, so it can go into SQL as it is. */
 const TABLE_NAME = /^[a-z_]\w*$/i
@@ -205,10 +225,10 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     if (source.format === 'parquet') {
       await duckdb.registerFileURL(file, source.url, DuckDBDataProtocol.HTTP, false)
       loaded.set(name, { kind: 'VIEW', file })
-      // A view: the file is read in place, so its search column is computed
-      // as it is read rather than stored.
-      const read = `read_parquet(${sqlString(file)})`
-      const search = source.search ? await searchExpression(read) : undefined
+      // A view: the file is read in place, so its numbers and its search
+      // column are computed as it is read rather than stored.
+      const read = await asNumbers(`read_parquet(${sqlString(file)})`, source.numbers)
+      const search = source.search ? await searchExpression(read, searched(source.search)) : undefined
       await coordinator.exec(`CREATE VIEW ${name} AS ${selectAll(read, search)}`)
       return search?.column
     }
@@ -225,22 +245,27 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       await loadLaidOut(name, file, delim, rows, source.layout)
     else
       await coordinator.exec(loadCSV(name, file, { delim }))
-    return source.search ? await addSearchColumn(name) : undefined
+    if (source.numbers?.length) {
+      const read = await asNumbers(name, source.numbers)
+      if (read !== name)
+        await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS SELECT * FROM ${read}`)
+    }
+    return source.search ? await addSearchColumn(name, searched(source.search)) : undefined
   }
 
   /**
    * The search column of `from`, a table or a table function: its name and
-   * its SQL over the text columns of `from`, or nothing when it has none.
+   * its SQL over the searched columns of `from`, or nothing when it has none.
    */
-  async function searchExpression(from: string): Promise<SearchColumn | undefined> {
+  async function searchExpression(from: string, { include = [], exclude = [] }: SearchedColumns): Promise<SearchColumn | undefined> {
     // Uncached: Mosaic caches an answer by its SQL text, and a table name
     // can hold another table by the time it is asked again.
     const described = await coordinator.query(`DESCRIBE SELECT * FROM ${from}`, { cache: false })
     const columns = (described.toArray() as { column_name: unknown, column_type: unknown }[])
       .map(column => ({ name: String(column.column_name), type: column.column_type }))
     const texts = columns
-      .filter(column => column.type === 'VARCHAR')
-      .map(column => sqlIdentifier(column.name))
+      .filter(column => include.includes(column.name) || (column.type === 'VARCHAR' && !exclude.includes(column.name)))
+      .map(column => column.type === 'VARCHAR' ? sqlIdentifier(column.name) : `CAST(${sqlIdentifier(column.name)} AS VARCHAR)`)
     if (texts.length === 0)
       return undefined
     const separator = `chr(${SEARCH_SEPARATOR.charCodeAt(0)})`
@@ -251,11 +276,40 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   }
 
   /**
-   * Store a search column in the loaded table `name`, if it has a text
-   * column, and answer its name.
+   * `from`, a table or a table function, with the columns `names` read as
+   * numbers (`EngineSource.numbers`): a subquery over it, or `from` itself
+   * when no column of `names` is to be cast.
    */
-  async function addSearchColumn(name: string) {
-    const search = await searchExpression(name)
+  async function asNumbers(from: string, names: string[] = []): Promise<string> {
+    if (names.length === 0)
+      return from
+    const described = await coordinator.query(`DESCRIBE SELECT * FROM ${from}`, { cache: false })
+    const types = new Map((described.toArray() as { column_name: unknown, column_type: unknown }[])
+      .map(column => [String(column.column_name), String(column.column_type)]))
+    const cast = [...new Set(names)].filter(name => types.has(name) && !NUMBERS_TYPE.test(types.get(name)!))
+    if (cast.length === 0)
+      return from
+    // A value is whole when it reads as the same number as a BIGINT and as a
+    // DOUBLE: DuckDB rounds `3.5` to the BIGINT 4, and reads `0x10` as the
+    // BIGINT 16 but as no DOUBLE.
+    const whole = cast.map((name) => {
+      const asBigint = `TRY_CAST(${sqlIdentifier(name)} AS BIGINT)`
+      const asDouble = `TRY_CAST(${sqlIdentifier(name)} AS DOUBLE)`
+      return `coalesce(bool_and(${asDouble} IS NULL AND ${asBigint} IS NULL OR ${asBigint} = ${asDouble}), true) AS ${sqlIdentifier(name)}`
+    })
+    const answer = await coordinator.query(`SELECT ${whole.join(', ')} FROM ${from}`, { cache: false })
+    const isWhole = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
+    const replaced = cast.map(name =>
+      `${castTo(sqlIdentifier(name), isWhole[name] ? 'integer' : 'decimal')} AS ${sqlIdentifier(name)}`)
+    return `(SELECT * REPLACE (${replaced.join(', ')}) FROM ${from})`
+  }
+
+  /**
+   * Store a search column in the loaded table `name`, if it has a column
+   * to search (`EngineSource.search`), and answer its name.
+   */
+  async function addSearchColumn(name: string, columns: SearchedColumns) {
+    const search = await searchExpression(name, columns)
     if (search)
       await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(name, search)}`)
     return search?.column
@@ -615,6 +669,11 @@ function castTo(cell: string, type: SummaryTableColumnType) {
 /** The SQL type a column of `type` is stored as. */
 function sqlType(type: SummaryTableColumnType) {
   return type === 'integer' ? 'BIGINT' : type === 'decimal' ? 'DOUBLE' : 'VARCHAR'
+}
+
+/** The columns `EngineSource.search` asks to search: with `true`, the text columns. */
+function searched(search: true | SearchedColumns): SearchedColumns {
+  return search === true ? {} : search
 }
 
 /** A search column to add to a table: its name, and the SQL that computes it. */

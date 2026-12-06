@@ -2,7 +2,7 @@ import type { Coordinator, Selection } from '@uwdata/mosaic-core'
 import type { FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import { MosaicClient } from '@uwdata/mosaic-core'
-import { count, Query } from '@uwdata/mosaic-sql'
+import { asc, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
@@ -18,6 +18,12 @@ export interface SummaryTableColumn {
   name: string
   /** Its DuckDB type, as `DESCRIBE` names it. */
   type: string
+}
+
+/** How the rows are sorted: by one column, ascending or descending, its empty cells last. */
+export interface SummaryTableSort {
+  column: string
+  descending: boolean
 }
 
 /** The part of a Mosaic query result, a Flechette table, read here. */
@@ -40,6 +46,8 @@ export interface SummaryTableRows {
   error: Readonly<Ref<Error | undefined>>
   /** Fetch the next page of rows, unless one is on its way or none is left. */
   loadMore: () => void
+  /** Sort the rows as `sort` says, or in table order with none, from the first row again. */
+  sortBy: (sort: SummaryTableSort | undefined) => void
   destroy: () => void
 }
 
@@ -79,6 +87,7 @@ export function connectSummaryTableRows(params: {
     #nextOffset = 0
     /** The offset of each query sent and not answered yet, oldest first. */
     #sent: number[] = []
+    #sort: SummaryTableSort | undefined
 
     // A page of rows cannot be pre-aggregated; saying so also keeps Mosaic
     // from calling `query()` for anything but a query it sends.
@@ -99,9 +108,13 @@ export function connectSummaryTableRows(params: {
       const offset = this.#nextOffset
       this.#nextOffset = 0
       this.#sent.push(offset)
+      // DuckDB sorts NULL last either way. Rows that tie keep no promised
+      // order, as unsorted rows keep none: pages are read in one thread.
+      const sort = this.#sort
       return Query.from(table)
         .select(columns.value.map(column => column.name))
         .where(filter ?? [])
+        .orderby(sort ? (sort.descending ? desc : asc)(column(sort.column)) : [])
         .limit(ROWS_PAGE_SIZE)
         .offset(offset)
     }
@@ -124,6 +137,12 @@ export function connectSummaryTableRows(params: {
       if (this.#sent.length > 0 || total.value === undefined || rows.value.length >= total.value)
         return
       this.#nextOffset = rows.value.length
+      void this.requestQuery()
+    }
+
+    sortBy(sort: SummaryTableSort | undefined) {
+      this.#sort = sort
+      this.#nextOffset = 0
       void this.requestQuery()
     }
   }
@@ -180,6 +199,7 @@ export function connectSummaryTableRows(params: {
     rowsInTable,
     error,
     loadMore: () => rowsClient.loadMore(),
+    sortBy: sort => rowsClient.sortBy(sort),
     destroy: () => {
       rowsClient.destroy()
       countClient.destroy()

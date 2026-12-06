@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
 import type { SelectionClause } from '@uwdata/mosaic-core'
-import type { SummaryTableRow, SummaryTableRows } from '../../composables/summaryTable/summaryTableRows'
-import type { SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
+import type { SummaryTableRow, SummaryTableRows, SummaryTableSort } from '../../composables/summaryTable/summaryTableRows'
+import type { SummaryTableColumnConfig, SummaryTableColumnKind, SummaryTableColumns, SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { clauseMatch, Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
 import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
@@ -24,14 +24,22 @@ const props = withDefaults(defineProps<{
   source: SummaryTableSource
   /** The largest CSV or TSV source loaded, in bytes; a larger one is refused. */
   ceiling?: number
+  /** How each column is presented, by column name. */
+  columns?: SummaryTableColumns
+  /** The filter state shared with the page; the table makes its own when none is given. */
+  selection?: Selection
 }>(), { ceiling: SUMMARY_TABLE_CEILING })
 
 /** How long a signed URL lives: a Parquet source is read through it for as long as the table is open. */
 const SIGNED_URL_SECONDS = 60 * 60
 
+const UButton = resolveComponent('UButton')
+
 const supabase = useSupabaseClient()
 const engine = usePageEngine()
-const selection = Selection.crossfilter()
+// Read once: the column summaries and the rows are connected to it.
+
+const selection = props.selection ?? Selection.crossfilter()
 
 /** Whether any filter narrows the rows. */
 const filtering = ref(false)
@@ -104,6 +112,10 @@ function dropSearch() {
     void nextTick(() => selection.update(searchClause(column, '')))
 }
 
+/** The cell slots given (`<column>-cell`), passed through to `UTable`. */
+const slots = useSlots()
+const cellSlots = computed(() => Object.keys(slots).filter(name => name.endsWith('-cell')))
+
 /** The loaded table's name in the page engine, once its rows are connected. */
 const tableName = ref<string>()
 const tableRows = shallowRef<SummaryTableRows>()
@@ -118,11 +130,65 @@ const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
 const searchable = computed(() => tableRows.value?.searchable.value ?? false)
 const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
 
-const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(({ name, type }) => ({
+/**
+ * The columns drawn, as the columns configuration says: those with an
+ * `order` first, from the lowest up, then the others in table order, the
+ * hidden ones left out.
+ */
+const drawnColumns = computed(() => {
+  const config = props.columns ?? {}
+  const ordered = columns.value
+    .map((column, position) => ({ ...column, position, order: config[column.name]?.order }))
+    .filter(column => !config[column.name]?.hidden)
+  return ordered.sort((a, b) =>
+    a.order === undefined
+      ? (b.order === undefined ? a.position - b.position : 1)
+      : (b.order === undefined ? -1 : a.order - b.order || a.position - b.position))
+})
+
+/** How the rows are sorted, if they are: by one column at a time. */
+const sort = ref<SummaryTableSort>()
+
+/** How column `name` sorts the rows: as `aria-sort` names it. */
+function sortState(name: string) {
+  if (sort.value?.column !== name)
+    return 'none'
+  return sort.value.descending ? 'descending' : 'ascending'
+}
+
+const SORT_ICON = {
+  none: 'i-lucide-arrow-up-down',
+  ascending: 'i-lucide-arrow-up-narrow-wide',
+  descending: 'i-lucide-arrow-down-wide-narrow',
+} as const
+
+/** Sort by column `name` ascending, then descending, then not at all; another column starts again. */
+function cycleSort(name: string) {
+  const state = sortState(name)
+  sort.value = state === 'none'
+    ? { column: name, descending: false }
+    : state === 'ascending' ? { column: name, descending: true } : undefined
+  tableRows.value?.sortBy(sort.value)
+}
+
+/** A column's kind: the configured one, else the one its DuckDB type gives. */
+function kindOf(name: string, type: string): SummaryTableColumnKind {
+  return props.columns?.[name]?.kind ?? (isNumbersType(type) ? 'numbers' : 'categories')
+}
+
+const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => drawnColumns.value.map(({ name, type }) => ({
   id: name,
   header: () => h('div', { class: 'flex flex-col gap-1' }, [
-    h('span', name),
-    isNumbersType(type)
+    h(UButton, {
+      'color': 'neutral',
+      'variant': 'ghost',
+      'size': 'xs',
+      'class': '-mx-2 self-start font-semibold',
+      'trailingIcon': SORT_ICON[sortState(name)],
+      'data-sort': sortState(name),
+      'onClick': () => cycleSort(name),
+    }, () => h('span', props.columns?.[name]?.title ?? name)),
+    kindOf(name, type) === 'numbers'
       ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection })
       : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, type, selection }),
   ]),
@@ -176,7 +242,7 @@ function formatOf(source: SummaryTableSource): SummaryTableFormat {
  * rows, unless the source changes or the table unmounts on the way
  * (`isCurrent`).
  */
-async function loadSource(name: string, source: SummaryTableSource, ceiling: number, isCurrent: () => boolean) {
+async function loadSource(name: string, { source, numbers, include, exclude }: LoadRequest, ceiling: number, isCurrent: () => boolean) {
   loadError.value = undefined
   refusal.value = undefined
   try {
@@ -207,7 +273,7 @@ async function loadSource(name: string, source: SummaryTableSource, ceiling: num
       return
     // Loads and drops of one name run in turn, so a load overtaken here is
     // dropped once done.
-    const loadedSearchColumn = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: true })
+    const loadedSearchColumn = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: { include, exclude }, numbers })
     if (!isCurrent())
       return
     tableName.value = name
@@ -227,14 +293,35 @@ async function loadSource(name: string, source: SummaryTableSource, ceiling: num
   }
 }
 
-// Watched by value: a parent that builds the source afresh on each render
-// does not reload the table. Each load is under a name of its own, dropped
-// when the source or the ceiling changes, the reader retries, or the table
-// unmounts.
-const sourceKey = computed(() => JSON.stringify(props.source))
+/**
+ * What a load reads: the source, the columns the configuration makes
+ * numbers, and those it adds to or takes out of the searched text columns.
+ */
+interface LoadRequest {
+  source: SummaryTableSource
+  numbers: string[]
+  include: string[]
+  exclude: string[]
+}
+
+/** The names of the columns whose configuration says `test`, in order. */
+function configured(test: (config: SummaryTableColumnConfig) => boolean) {
+  return Object.entries(props.columns ?? {}).filter(([, config]) => test(config)).map(([name]) => name).sort()
+}
+
+// Watched by value: a parent that builds the source or the columns
+// configuration afresh on each render does not reload the table. Each load
+// is under a name of its own, dropped when what it reads or the ceiling
+// changes, the reader retries, or the table unmounts.
+const loadKey = computed(() => JSON.stringify({
+  source: props.source,
+  numbers: configured(config => config.kind === 'numbers'),
+  include: configured(config => config.searchable === true),
+  exclude: configured(config => config.searchable === false),
+} satisfies LoadRequest))
 /** Bumped by the reader's retry, which loads the source again from the start. */
 const attempt = ref(0)
-watch([sourceKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
+watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
   let current = true
   const name = engine.newTableName()
   onCleanup(() => {
@@ -246,12 +333,13 @@ watch([sourceKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) 
     searchColumn = undefined
     tableRows.value = undefined
     tableName.value = undefined
+    sort.value = undefined
     // A CSV table holds its whole file in the page's memory.
     engine.drop(name).catch((cause) => {
       log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(cause) })
     })
   })
-  void loadSource(name, JSON.parse(key) as SummaryTableSource, ceiling, () => current)
+  void loadSource(name, JSON.parse(key) as LoadRequest, ceiling, () => current)
 }, { immediate: true })
 
 /** The part of `UTable`'s virtualizer read here. */
@@ -316,7 +404,11 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
         :columns="tableColumns"
         :virtualize="{ onChange: onVirtualChange }"
         class="h-[60vh]"
-      />
+      >
+        <template v-for="slotName in cellSlots" #[slotName]="slotProps">
+          <slot :name="slotName" v-bind="slotProps" />
+        </template>
+      </UTable>
     </template>
   </div>
 </template>
