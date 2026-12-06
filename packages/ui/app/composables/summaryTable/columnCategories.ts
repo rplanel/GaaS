@@ -208,10 +208,12 @@ export function connectColumnCategories(params: {
       // A summary whose values could not be read counts nothing.
       if (!derivedTable)
         return Query.from(table).select({ segment: literal(0), count: count() }).where(literal(false))
+      // Grouped by position: by name, a column called `segment` would
+      // take the alias's place.
       return Query.from(table)
         .select({ segment: segmentOf(derivedTable), count: count() })
         .where(filter ?? [])
-        .groupby('segment')
+        .groupby(literal(1))
     }
 
     override queryResult(data: unknown) {
@@ -279,7 +281,9 @@ export function connectColumnCategories(params: {
         return undefined
       const tailValue = String(row.value_text)
       const left = await coordinator.query(
-        Query.from(table).select({ count: count() }).where(sql`${value} = ${literal(tailValue)}`, selection.predicate(client) ?? []),
+        // `true`: the other columns' filters even when this column's own
+        // clause is the latest, which without it skips them all.
+        Query.from(table).select({ count: count() }).where(sql`${value} = ${literal(tailValue)}`, selection.predicate(client, true) ?? []),
         { cache: false },
       ) as FlechetteTable
       return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }

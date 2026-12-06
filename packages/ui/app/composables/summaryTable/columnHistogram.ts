@@ -184,7 +184,8 @@ export function connectColumnHistogram(params: {
     return Query.from(table)
       .select({ bin: sql`CASE WHEN ${valued} THEN ${bin} ELSE ${literal(EMPTY_BIN)} END`, count: count() })
       .where(filter ?? [])
-      .groupby('bin')
+      // By position: by name, a column called `bin` would take the alias's place.
+      .groupby(literal(1))
   }
 
   class HistogramClient extends MosaicClient {

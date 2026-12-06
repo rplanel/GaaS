@@ -27,6 +27,11 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  *
  * `empties.tsv`, read as Galaxy types it (an integer, a text and a decimal
  * column): `score` is blank in row 2, `NA` in row 3 and `NaN` in row 4.
+ *
+ * `clashes.csv`: 39 rows whose columns are named like the summaries' own
+ * query aliases. `segment` holds A01 to A19 twice each, then Zeta once (rows
+ * 1 to 39 in that order): exactly 20 categories. `bin` is the row's `id`,
+ * and `family` is Gabija in odd rows and Kiwa in even ones.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -404,22 +409,60 @@ describe('empty cells', { timeout: 30_000 }, () => {
   })
 })
 
-describe('clearing filters', { timeout: 30_000 }, () => {
-  // Brushed from 0 to 100 px, `id` keeps 1 to 52; Thoeris is 1 to 30.
-  async function filterBoth(w: VueWrapper) {
-    await untilLoaded(w, '100 rows')
+describe('readouts under another column\'s filter', { timeout: 30_000 }, () => {
+  // Brushed to ids 1 to 52, then Thoeris picked: Zorya (85 to 87) and the
+  // tail (Bunzi 88 and 89, Detocs 90 and 91, Lit 92 and 93) keep none. The
+  // pick makes the family column's own clause the selection's latest.
+  it('counts only the rows the other columns leave, in a labelled segment and inside the tail', async () => {
+    const w = await mountTable('categories.csv')
+    await filterBoth(w)
+
+    expect(await readoutAt(w, 'family', middleOf(w, 'family', 'Zorya'))).toBe('Zorya: 0 of 3 rows, 0 %')
+    expect(await readoutAt(w, 'family', middleOf(w, 'family', 'Thoeris'))).toBe('Thoeris: 30 rows, 30 %')
+    expect(await readoutAt(w, 'family', insideTail(w, 'family', 3 / 6))).toBe('Detocs: 0 of 2 rows, 0 %')
+  })
+})
+
+describe('columns named like the summaries\' query aliases', { timeout: 30_000 }, () => {
+  it('summarises a column named segment and filters a column named bin', async () => {
+    const logged = vi.spyOn(log, 'error')
+    logged.mockClear()
+    const w = await mountTable('clashes.csv')
+    await untilLoaded(w, '39 rows')
+    await untilSegmented(w, 'segment')
     await untilSegmented(w, 'family')
-    await untilHistogram(w, 'id')
-    await brush(w, 'id', 0, 100)
-    await untilLoaded(w, '52 of 100 rows')
-    await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Thoeris'))
-    await untilLoaded(w, '30 of 100 rows')
-  }
+    await untilHistogram(w, 'bin')
 
-  function clearButton(w: VueWrapper, column: string) {
-    return summaryOf(w, column).find(`button[aria-label="Clear the filter on ${column}"]`)
-  }
+    // Exactly 20 categories: each is labelled, Zeta occurring once too.
+    expect(segments(w, 'segment', 'total').map(s => s.value ?? s.segment)).toEqual([
+      ...Array.from({ length: 19 }, (_, n) => `A${String(n + 1).padStart(2, '0')}`),
+      'Zeta',
+    ])
+    expect(summaryOf(w, 'segment').find('figcaption').text()).toBe('20 categories')
 
+    await pointAt(w, 'segment', 'click', middleOf(w, 'segment', 'Zeta'))
+    await untilLoaded(w, '1 of 39 rows')
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(['39']), { timeout: 10_000 })
+    await vi.waitFor(() => expect(sum(barHeights(w, 'bin', 'filtered'))).toBeGreaterThan(0), { timeout: 10_000 })
+    // Row 39 is odd: family's coloured layer keeps Gabija alone.
+    await vi.waitFor(() => expect(segments(w, 'family', 'filtered').map(s => [s.value, s.width > 0])).toEqual([['Gabija', true], ['Kiwa', false]]), { timeout: 10_000 })
+
+    // Brushed over its first half, bin keeps ids 1 to 20 or so, and the
+    // segment column's coloured layer follows.
+    await pointAt(w, 'segment', 'click', middleOf(w, 'segment', 'Zeta'))
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 39 rows'), { timeout: 10_000 })
+    await brush(w, 'bin', 0, 100)
+    await vi.waitFor(() => expect(w.text()).toMatch(/\d+ of 39 rows/), { timeout: 10_000 })
+    await vi.waitFor(() => expect(segments(w, 'segment', 'filtered').find(s => s.value === 'Zeta')!.width).toBe(0), { timeout: 10_000 })
+    expect(segments(w, 'segment', 'filtered').find(s => s.value === 'A01')!.width).toBeGreaterThan(0)
+
+    expect(w.text()).not.toContain('Not filtered')
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+})
+
+describe('clearing filters', { timeout: 30_000 }, () => {
   it('clears one column\'s filter with its own control, and keeps the others', async () => {
     const w = await mountTable('categories.csv')
     await filterBoth(w)
@@ -452,6 +495,48 @@ describe('clearing filters', { timeout: 30_000 }, () => {
     await untilLoaded(w, '52 of 100 rows')
   })
 
+  it('clears a picked ∅ bar with its column\'s own control', async () => {
+    const w = await mountTypedEmpties()
+    await untilLoaded(w, '5 rows')
+    await untilHistogram(w, 'score')
+    await emptyBar(w, 'score', 'total').trigger('click')
+    await untilLoaded(w, '3 of 5 rows')
+
+    await clearButton(w, 'score').trigger('click')
+
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 5 rows'), { timeout: 10_000 })
+    expect(summaryOf(w, 'score').find('svg[data-segment="empty"][data-picked]').exists()).toBe(false)
+  })
+
+  // `score` holds 1.5 and 2.5 (ids 1 and 5); ids 2 to 4 are empty.
+  it('replaces a picked ∅ with a brush over the same histogram', async () => {
+    const w = await mountTypedEmpties()
+    await untilLoaded(w, '5 rows')
+    await untilHistogram(w, 'score')
+    await emptyBar(w, 'score', 'total').trigger('click')
+    await untilLoaded(w, '3 of 5 rows')
+
+    await brush(w, 'score', 0, 200)
+
+    await untilLoaded(w, '2 of 5 rows')
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(['1', '5']), { timeout: 10_000 })
+    expect(summaryOf(w, 'score').find('svg[data-segment="empty"][data-picked]').exists()).toBe(false)
+  })
+
+  it('replaces a brush with ∅ picked on the same histogram', async () => {
+    const w = await mountTypedEmpties()
+    await untilLoaded(w, '5 rows')
+    await untilHistogram(w, 'score')
+    await brush(w, 'score', 0, 200)
+    await untilLoaded(w, '2 of 5 rows')
+
+    await emptyBar(w, 'score', 'total').trigger('click')
+
+    await untilLoaded(w, '3 of 5 rows')
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(['2', '3', '4']), { timeout: 10_000 })
+    expect(summaryOf(w, 'score').find('.cursor-move').exists()).toBe(false)
+  })
+
   it('clears a picked ∅ bar with "Clear filters"', async () => {
     const w = await mountTypedEmpties()
     await untilLoaded(w, '5 rows')
@@ -468,6 +553,21 @@ describe('clearing filters', { timeout: 30_000 }, () => {
     await untilLoaded(w, '3 of 5 rows')
   })
 })
+
+// Brushed from 0 to 100 px, `id` keeps 1 to 52; Thoeris is 1 to 30.
+async function filterBoth(w: VueWrapper) {
+  await untilLoaded(w, '100 rows')
+  await untilSegmented(w, 'family')
+  await untilHistogram(w, 'id')
+  await brush(w, 'id', 0, 100)
+  await untilLoaded(w, '52 of 100 rows')
+  await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Thoeris'))
+  await untilLoaded(w, '30 of 100 rows')
+}
+
+function clearButton(w: VueWrapper, column: string) {
+  return summaryOf(w, column).find(`button[aria-label="Clear the filter on ${column}"]`)
+}
 
 function clearFiltersButton(w: VueWrapper) {
   return w.findAll('button').find(button => button.text() === 'Clear filters') ?? w.find('button[data-none]')
