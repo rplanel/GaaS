@@ -327,9 +327,17 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(bodyRows(w)).toEqual([['A', '3'], ['B', '5']])
   })
 
+  // R32: Windows line endings, a blank line among the comments included.
+  it('reads a tsv dataset with CRLF line endings', async () => {
+    const w = await mountDataset(dataset('crlf_blank.tsv', { extension: 'tsv', column_names: ['# macsyfinder 2.0'] }))
+    await untilLoaded(w, '2 rows')
+    expect(titles(w)).toEqual(['candidate_id', 'replicon'])
+    expect(bodyRows(w)).toEqual([['X', 'R'], ['Y', 'S']])
+  })
+
   // R18: a `#` header line after another `#` line, as in VCF-like and
   // snpEff outputs. Galaxy read its names off the first `#` line.
-  it('titles a tsv dataset from its last # line when it has the rows\' fields, past other # lines', async () => {
+  it('titles a tsv dataset from its last # line of several fields, past other # lines', async () => {
     const source = await mountDataset(dataset('source_then_header.tsv', { extension: 'tsv', column_names: ['##source=x'] }))
     await untilLoaded(source, '2 rows')
     expect(titles(source)).toEqual(['chrom', 'start', 'end'])
@@ -390,9 +398,9 @@ describe('comment lines', { timeout: 30_000 }, () => {
     expect(bodyRows(oneRow)).toEqual([['1', '2.5']])
   })
 
-  // R22: a csv comment holding as many commas as the header row is taken for
-  // the header row, which then shows as a row: wrong, but no line is lost.
-  it('shows every csv line that is not a comment when a # line has the rows\' fields', async () => {
+  // R22, R28: a csv comment holding a comma is taken for the header row,
+  // which then shows as a row: wrong, but no line is lost.
+  it('shows every csv line that is not a comment when its last # line holds a comma', async () => {
     const after = await mountDataset(dataset('csv_comma_note_after.csv', { extension: 'csv', column_names: ['# produced by tool x'] }))
     await untilLoaded(after, '3 rows')
     expect(bodyRows(after)).toEqual([['gene', 'count'], ['A', '3'], ['B', '5']])
