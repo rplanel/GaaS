@@ -66,7 +66,7 @@ function nameOf(segment: CategorySegment) {
   if (segment.segment === 'value')
     return segment.value!
   if (segment.segment === 'tail')
-    return `${count(segment.values, 'other value')}`
+    return `${count(segment.values, 'value')} in the tail`
   if (segment.segment === 'unique')
     return `${count(segment.values, 'unique value')}`
   return 'Empty'

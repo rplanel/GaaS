@@ -9,7 +9,11 @@ import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
 import { errorText } from './errorText'
 
-/** How many of a column's most frequent values get a labelled segment of their own. */
+/**
+ * How many of a column's most frequent values get a labelled segment of their
+ * own. A column of more values labels only values occurring more than once:
+ * a column of identifiers reads as unique values, not as 20 of its rows.
+ */
 export const LABELLED_VALUES = 20
 
 /**
@@ -112,8 +116,8 @@ export function connectColumnCategories(params: {
   const queryError = ref<Error>()
   const error = computed(() => prepareError.value ?? queryError.value)
 
-  /** The table of the column's values, once derived. */
-  let values: string | undefined
+  /** The table of the column's values and their counts, once derived. */
+  let derivedTable: string | undefined
   /** The labelled values, most frequent first. */
   let labelled: string[] = []
   /** Rows of the labelled values, which come before the tail's. */
@@ -130,7 +134,7 @@ export function connectColumnCategories(params: {
     const ranked = labelled.length
       ? sql`list_position([${labelled.map(label => literal(label)).join(', ')}], ${value})`
       : literal(null)
-    return sql`CASE WHEN ${empty} THEN ${literal(EMPTY)} ELSE coalesce(${ranked}, CASE WHEN ${value} IN (SELECT value_text FROM ${derived} WHERE row_count > 1) THEN ${literal(TAIL)} ELSE ${literal(UNIQUE)} END) END`
+    return sql`CASE WHEN ${empty} THEN ${literal(EMPTY)} ELSE coalesce(${ranked}, CASE WHEN ${value} IN (SELECT value_text FROM ${derived} WHERE NOT labelled AND row_count > 1) THEN ${literal(TAIL)} ELSE ${literal(UNIQUE)} END) END`
   }
 
   class CategoriesClient extends MosaicClient {
@@ -151,20 +155,28 @@ export function connectColumnCategories(params: {
     async #readTotal() {
       // Ordered by count, then by value, so that ties read alphabetically.
       const order = 'row_count DESC, value_text'
+      // `rows_before_next`: the rows of this value and of every value before
+      // it, by which a position inside the tail finds its value.
       const derived = await engine.derive(table, `
-        SELECT value_text, row_count,
-          row_number() OVER (ORDER BY ${order}) AS value_rank,
-          sum(row_count) OVER (ORDER BY ${order} ROWS UNBOUNDED PRECEDING) AS rows_through
-        FROM (SELECT ${value} AS value_text, count(*) AS row_count FROM ${table} WHERE NOT (${empty}) GROUP BY ALL)`)
+        SELECT value_text, row_count, value_rank,
+          value_rank <= ${LABELLED_VALUES} AND (row_count > 1 OR distinct_values <= ${LABELLED_VALUES}) AS labelled,
+          rows_before_next
+        FROM (
+          SELECT value_text, row_count,
+            row_number() OVER (ORDER BY ${order}) AS value_rank,
+            sum(row_count) OVER (ORDER BY ${order} ROWS UNBOUNDED PRECEDING) AS rows_before_next,
+            count(*) OVER () AS distinct_values
+          FROM (SELECT ${value} AS value_text, count(*) AS row_count FROM ${table} WHERE NOT (${empty}) GROUP BY ALL)
+        )`)
       const top = await coordinator.query(
-        `SELECT value_text, row_count FROM ${derived} WHERE row_count > 1 AND value_rank <= ${LABELLED_VALUES} ORDER BY value_rank`,
+        `SELECT value_text, row_count FROM ${derived} WHERE labelled ORDER BY value_rank`,
       ) as FlechetteTable
       const [rest] = (await coordinator.query(`
         SELECT count(*) AS distinct_values,
-          count(*) FILTER (WHERE row_count > 1 AND value_rank > ${LABELLED_VALUES}) AS tail_values,
-          coalesce(sum(row_count) FILTER (WHERE row_count > 1 AND value_rank > ${LABELLED_VALUES}), 0) AS tail_rows,
-          count(*) FILTER (WHERE row_count = 1) AS unique_values,
-          coalesce(sum(row_count) FILTER (WHERE row_count = 1), 0) AS unique_rows
+          count(*) FILTER (WHERE NOT labelled AND row_count > 1) AS tail_values,
+          coalesce(sum(row_count) FILTER (WHERE NOT labelled AND row_count > 1), 0) AS tail_rows,
+          count(*) FILTER (WHERE NOT labelled AND row_count = 1) AS unique_values,
+          coalesce(sum(row_count) FILTER (WHERE NOT labelled AND row_count = 1), 0) AS unique_rows
         FROM ${derived}`) as FlechetteTable).toArray()
       const emptyRows = await coordinator.query(
         Query.from(table).select({ count: count() }).where(empty),
@@ -187,17 +199,17 @@ export function connectColumnCategories(params: {
         read.push({ segment: 'unique', rows: uniqueRows, values: Number(rest?.unique_values) })
       if (emptyCount)
         read.push({ segment: 'empty', rows: emptyCount, values: 0 })
-      values = derived
+      derivedTable = derived
       distinct.value = Number(rest?.distinct_values ?? 0)
       segments.value = read
     }
 
     override query(filter?: FilterExpr | null) {
       // A summary whose values could not be read counts nothing.
-      if (!values)
+      if (!derivedTable)
         return Query.from(table).select({ segment: literal(0), count: count() }).where(literal(false))
       return Query.from(table)
-        .select({ segment: segmentOf(values), count: count() })
+        .select({ segment: segmentOf(derivedTable), count: count() })
         .where(filter ?? [])
         .groupby('segment')
     }
@@ -242,7 +254,7 @@ export function connectColumnCategories(params: {
         ? sql`${value} = ${literal(pick.value)}`
         : pick.segment === 'empty'
           ? empty
-          : sql`${value} IN (SELECT value_text FROM ${values!} WHERE row_count = 1)`
+          : sql`${value} IN (SELECT value_text FROM ${derivedTable!} WHERE NOT labelled AND row_count = 1)`
     return { source: client, clients: new Set([client]), meta: { type: 'point' }, fields: [value], value: pick ?? null, predicate }
   }
 
@@ -257,11 +269,11 @@ export function connectColumnCategories(params: {
       selection.update(clauseOf(pick))
     },
     tailValueAt: async (offset) => {
-      if (!values)
+      if (!derivedTable)
         return undefined
       const [row] = (await coordinator.query(`
-        SELECT value_text, row_count FROM ${values}
-        WHERE row_count > 1 AND value_rank > ${LABELLED_VALUES} AND rows_through > ${beforeTail + Math.max(0, Math.floor(offset))}
+        SELECT value_text, row_count FROM ${derivedTable}
+        WHERE NOT labelled AND row_count > 1 AND rows_before_next > ${beforeTail + Math.max(0, Math.floor(offset))}
         ORDER BY value_rank LIMIT 1`) as FlechetteTable).toArray()
       if (!row)
         return undefined

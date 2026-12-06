@@ -77,7 +77,7 @@ function format(value: number) {
     : value.toLocaleString('en', { maximumSignificantDigits: 3 })
 }
 
-const caption = computed(() => bins.value ? `${format(bins.value.min)} to ${format(bins.value.max)}` : 'No values')
+const caption = computed(() => bins.value ? `${format(bins.value.min)} to ${format(bins.value.max)}` : 'Every cell empty')
 
 /** The values bin `index` holds, as a reader reads them. */
 function binRange(current: HistogramBins, index: number) {

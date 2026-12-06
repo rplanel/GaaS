@@ -277,11 +277,23 @@ describe('empty cells', { timeout: 30_000 }, () => {
     await untilLoaded(w, '7 rows')
     await untilSegmented(w, 'name')
 
-    expect(segments(w, 'name', 'total').map(s => s.value ?? s.segment)).toEqual(['Gabija', 'unique', 'empty'])
+    // With 20 values or fewer, each is labelled, those occurring once too.
+    expect(segments(w, 'name', 'total').map(s => s.value ?? s.segment)).toEqual(['Gabija', 'Other', 'null', '∅', 'empty'])
     expect(await readoutAt(w, 'name', middleOf(w, 'name', 'empty'))).toBe('Empty: 2 rows, 28.6 %')
-    expect(await readoutAt(w, 'name', middleOf(w, 'name', 'unique'))).toBe('3 unique values: 3 rows, 42.9 %')
+    expect(await readoutAt(w, 'name', middleOf(w, 'name', 'null'))).toBe('null: 1 row, 14.3 %')
     // 4 values: Gabija, null, Other and ∅.
     expect(summaryOf(w, 'name').find('figcaption').text()).toBe('4 distinct values')
+  })
+
+  it('labels a value occurring once in a column of few values, and picks it', async () => {
+    const w = await mountTable('empties.parquet')
+    await untilLoaded(w, '7 rows')
+    await untilSegmented(w, 'name')
+
+    await pointAt(w, 'name', 'click', middleOf(w, 'name', 'null'))
+
+    await untilLoaded(w, '1 of 7 rows')
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(['4']), { timeout: 10_000 })
   })
 
   it('keeps exactly the empty rows when ∅ is picked, none holding the text null, Other or ∅', async () => {
