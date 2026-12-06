@@ -55,7 +55,7 @@ export interface TailValue {
 export interface ColumnCategories {
   /** The segments in order, once read: segments holding no row are left out. */
   segments: ShallowRef<CategorySegment[]>
-  /** How many distinct values the column holds, empty cells aside, once read. */
+  /** How many categories (distinct values) the column holds, empty cells aside, once read. */
   distinct: Ref<number | undefined>
   /** Rows per segment that the other columns' filters leave, by position in `segments`. */
   filtered: ShallowRef<number[]>

@@ -66,14 +66,14 @@ function nameOf(segment: CategorySegment) {
   if (segment.segment === 'value')
     return segment.value!
   if (segment.segment === 'tail')
-    return `${count(segment.values, 'value')} in the tail`
+    return `${count(segment.values, 'category', 'categories')} in the tail`
   if (segment.segment === 'unique')
     return `${count(segment.values, 'unique value')}`
   return 'Empty'
 }
 
-function count(n: number, noun: string) {
-  return `${n.toLocaleString('en')} ${noun}${n === 1 ? '' : 's'}`
+function count(n: number, noun: string, plural = `${noun}s`) {
+  return `${n.toLocaleString('en')} ${n === 1 ? noun : plural}`
 }
 
 /** A label drawn inside a segment, cut to fit it; none when the segment is too narrow. */
@@ -104,7 +104,7 @@ function shareText(left: number) {
 
 const caption = computed(() => categories.distinct.value === undefined
   ? undefined
-  : count(categories.distinct.value, 'distinct value'))
+  : count(categories.distinct.value, 'category', 'categories'))
 
 const svg = useTemplateRef<SVGSVGElement>('svg')
 

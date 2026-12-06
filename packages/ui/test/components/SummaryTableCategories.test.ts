@@ -192,8 +192,8 @@ describe('column summaries of categories', { timeout: 30_000 }, () => {
     }
     expect(200 - (drawn.at(-1)!.x + drawn.at(-1)!.width)).toBeLessThan(1)
     expect(drawn[0]!.width).toBeGreaterThan(5 * drawn[1]!.width)
-    // 27 values: 20, 3 in the tail and 4 unique.
-    expect(summaryOf(w, 'family').find('figcaption').text()).toBe('27 distinct values')
+    // 27 categories: 20 labelled, 3 in the tail and 4 unique.
+    expect(summaryOf(w, 'family').find('figcaption').text()).toBe('27 categories')
   })
 
   it('reads out each segment, and each value inside the tail, with its rows and share', async () => {
@@ -282,7 +282,7 @@ describe('empty cells', { timeout: 30_000 }, () => {
     expect(await readoutAt(w, 'name', middleOf(w, 'name', 'empty'))).toBe('Empty: 2 rows, 28.6 %')
     expect(await readoutAt(w, 'name', middleOf(w, 'name', 'null'))).toBe('null: 1 row, 14.3 %')
     // 4 values: Gabija, null, Other and ∅.
-    expect(summaryOf(w, 'name').find('figcaption').text()).toBe('4 distinct values')
+    expect(summaryOf(w, 'name').find('figcaption').text()).toBe('4 categories')
   })
 
   it('labels a value occurring once in a column of few values, and picks it', async () => {
