@@ -2,7 +2,7 @@ import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-cor
 import type { ExprNode, ExprValue, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import { clauseInterval, MosaicClient } from '@uwdata/mosaic-core'
-import { column, count, float64, floor, isBetween, isNotNull, literal, max, min, mul, Query, sql, sub } from '@uwdata/mosaic-sql'
+import { and, column, count, float64, floor, isBetween, isNotNull, isNull, literal, max, min, mul, or, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
@@ -38,9 +38,15 @@ export interface HistogramBins {
   count: number
   /** Whether the column holds integers. */
   integers: boolean
-  /** The column's smallest and largest value. */
+  /** The column's smallest and largest finite value, which the bins span. */
   min: number
   max: number
+  /**
+   * The column's smallest and largest value, either of which may be infinite:
+   * -inf falls in the first bin and inf in the last.
+   */
+  lowest: number
+  highest: number
 }
 
 export interface ColumnHistogram {
@@ -50,9 +56,22 @@ export interface ColumnHistogram {
   total: ShallowRef<number[]>
   /** Rows per bin that the other columns' filters leave. */
   filtered: ShallowRef<number[]>
+  /** The column's empty rows, read once: NULL or NaN. */
+  emptyTotal: Ref<number>
+  /** The empty rows that the other columns' filters leave. */
+  emptyFiltered: Ref<number>
+  /** Whether the column is filtered on its empty rows. */
+  emptyPicked: Ref<boolean>
+  /** Whether the column summary has drawn: its total is read. */
+  ready: Ref<boolean>
   error: Readonly<Ref<Error | undefined>>
-  /** Filter the rows to values from `range[0]` to `range[1]`, or clear the filter with null. */
+  /**
+   * Filter the rows to values from `range[0]` to `range[1]`, or clear the
+   * filter with null. A range replaces a filter on the empty rows.
+   */
   filter: (range: [number, number] | null) => void
+  /** Filter the rows to the empty ones, or clear that filter; it replaces a range. */
+  pickEmpty: (picked: boolean) => void
   /**
    * Say a brush is about to start, so Mosaic pre-aggregates the other
    * summaries before the first move rather than on it.
@@ -66,35 +85,55 @@ interface FlechetteTable {
   toArray: () => Record<string, unknown>[]
 }
 
-/** Rows per bin, from a `bin, count` result. */
+/** The bin of the empty rows in a `bin, count` result. */
+const EMPTY_BIN = -1
+
+/** Rows per bin, and the empty rows, from a `bin, count` result. */
 function countsOf(data: FlechetteTable, bins: number) {
   const counts = Array.from<number>({ length: bins }).fill(0)
-  for (const row of data.toArray())
-    counts[Number(row.bin)] = Number(row.count)
-  return counts
+  let empty = 0
+  for (const row of data.toArray()) {
+    if (Number(row.bin) === EMPTY_BIN)
+      empty = Number(row.count)
+    else if (bins)
+      counts[Number(row.bin)] = Number(row.count)
+  }
+  return { counts, empty }
 }
 
-/** The bins of a column from `min` to `max`. */
-export function binsOver(minimum: number, maximum: number, integers: boolean): HistogramBins {
+/**
+ * The bins of a column from `min` to `max`, its finite values; `lowest` and
+ * `highest` are its extremes, infinite or not.
+ */
+export function binsOver(minimum: number, maximum: number, integers: boolean, lowest = minimum, highest = maximum): HistogramBins {
+  const extremes = { min: minimum, max: maximum, lowest, highest }
   if (integers) {
     const step = Math.max(1, Math.ceil((maximum - minimum + 1) / HISTOGRAM_BINS))
-    return { start: minimum, step, count: Math.ceil((maximum - minimum + 1) / step), integers, min: minimum, max: maximum }
+    return { start: minimum, step, count: Math.ceil((maximum - minimum + 1) / step), integers, ...extremes }
   }
   if (minimum === maximum)
-    return { start: minimum, step: 1, count: 1, integers, min: minimum, max: maximum }
-  return { start: minimum, step: (maximum - minimum) / HISTOGRAM_BINS, count: HISTOGRAM_BINS, integers, min: minimum, max: maximum }
+    return { start: minimum, step: 1, count: 1, integers, ...extremes }
+  return { start: minimum, step: (maximum - minimum) / HISTOGRAM_BINS, count: HISTOGRAM_BINS, integers, ...extremes }
 }
 
-/** The bin of each value, the largest value falling in the last bin. */
-function binOf(field: ExprNode, bins: HistogramBins) {
-  return sql`LEAST(FLOOR((${field} - ${literal(bins.start)}) / ${literal(bins.step)})::INTEGER, ${literal(bins.count - 1)})`
+/**
+ * The bin of each value, the largest value falling in the last bin. In a
+ * column of floating-point numbers, -inf falls in the first and inf in the last.
+ */
+function binOf(field: ExprNode, bins: HistogramBins, floating: boolean) {
+  const last = literal(bins.count - 1)
+  const finiteBin = sql`LEAST(FLOOR((${field} - ${literal(bins.start)}) / ${literal(bins.step)})::INTEGER, ${last})`
+  if (!floating)
+    return finiteBin
+  return sql`CASE WHEN ${field} = '-infinity'::DOUBLE THEN 0 WHEN ${field} = 'infinity'::DOUBLE THEN ${last} ELSE ${finiteBin} END`
 }
 
 /**
  * The histogram of one column of numbers, over the page's Coordinator. Its
  * total is read once; its filtered layer is a Mosaic client filtered by
- * `selection`, to which it publishes its own interval clause. Since the
- * selection cross-filters, a column's own filter never narrows its own layer.
+ * `selection`, to which it publishes its own clause: an interval, or its
+ * empty rows. Since the selection cross-filters, a column's own filter never
+ * narrows its own layer.
  */
 export function connectColumnHistogram(params: {
   coordinator: Coordinator
@@ -103,15 +142,23 @@ export function connectColumnHistogram(params: {
   /** The column's DuckDB type, as `DESCRIBE` names it. */
   type: string
   selection: Selection
+  /** Called when the page clears every filter (`Selection.reset()`), this column's included. */
+  onReset?: () => void
 }): ColumnHistogram {
   const { coordinator, table, selection } = params
   const field = column(params.column)
-  // The values the bins are drawn over: NaN and infinities have no place on
-  // the axis (counting them as empty is #283).
-  const valued = FLOATING_TYPE.test(params.type) ? [isNotNull(field), sql`isfinite(${field})`] : [isNotNull(field)]
+  // NaN is no number: it counts as empty with NULL. An infinity is a value,
+  // drawn in an end bin, though the bins span the finite values alone.
+  const floating = FLOATING_TYPE.test(params.type)
+  const valued = floating ? and(isNotNull(field), sql`NOT isnan(${field})`) : isNotNull(field)
+  const empty = floating ? or(isNull(field), sql`isnan(${field})`) : isNull(field)
   const bins = shallowRef<HistogramBins>()
   const total = shallowRef<number[]>([])
   const filtered = shallowRef<number[]>([])
+  const emptyTotal = ref(0)
+  const emptyFiltered = ref(0)
+  const emptyPicked = ref(false)
+  const ready = ref(false)
   // A failed `prepare()` leaves no bins, so the queries after it succeed
   // with nothing to count: only a query's error is cleared by the next answer.
   const prepareError = ref<Error>()
@@ -122,6 +169,8 @@ export function connectColumnHistogram(params: {
    * casts each value's pixel to an integer, which fails on NaN or infinity.
    */
   let pixelBinnable = true
+  /** Whether the interval clause is set, so that a filter on the empty rows clears it. */
+  let ranged = false
 
   function fail(into: Ref<Error | undefined>, cause: Error) {
     const message = errorText(cause)
@@ -129,11 +178,14 @@ export function connectColumnHistogram(params: {
     log.error({ action: 'summary_table:histogram_failed', tag: 'connectColumnHistogram', table, column: params.column, error: message })
   }
 
-  function countsQuery(current: HistogramBins, filter?: FilterExpr | null) {
+  /** Rows per bin, the empty rows in a bin of their own. */
+  function countsQuery(current: HistogramBins | undefined, filter?: FilterExpr | null) {
+    const bin = current ? binOf(field, current, floating) : literal(0)
     return Query.from(table)
-      .select({ bin: binOf(field, current), count: count() })
-      .where(...valued, filter ?? [])
-      .groupby('bin')
+      .select({ bin: sql`CASE WHEN ${valued} THEN ${bin} ELSE ${literal(EMPTY_BIN)} END`, count: count() })
+      .where(filter ?? [])
+      // By position: by name, a column called `bin` would take the alias's place.
+      .groupby(literal(1))
   }
 
   class HistogramClient extends MosaicClient {
@@ -152,34 +204,49 @@ export function connectColumnHistogram(params: {
     }
 
     async #readTotal() {
+      const finite = floating ? sql`isfinite(${field})` : isNotNull(field)
       const range = await coordinator.query(
-        Query.from(table).select({ min: min(field), max: max(field) }).where(...valued),
+        Query.from(table).select({
+          min: sql`min(${field}) FILTER (WHERE ${finite})`,
+          max: sql`max(${field}) FILTER (WHERE ${finite})`,
+          lowest: min(field),
+          highest: max(field),
+        }).where(valued),
       ) as FlechetteTable
       const [row] = range.toArray()
-      if (row?.min === null || row?.min === undefined || row.max === null || row.max === undefined)
-        return
-      if (FLOATING_TYPE.test(params.type)) {
+      // A column with no value has no bins, only its empty rows.
+      const hasValues = row?.lowest !== null && row?.lowest !== undefined
+      if (floating && hasValues) {
         const unplaced = await coordinator.query(
           Query.from(table).select({ count: count() }).where(sql`NOT isfinite(${field})`),
         ) as FlechetteTable
         pixelBinnable = Number(unplaced.toArray()[0]?.count ?? 0) === 0
       }
-      const current = binsOver(Number(row.min), Number(row.max), INTEGER_TYPE.test(params.type))
-      const counts = await coordinator.query(countsQuery(current)) as FlechetteTable
-      total.value = countsOf(counts, current.count)
+      // A column of infinities alone has one bin, at 0, for them.
+      const finiteOf = (value: unknown) => value === null || value === undefined ? 0 : Number(value)
+      const current = hasValues
+        ? binsOver(finiteOf(row!.min), finiteOf(row!.max), INTEGER_TYPE.test(params.type), Number(row!.lowest), Number(row!.highest))
+        : undefined
+      const counts = countsOf(await coordinator.query(countsQuery(current)) as FlechetteTable, current?.count ?? 0)
+      total.value = counts.counts
+      emptyTotal.value = counts.empty
       bins.value = current
+      ready.value = true
     }
 
     override query(filter?: FilterExpr | null) {
-      // A column with no value has no bins: count nothing.
-      if (!bins.value)
+      // A column whose total could not be read counts nothing.
+      if (!ready.value)
         return Query.from(table).select({ bin: literal(0), count: count() }).where(literal(false))
       return countsQuery(bins.value, filter)
     }
 
     override queryResult(data: unknown) {
-      if (bins.value)
-        filtered.value = countsOf(data as FlechetteTable, bins.value.count)
+      if (ready.value) {
+        const counts = countsOf(data as FlechetteTable, bins.value?.count ?? 0)
+        filtered.value = counts.counts
+        emptyFiltered.value = counts.empty
+      }
       queryError.value = undefined
       return this
     }
@@ -191,6 +258,12 @@ export function connectColumnHistogram(params: {
       return this
     }
 
+    /** Called by `Selection.reset()`, which clears every filter of the page. */
+    reset() {
+      ranged = false
+      params.onReset?.()
+    }
+
     override destroy() {
       this.destroyed = true
       super.destroy()
@@ -199,6 +272,30 @@ export function connectColumnHistogram(params: {
 
   const client = new HistogramClient(selection)
   coordinator.connect(client)
+
+  /**
+   * The source of the clause on the empty rows. It is not the client, whose
+   * interval clause Mosaic pre-aggregates by pixel: a clause of another shape
+   * from the same source would be read as an interval. It filters every
+   * summary but this one, as the interval does.
+   */
+  const emptySource = {
+    reset: () => {
+      emptyPicked.value = false
+      params.onReset?.()
+    },
+  }
+
+  function emptyClause(picked: boolean): SelectionClause {
+    return {
+      source: emptySource,
+      clients: new Set([client]),
+      meta: { type: 'point' },
+      fields: [empty],
+      value: picked || null,
+      predicate: picked ? empty : null,
+    }
+  }
 
   /**
    * The interval clause for `range`. Its scale lets Mosaic pre-aggregate the
@@ -218,26 +315,50 @@ export function connectColumnHistogram(params: {
       pixelSize: 1,
     })
     // As Mosaic bins an interval, without its cast to an integer, which fails
-    // on the NaN a column of decimals may hold.
+    // on the NaN a column of decimals may hold. An infinity is at an edge of
+    // the chart, so a brush reaching that edge keeps it; NaN, which DuckDB
+    // orders above every number, is never kept.
     const scale = HISTOGRAM_WIDTH / (domain[1] - domain[0])
     const pixel = (value: ExprValue) => floor(mul(float64(scale), sub(value, float64(domain[0]))))
-    return { ...clause, predicate: isBetween(pixel(field), [pixel(literal(range[0])), pixel(literal(range[1]))]) }
+    const placed = sql`LEAST(GREATEST(${pixel(field)}, 0), ${literal(HISTOGRAM_WIDTH)})`
+    return { ...clause, predicate: and(valued, isBetween(placed, [pixel(literal(range[0])), pixel(literal(range[1]))])) }
   }
 
   return {
     bins,
     total,
     filtered,
+    emptyTotal,
+    emptyFiltered,
+    emptyPicked,
+    ready,
     error,
-    filter: range => selection.update(intervalClause(range)),
+    filter: (range) => {
+      if (range && emptyPicked.value) {
+        emptyPicked.value = false
+        selection.update(emptyClause(false))
+      }
+      ranged = !!range
+      selection.update(intervalClause(range))
+    },
+    pickEmpty: (picked) => {
+      if (picked && ranged) {
+        ranged = false
+        selection.update(intervalClause(null))
+      }
+      emptyPicked.value = picked
+      selection.update(emptyClause(picked))
+    },
     activate: () => {
       const current = bins.value
       if (current)
         selection.activate(intervalClause([current.min, current.max]))
     },
     destroy: () => {
-      // Its clause goes with it, so no filter is left that nothing shows.
+      // Its clauses go with it, so no filter is left that nothing shows.
       selection.update(intervalClause(null))
+      if (emptyPicked.value)
+        selection.update(emptyClause(false))
       client.destroy()
     },
   }

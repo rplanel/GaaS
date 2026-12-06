@@ -24,20 +24,39 @@ const HEIGHT = 48
 /** How close to a brush's edge, in pixels, a drag resizes it rather than moving it. */
 const EDGE = 4
 
+/** The ∅ bar's width, beside the bins. */
+const EMPTY_WIDTH = 12
+
+/** The brushed range, in pixels from the chart's left edge. */
+const brush = ref<[number, number]>()
+
 const histogram = connectColumnHistogram({
   coordinator: props.coordinator,
   table: props.table,
   column: props.column,
   type: props.type,
   selection: props.selection,
+  // Every filter of the page is cleared: so is the brush drawn here.
+  onReset: () => {
+    brush.value = undefined
+  },
 })
 onBeforeUnmount(() => histogram.destroy())
 
 const bins = histogram.bins
 const error = histogram.error
+const ready = histogram.ready
+const emptyTotal = histogram.emptyTotal
+const emptyPicked = histogram.emptyPicked
 const binWidth = computed(() => WIDTH / (bins.value?.count ?? 1))
-const columnRows = computed(() => histogram.total.value.reduce((a, b) => a + b, 0))
-const tallest = computed(() => Math.max(1, ...histogram.total.value))
+/** Every row of the column, empty ones included: a share is of them all. */
+const columnRows = computed(() => histogram.total.value.reduce((a, b) => a + b, 0) + emptyTotal.value)
+const tallest = computed(() => Math.max(1, ...histogram.total.value, emptyTotal.value))
+const emptyHeights = computed(() => ({
+  total: emptyTotal.value / tallest.value * HEIGHT,
+  // Once drawn, an error is a failed filtered query: its counts are stale.
+  filtered: error.value ? 0 : histogram.emptyFiltered.value / tallest.value * HEIGHT,
+}))
 
 function bars(counts: number[]) {
   return counts.map((rows, index) => ({
@@ -51,6 +70,8 @@ const totalBars = computed(() => bars(histogram.total.value))
 const filteredBars = computed(() => error.value ? [] : bars(histogram.filtered.value))
 
 function format(value: number) {
+  if (!Number.isFinite(value))
+    return value > 0 ? '∞' : '−∞'
   if (Number.isInteger(value))
     return value.toLocaleString('en')
   return Math.abs(value) >= 1
@@ -58,34 +79,51 @@ function format(value: number) {
     : value.toLocaleString('en', { maximumSignificantDigits: 3 })
 }
 
-const caption = computed(() => bins.value && `${format(bins.value.min)} to ${format(bins.value.max)}`)
+const caption = computed(() => bins.value ? `${format(bins.value.lowest)} to ${format(bins.value.highest)}` : 'Every cell empty')
 
-/** The values bin `index` holds, as a reader reads them. */
+/** The values bin `index` holds, as a reader reads them: an end bin reaches an infinity the column holds. */
 function binRange(current: HistogramBins, index: number) {
-  const from = current.start + index * current.step
+  const from = index === 0 && current.lowest === -Infinity ? -Infinity : current.start + index * current.step
+  const last = index === current.count - 1
   if (current.integers) {
-    const to = Math.min(from + current.step - 1, current.max)
+    const to = Math.min(current.start + index * current.step + current.step - 1, current.max)
     return to === from ? format(from) : `${format(from)} to ${format(to)}`
   }
-  const to = index === current.count - 1 ? current.max : from + current.step
+  const to = last ? current.highest : current.start + (index + 1) * current.step
   return `${format(from)} to ${format(to)}`
 }
 
-const hovered = ref<number>()
+/** The bin under the pointer, or the ∅ bar. */
+const hovered = ref<number | 'empty'>()
 const readout = computed(() => {
   const index = hovered.value
-  if (index === undefined || !bins.value)
+  if (index === undefined)
     return undefined
-  const all = histogram.total.value[index] ?? 0
+  const isEmpty = index === 'empty'
+  if (!isEmpty && !bins.value)
+    return undefined
+  const all = isEmpty ? emptyTotal.value : histogram.total.value[index] ?? 0
   // A failed filtered query leaves only the column's total to read.
-  const left = error.value ? all : (histogram.filtered.value[index] ?? all)
+  const left = error.value ? all : isEmpty ? histogram.emptyFiltered.value : (histogram.filtered.value[index] ?? all)
   const rows = left === all ? `${all.toLocaleString('en')} ${all === 1 ? 'row' : 'rows'}` : `${left.toLocaleString('en')} of ${all.toLocaleString('en')} rows`
   const share = columnRows.value ? (left / columnRows.value * 100).toLocaleString('en', { maximumFractionDigits: 1 }) : '0'
-  return `${binRange(bins.value, index)}: ${rows}, ${share} %`
+  return `${isEmpty ? 'Empty' : binRange(bins.value!, index)}: ${rows}, ${share} %`
 })
 
-/** The brushed range, in pixels from the chart's left edge. */
-const brush = ref<[number, number]>()
+/** Pick the empty rows, or drop that filter when they are picked: a brush goes. */
+function toggleEmpty() {
+  const picked = !emptyPicked.value
+  if (picked)
+    brush.value = undefined
+  histogram.pickEmpty(picked)
+}
+
+/** Clear this column's filter, a brushed range or its empty rows. */
+function clear() {
+  brush.value = undefined
+  histogram.filter(null)
+  histogram.pickEmpty(false)
+}
 
 interface Drag {
   mode: 'new' | 'move' | 'left' | 'right'
@@ -195,34 +233,65 @@ function onPointerUp(event: PointerEvent) {
 </script>
 
 <template>
-  <figure v-if="bins" class="relative flex flex-col gap-0.5 font-normal">
-    <svg
-      ref="svg"
-      :width="WIDTH"
-      :height="HEIGHT"
-      :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
-      class="cursor-crosshair touch-none select-none"
-      @pointerdown="onPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointerenter="onPointerEnter"
-      @pointerleave="hovered = undefined"
-    >
-      <g data-layer="total" class="fill-(--ui-border-accented)">
-        <rect v-for="(bar, index) in totalBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
-      </g>
-      <g data-layer="filtered" class="fill-primary">
-        <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
-      </g>
-      <rect
-        v-if="brush"
-        :x="brush[0]"
-        :width="brush[1] - brush[0]"
-        y="0"
+  <figure v-if="ready && (bins || emptyTotal)" data-summary="histogram" class="relative flex flex-col gap-0.5 font-normal">
+    <div class="flex items-end gap-1">
+      <svg
+        v-if="bins"
+        ref="svg"
+        :width="WIDTH"
         :height="HEIGHT"
-        class="fill-primary/10 stroke-primary cursor-move"
-      />
-    </svg>
+        :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
+        class="cursor-crosshair touch-none select-none"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointerenter="onPointerEnter"
+        @pointerleave="hovered = undefined"
+      >
+        <g data-layer="total" class="fill-(--ui-border-accented)">
+          <rect v-for="(bar, index) in totalBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
+        </g>
+        <g data-layer="filtered" class="fill-primary">
+          <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
+        </g>
+        <rect
+          v-if="brush"
+          :x="brush[0]"
+          :width="brush[1] - brush[0]"
+          y="0"
+          :height="HEIGHT"
+          class="fill-primary/10 stroke-primary cursor-move"
+        />
+      </svg>
+      <svg
+        v-if="emptyTotal"
+        data-segment="empty"
+        :data-picked="emptyPicked || undefined"
+        :width="EMPTY_WIDTH"
+        :height="HEIGHT + 12"
+        :viewBox="`0 0 ${EMPTY_WIDTH} ${HEIGHT + 12}`"
+        class="cursor-pointer select-none"
+        @pointermove="hovered = 'empty'"
+        @pointerleave="hovered = undefined"
+        @click="toggleEmpty"
+      >
+        <g data-layer="total" class="fill-(--ui-border-accented)">
+          <rect x="1" :y="HEIGHT - emptyHeights.total" :width="EMPTY_WIDTH - 2" :height="emptyHeights.total" />
+        </g>
+        <g data-layer="filtered" class="fill-primary">
+          <rect x="1" :y="HEIGHT - emptyHeights.filtered" :width="EMPTY_WIDTH - 2" :height="emptyHeights.filtered" />
+        </g>
+        <rect
+          v-if="emptyPicked"
+          x="0.5"
+          y="0.5"
+          :width="EMPTY_WIDTH - 1"
+          :height="HEIGHT - 1"
+          class="fill-none stroke-primary"
+        />
+        <text :x="EMPTY_WIDTH / 2" :y="HEIGHT + 10" text-anchor="middle" class="fill-(--ui-text-dimmed) text-[10px]" aria-hidden="true">∅</text>
+      </svg>
+    </div>
     <p
       v-if="readout"
       role="tooltip"
@@ -230,8 +299,19 @@ function onPointerUp(event: PointerEvent) {
     >
       {{ readout }}
     </p>
-    <figcaption class="text-xs text-dimmed">
-      {{ caption }}
+    <figcaption class="flex items-center gap-1 text-xs text-dimmed">
+      <span>{{ caption }}</span>
+      <template v-if="brush || emptyPicked">
+        <span v-if="emptyPicked" class="text-highlighted">· Empty</span>
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-x"
+          :aria-label="`Clear the filter on ${column}`"
+          @click="clear"
+        />
+      </template>
     </figcaption>
     <p v-if="error" class="text-xs text-error">
       Not filtered: {{ error.message }}
