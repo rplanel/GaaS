@@ -9,6 +9,7 @@ import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { usePageEngine } from '../../composables/usePageEngine'
 import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
+import SummaryTableCategories from './SummaryTableCategories.vue'
 import SummaryTableHistogram from './SummaryTableHistogram.vue'
 
 /**
@@ -30,6 +31,19 @@ const supabase = useSupabaseClient()
 const engine = usePageEngine()
 const selection = Selection.crossfilter()
 
+/** Whether any filter narrows the rows. */
+const filtering = ref(false)
+function onFilterChange() {
+  filtering.value = selection.clauses.some(clause => clause.predicate)
+}
+selection.addEventListener('value', onFilterChange)
+onBeforeUnmount(() => selection.removeEventListener('value', onFilterChange))
+
+/** Clear every filter: each column summary drops what it drew of its own. */
+function clearFilters() {
+  selection.reset()
+}
+
 /** The loaded table's name in the page engine, once its rows are connected. */
 const tableName = ref<string>()
 const tableRows = shallowRef<SummaryTableRows>()
@@ -49,7 +63,7 @@ const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.valu
     h('span', name),
     isNumbersType(type)
       ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection })
-      : null,
+      : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, type, selection }),
   ]),
   accessorFn: row => row[name],
   cell: ({ getValue }) => display(getValue()),
@@ -207,9 +221,20 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
       :actions="[{ label: 'Download the file', icon: 'i-lucide-download', to: refusal.downloadUrl, external: true, target: '_blank' }]"
     />
     <template v-else>
-      <p class="text-sm text-muted" aria-live="polite">
-        {{ rowCount ?? 'Loading the table…' }}
-      </p>
+      <div class="flex items-center gap-2">
+        <p class="text-sm text-muted" aria-live="polite">
+          {{ rowCount ?? 'Loading the table…' }}
+        </p>
+        <UButton
+          v-if="filtering"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-filter-x"
+          label="Clear filters"
+          @click="clearFilters"
+        />
+      </div>
       <UTable
         v-if="tableRows"
         :data="rows"

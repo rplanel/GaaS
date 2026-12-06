@@ -154,6 +154,15 @@ async function preaggregatedTables() {
   return result.toArray().map(row => String(row.name))
 }
 
+/** The tables derived from loaded ones (`PageEngine.derive`), read uncached as above. */
+async function derivedTables() {
+  const result = await usePageEngine().coordinator.query(
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_name LIKE 'derived_table_%'`,
+    { cache: false },
+  )
+  return result.toArray().map(row => String(row.name))
+}
+
 /**
  * Wait until a brush of `id` over 100 to 150 px has redrawn the rows' count
  * and `score`'s coloured layer, each answered from Mosaic's pre-aggregates.
@@ -183,9 +192,12 @@ function summaryOf(w: VueWrapper, column: string) {
   return w.findAll('thead th')[index]!.find('figure')
 }
 
-/** The height of each bar of one layer of a histogram: its column's total, or the rows the filters leave. */
+/**
+ * The height of each bar of one layer of a histogram: its column's total, or
+ * the rows the filters leave. Its bins only: the ∅ bar is drawn apart (#283).
+ */
 function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered') {
-  return summaryOf(w, column).findAll(`[data-layer="${layer}"] rect`).map(rect => Number(rect.attributes('height')))
+  return summaryOf(w, column).find('svg').findAll(`[data-layer="${layer}"] rect`).map(rect => Number(rect.attributes('height')))
 }
 
 function sum(values: number[]) {
@@ -401,6 +413,19 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await vi.waitFor(async () => expect(await loadedTables()).toEqual([]))
   })
 
+  it('drops the values its category summaries read with its table', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    // `system` and `complete` each read their values into a table of their own.
+    await vi.waitFor(async () => expect(await derivedTables()).toHaveLength(2), { timeout: 10_000 })
+    await vi.waitFor(() => expect(summaryOf(w, 'system').find('[data-layer="total"] rect').exists()).toBe(true), { timeout: 10_000 })
+
+    w.unmount()
+    wrapper = undefined
+
+    await vi.waitFor(async () => expect(await derivedTables()).toEqual([]), { timeout: 10_000 })
+  })
+
   it('says why when Storage refuses to sign, without the URL\'s token', async () => {
     const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
     signingRefusal = 'Cannot reach http://storage.test/object/sign/x?token=secret-jwt'
@@ -472,15 +497,19 @@ async function scrollToRow(w: VueWrapper, index: number) {
 // at: brushing ids 127 to 190 keeps 127 to 191, since 191 falls in 190's pixel
 // (150). `score` runs from 0.1 to 99.4 and is not ordered by id.
 describe('column summaries', { timeout: 30_000 }, () => {
-  it('draws a histogram captioned with its range over each column of numbers, and none over text', async () => {
+  it('draws a histogram captioned with its range over each column of numbers, and none over categories', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
     await untilSummarised(w)
 
     expect(summaryOf(w, 'id').find('figcaption').text()).toBe('1 to 250')
     expect(summaryOf(w, 'score').find('figcaption').text()).toBe('0.1 to 99.4')
-    expect(summaryOf(w, 'system').exists()).toBe(false)
-    expect(summaryOf(w, 'complete').exists()).toBe(false)
+    expect(summaryOf(w, 'id').attributes('data-summary')).toBe('histogram')
+    // Text and booleans are categories (#283).
+    await vi.waitFor(() => {
+      expect(summaryOf(w, 'system').attributes('data-summary')).toBe('categories')
+      expect(summaryOf(w, 'complete').attributes('data-summary')).toBe('categories')
+    }, { timeout: 10_000 })
     // Unfiltered, the coloured layer covers the grey total exactly.
     expect(barHeights(w, 'score', 'filtered')).toEqual(barHeights(w, 'score', 'total'))
   })

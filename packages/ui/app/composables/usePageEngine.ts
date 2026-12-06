@@ -35,6 +35,12 @@ export interface PageEngine {
    */
   drop: (name: string) => Promise<void>
   /**
+   * Create a table from `select`, a query over the loaded table `name`, and
+   * answer its name. It goes with `name`: dropped when `name` is dropped or
+   * loaded again. Fails when `name` is not loaded.
+   */
+  derive: (name: string, select: string) => Promise<string>
+  /**
    * A table name no other table of the page has had. Load each file under a
    * new one: Mosaic keeps what it pre-aggregated, and the answers it cached,
    * by the SQL that reads them, which names the table.
@@ -107,7 +113,10 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   const queue = new Map<string, Promise<unknown>>()
   /** The tables Mosaic pre-aggregated over each loaded name, which it never drops itself. */
   const preaggregated = new Map<string, Set<string>>()
+  /** The tables derived from each loaded name (`derive`). */
+  const derived = new Map<string, Set<string>>()
   let names = 0
+  let derivedNames = 0
 
   // Every summary table on the page pre-aggregates into Mosaic's one schema.
   // Each table built is noted against the loaded tables it reads, so that
@@ -149,6 +158,10 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     preaggregated.delete(name)
     for (const preaggregate of tables)
       await coordinator.exec(`DROP TABLE IF EXISTS ${preaggregate}`)
+    const derivedTables = derived.get(name) ?? []
+    derived.delete(name)
+    for (const derivedTable of derivedTables)
+      await coordinator.exec(`DROP TABLE IF EXISTS ${derivedTable}`)
     await (await db()).dropFile(table.file)
     // Mosaic caches results by SQL text: what it cached for this table can
     // no longer be asked for, and takes the page's memory.
@@ -238,6 +251,15 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     coordinator,
     load: (name, source) => inTurn(name, () => loadNow(name, source)),
     drop: name => inTurn(name, () => dropNow(name)),
+    derive: (name, select) => inTurn(name, async () => {
+      if (!loaded.has(name))
+        throw new Error(`Not a loaded table: ${name}`)
+      // Not named `summary_table_…`: only a loaded table is.
+      const table = `derived_table_${++derivedNames}`
+      derived.set(name, (derived.get(name) ?? new Set()).add(table))
+      await coordinator.exec(`CREATE TABLE ${table} AS ${select}`)
+      return table
+    }),
     newTableName: () => `summary_table_${++names}`,
   }
 }
