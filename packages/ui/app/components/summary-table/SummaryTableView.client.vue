@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
+import type { SelectionClause } from '@uwdata/mosaic-core'
 import type { SummaryTableRow, SummaryTableRows } from '../../composables/summaryTable/summaryTableRows'
 import type { SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
-import { Selection } from '@uwdata/mosaic-core'
+import { clauseMatch, Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
 import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
-import { usePageEngine } from '../../composables/usePageEngine'
+import { SEARCH_COLUMN, searchPredicate, usePageEngine } from '../../composables/usePageEngine'
 import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
 import SummaryTableCategories from './SummaryTableCategories.vue'
 import SummaryTableHistogram from './SummaryTableHistogram.vue'
@@ -15,8 +16,9 @@ import SummaryTableHistogram from './SummaryTableHistogram.vue'
 /**
  * The summary table itself, in the browser only (`SummaryTable` wraps it):
  * the source is loaded into the page engine, and its rows are fetched a page
- * at a time as the reader scrolls. Each column of numbers carries a histogram
- * in its header, and brushing one filters the rows and every other histogram.
+ * at a time as the reader scrolls. Each column carries a column summary in
+ * its header, and filtering one filters the rows and every other summary, as
+ * the search box over the text columns does.
  */
 const props = withDefaults(defineProps<{
   source: SummaryTableSource
@@ -44,6 +46,54 @@ function clearFilters() {
   selection.reset()
 }
 
+/** How long typing must pause before the search box filters the rows, in ms. */
+const SEARCH_DEBOUNCE_MS = 250
+
+/** The search box's text, and the search last published into the selection. */
+const searchInput = ref('')
+let searchPublished = ''
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+/** The source of the search clause; `Selection.reset()` empties the box through it. */
+const searchSource = {
+  reset() {
+    clearTimeout(searchTimer)
+    searchPublished = ''
+    searchInput.value = ''
+  },
+}
+
+/**
+ * The search box's filter, as Mosaic's `clauseMatch` builds one, except that
+ * only the text is lower-cased: the column was lower-cased once, at load.
+ */
+function searchClause(text: string): SelectionClause {
+  return {
+    ...clauseMatch(SEARCH_COLUMN, text, { source: searchSource }),
+    predicate: text ? searchPredicate(text) : null,
+  }
+}
+
+function publishSearch(text: string) {
+  if (text === searchPublished)
+    return
+  searchPublished = text
+  selection.update(searchClause(text))
+}
+
+watch(searchInput, (text) => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => publishSearch(text), SEARCH_DEBOUNCE_MS)
+})
+
+/** Empty the search box, and drop its filter with the table it searched. */
+function dropSearch() {
+  const published = searchPublished
+  searchSource.reset()
+  if (published)
+    selection.update(searchClause(''))
+}
+
 /** The loaded table's name in the page engine, once its rows are connected. */
 const tableName = ref<string>()
 const tableRows = shallowRef<SummaryTableRows>()
@@ -55,6 +105,7 @@ const columns = computed(() => tableRows.value?.columns.value ?? [])
 const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
 const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
+const searchable = computed(() => tableRows.value?.searchable.value ?? false)
 const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
 
 const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(({ name, type }) => ({
@@ -146,7 +197,7 @@ async function loadSource(name: string, source: SummaryTableSource, ceiling: num
       return
     // Loads and drops of one name run in turn, so a load overtaken here is
     // dropped once done.
-    await engine.load(name, { url: data.signedUrl, format, layout: source.layout })
+    await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: true })
     if (!isCurrent())
       return
     tableName.value = name
@@ -176,7 +227,10 @@ watch([sourceKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) 
   const name = engine.newTableName()
   onCleanup(() => {
     current = false
+    // Destroyed first, so that dropping the search sends no query to the
+    // table being dropped.
     tableRows.value?.destroy()
+    dropSearch()
     tableRows.value = undefined
     tableName.value = undefined
     // A CSV table holds its whole file in the page's memory.
@@ -222,6 +276,14 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
     />
     <template v-else>
       <div class="flex items-center gap-2">
+        <UInput
+          v-if="searchable"
+          v-model="searchInput"
+          size="sm"
+          icon="i-lucide-search"
+          placeholder="Search"
+          aria-label="Search the rows"
+        />
         <p class="text-sm text-muted" aria-live="polite">
           {{ rowCount ?? 'Loading the table…' }}
         </p>
