@@ -51,6 +51,12 @@ mockNuxtImport('useSupabaseClient', () => () => ({
           return { data: null, error: new Error(signingRefusal) }
         return { data: { signedUrl: signedUrl(path) }, error: null }
       },
+      // A CSV or TSV source's size is checked against the ceiling (#284);
+      // a missing fixture is small, so its download is what fails.
+      info: async (path: string) => ({
+        data: { size: existsSync(fixture(path)) ? readFileSync(fixture(path)).byteLength : 0 },
+        error: null,
+      }),
     }),
   },
 }))

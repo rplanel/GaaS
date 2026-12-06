@@ -1,0 +1,9 @@
+# macsyfinder 2.0
+# models : SatelliteFinder-0.9
+# satellite_finder.py --models cfPICI
+# Rejected candidates found:
+candidate_id	replicon	hit_pos	reasons
+UserReplicon_cfPICI_1	UserReplicon	248	quorum not reached: 1
+UserReplicon_cfPICI_1	UserReplicon	251	quorum not reached: 1
+
+UserReplicon_cfPICI_2	UserReplicon	485	quorum not reached: 1
