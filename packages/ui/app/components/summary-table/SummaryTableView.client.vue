@@ -193,6 +193,11 @@ function kindOf(name: string, type: string): SummaryTableColumnKind {
   return props.columns?.[name]?.kind !== 'categories' && isNumbersType(type) ? 'numbers' : 'categories'
 }
 
+/** The title column `name` is drawn and named by: the configured one, else its name. */
+function titleOf(name: string) {
+  return props.columns?.[name]?.title ?? name
+}
+
 /**
  * Each column's header, made once per loaded table: `UTable` renders a header
  * function as a component, so a new one each time the drawn columns change
@@ -215,10 +220,10 @@ function headerOf(name: string, type: string) {
       'trailingIcon': SORT_ICON[sortState(name)],
       'data-sort': sortState(name),
       'onClick': () => cycleSort(name),
-    }, () => h('span', props.columns?.[name]?.title ?? name)),
+    }, () => h('span', titleOf(name))),
     kindOf(name, type) === 'numbers'
-      ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection })
-      : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, type, selection }),
+      ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, title: titleOf(name), type, selection })
+      : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, title: titleOf(name), type, selection }),
   ])
   headers.set(key, header)
   return header

@@ -15,7 +15,10 @@ import { connectColumnCategories } from '../../composables/summaryTable/columnCa
 const props = defineProps<{
   engine: PageEngine
   table: string
+  /** The column's name in the table, which the queries read. */
   column: string
+  /** The column's title, as its header draws it, which the labels name it by; its name by default. */
+  title?: string
   /** The column's DuckDB type. */
   type: string
   selection: Selection
@@ -280,7 +283,7 @@ const pickedText = computed(() => {
           color="neutral"
           variant="ghost"
           icon="i-lucide-x"
-          :aria-label="`Clear the filter on ${column}`"
+          :aria-label="`Clear the filter on ${title ?? column}`"
           @click="categories.pick(undefined)"
         />
       </template>

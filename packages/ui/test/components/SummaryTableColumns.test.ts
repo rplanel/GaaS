@@ -351,6 +351,31 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(bodyRows(w).map(cells => cells[0])).toEqual(['4', '1'])
   })
 
+  it('names a column by its title in its column summary\'s controls', async () => {
+    const w = await mountTable({
+      source: columnsSource(['integer', 'text', 'integer', 'text']),
+      columns: { hits: { title: 'Hits per genome' }, system: { title: 'Defence system' } },
+    })
+    await untilLoaded(w, '5 rows')
+    const summaryOf = (title: string) => w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('figure')
+
+    // The ∅ bar of the histogram of `hits`: its one empty row.
+    await vi.waitFor(() => expect(summaryOf('Hits per genome').find('svg[data-segment="empty"] [data-layer="total"] rect').exists()).toBe(true), { timeout: 15_000 })
+    await summaryOf('Hits per genome').find('svg[data-segment="empty"] [data-layer="total"] rect').trigger('click')
+    await vi.waitFor(() => expect(summaryOf('Hits per genome').find('button[aria-label="Clear the filter on Hits per genome"]').exists()).toBe(true), { timeout: 15_000 })
+
+    // The Zorya segment of the categories of `system`: that empty row's system.
+    const zorya = () => summaryOf('Defence system').find('[data-layer="total"] rect[data-value="Zorya"]')
+    await vi.waitFor(() => expect(zorya().exists()).toBe(true), { timeout: 15_000 })
+    summaryOf('Defence system').find('svg').element.dispatchEvent(new MouseEvent('click', {
+      clientX: Number(zorya().attributes('x')) + Number(zorya().attributes('width')) / 2,
+      bubbles: true,
+    }))
+    await vi.waitFor(() => expect(summaryOf('Defence system').find('button[aria-label="Clear the filter on Defence system"]').exists()).toBe(true), { timeout: 15_000 })
+    expect(w.find('button[aria-label^="Clear the filter on hits"]').exists()).toBe(false)
+    expect(w.find('button[aria-label^="Clear the filter on system"]').exists()).toBe(false)
+  })
+
   it('draws a column\'s cells through its cell slot, with the row\'s other values at hand', async () => {
     const w = await mountTable({}, {
       'accession-cell': ({ row }) =>
