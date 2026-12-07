@@ -27,6 +27,8 @@ const HEIGHT = 20
 const MIN_WIDTH = 1
 /** About how wide a character of a segment's label is, in pixels. */
 const CHAR_WIDTH = 6
+/** How far each arrow key steps through the tail's values. */
+const TAIL_STEPS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }
 
 const categories = props.categories
 // Not drawn, it sends no query; its table destroys it, filter and all.
@@ -121,11 +123,62 @@ function tailValueAt(segment: ReturnType<typeof segmentAt> & object, x: number) 
 }
 
 const readout = ref<string>()
-/** Bumped by each move, so that a tail value read late does not overwrite a newer readout. */
-let hovers = 0
+/** Bumped by each move or step, so that a tail value read late does not overwrite a newer readout. */
+let reads = 0
+
+/** What a segment holds: its name, its rows the other columns' filters leave, and their share of the column. */
+function describeSegment(segment: CategorySegment & { index: number }) {
+  // A failed filtered query leaves only the column's total to read.
+  const left = error.value ? segment.rows : (categories.filtered.value[segment.index] ?? segment.rows)
+  return { name: nameOf(segment), rows: rowsText(left, segment.rows), share: `${shareText(left)} %` }
+}
+
+function describeTailValue(tailValue: TailValue) {
+  const left = error.value ? tailValue.rows : tailValue.left
+  return { name: tailValue.value, rows: rowsText(left, tailValue.rows), share: `${shareText(left)} %` }
+}
+
+/** A readout: "Thoeris: 3,727 rows, 0.2 %". */
+function readoutOf({ name, rows, share }: ReturnType<typeof describeSegment>) {
+  return `${name}: ${rows}, ${share}`
+}
+
+/** The tail's value the keyboard has reached, by rank, and the value read there. */
+const tailStep = ref<{ rank: number, value?: TailValue }>()
+
+/**
+ * A segment's accessible name, "Thoeris, 3,727 rows, 0.2 %". The tail's
+ * names the value the keyboard has reached in it, if any.
+ */
+function accessibleName(segment: CategorySegment & { index: number }) {
+  const step = tailStep.value
+  if (segment.segment === 'tail' && step?.value) {
+    const { name, rows, share } = describeTailValue(step.value)
+    return `${name}, ${rows}, ${share}, ${step.rank + 1} of ${segment.values.toLocaleString('en')} in the tail`
+  }
+  const { name, rows, share } = describeSegment(segment)
+  return `${name}, ${rows}, ${share}`
+}
+
+/** Read the tail's value of rank `rank` and show it, unless a newer readout came first. */
+async function stepTail(rank: number) {
+  const read = ++reads
+  tailStep.value = { rank, value: tailStep.value?.value }
+  let tailValue: TailValue | undefined
+  try {
+    tailValue = await categories.tailValueRanked(rank)
+  }
+  catch {
+    tailValue = undefined
+  }
+  if (read !== reads)
+    return
+  tailStep.value = { rank, value: tailValue }
+  readout.value = tailValue && readoutOf(describeTailValue(tailValue))
+}
 
 async function onPointerMove(event: PointerEvent) {
-  const hover = ++hovers
+  const read = ++reads
   const x = positionOf(event)
   const segment = segmentAt(x)
   if (!segment) {
@@ -142,17 +195,27 @@ async function onPointerMove(event: PointerEvent) {
     catch {
       tailValue = undefined
     }
-    if (hover === hovers)
-      readout.value = tailValue && `${tailValue.value}: ${rowsText(error.value ? tailValue.rows : tailValue.left, tailValue.rows)}, ${shareText(error.value ? tailValue.rows : tailValue.left)} %`
+    if (read === reads)
+      readout.value = tailValue && readoutOf(describeTailValue(tailValue))
     return
   }
-  // A failed filtered query leaves only the column's total to read.
-  const left = error.value ? segment.rows : (categories.filtered.value[segment.index] ?? segment.rows)
-  readout.value = `${nameOf(segment)}: ${rowsText(left, segment.rows)}, ${shareText(left)} %`
+  readout.value = readoutOf(describeSegment(segment))
 }
 
 function onPointerLeave() {
-  hovers++
+  reads++
+  readout.value = undefined
+}
+
+/** A focused segment shows its readout, as hovering it does. */
+function onFocus(segment: CategorySegment & { index: number }) {
+  reads++
+  readout.value = segment.segment === 'tail' ? undefined : readoutOf(describeSegment(segment))
+}
+
+function onBlur() {
+  reads++
+  tailStep.value = undefined
   readout.value = undefined
 }
 
@@ -160,25 +223,53 @@ function samePick(a: CategoryPick | undefined, b: CategoryPick) {
   return a?.segment === b.segment && (a.segment !== 'value' || a.value === (b as { value: string }).value)
 }
 
+/** Pick `pick`, or drop the column's filter when it is the one picked. */
+function toggle(pick: CategoryPick) {
+  categories.pick(samePick(picked.value, pick) ? undefined : pick)
+}
+
 async function onClick(event: MouseEvent) {
   const x = positionOf(event)
   const segment = segmentAt(x)
   if (!segment)
     return
-  let pick: CategoryPick
-  if (segment.segment === 'value') {
-    pick = { segment: 'value', value: segment.value! }
-  }
-  else if (segment.segment === 'tail') {
+  if (segment.segment === 'tail') {
     const tailValue = await tailValueAt(segment, x)
-    if (!tailValue)
-      return
-    pick = { segment: 'value', value: tailValue.value }
+    if (tailValue)
+      toggle({ segment: 'value', value: tailValue.value })
+    return
+  }
+  toggle(segment.segment === 'value' ? { segment: 'value', value: segment.value! } : { segment: segment.segment })
+}
+
+/**
+ * Enter or Space toggles a segment's filter, as a click does. In the tail,
+ * the arrow keys step through its values, and Enter or Space toggles the one
+ * reached, or reaches the first.
+ */
+function onKeydown(event: KeyboardEvent, segment: CategorySegment) {
+  if (segment.segment === 'tail' && TAIL_STEPS[event.key] !== undefined) {
+    event.preventDefault()
+    const rank = tailStep.value?.rank
+    void stepTail(rank === undefined ? 0 : Math.min(segment.values - 1, Math.max(0, rank + TAIL_STEPS[event.key]!)))
+    return
+  }
+  if (event.key !== 'Enter' && event.key !== ' ')
+    return
+  event.preventDefault()
+  if (segment.segment === 'value') {
+    toggle({ segment: 'value', value: segment.value! })
+  }
+  else if (segment.segment !== 'tail') {
+    toggle({ segment: segment.segment })
   }
   else {
-    pick = { segment: segment.segment }
+    const reached = tailStep.value?.value
+    if (reached)
+      toggle({ segment: 'value', value: reached.value })
+    else
+      void stepTail(0)
   }
-  categories.pick(samePick(picked.value, pick) ? undefined : pick)
 }
 
 const pickedText = computed(() => {
@@ -213,13 +304,22 @@ const pickedText = computed(() => {
           :data-segment="segment.segment"
           :data-value="segment.value"
           :data-picked="isPicked(segment) || undefined"
+          role="button"
+          tabindex="0"
+          :aria-pressed="isPicked(segment)"
+          :aria-label="accessibleName(segment)"
+          :aria-keyshortcuts="segment.segment === 'tail' ? 'ArrowLeft ArrowRight' : undefined"
           :x="segment.x"
           y="0"
           :width="Math.max(0, segment.width - 0.5)"
           :height="HEIGHT"
+          class="outline-none focus-visible:stroke-(--ui-text-highlighted) focus-visible:stroke-2"
+          @keydown="onKeydown($event, segment)"
+          @focus="onFocus(segment)"
+          @blur="onBlur"
         />
       </g>
-      <g data-layer="filtered" class="fill-primary">
+      <g data-layer="filtered" class="fill-primary" aria-hidden="true">
         <rect
           v-for="(width, index) in filteredWidths"
           :key="index"

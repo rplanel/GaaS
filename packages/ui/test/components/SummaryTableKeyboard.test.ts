@@ -1,0 +1,395 @@
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
+import type { SummaryTableSource } from '../../app/types/summaryTable'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
+import { usePageEngine } from '../../app/composables/usePageEngine'
+import { createNodeDuckDB } from '../nodeDuckDB'
+
+/**
+ * Keyboard operation and accessible names of the column summaries (#287), in
+ * a summary table mounted over real files in a real DuckDB
+ * (`test/nodeDuckDB.ts`). Storage is the only thing faked.
+ *
+ * `categories.csv`: 100 rows. `family` holds Thoeris 30 times (ids 1 to 30),
+ * 19 more values 3 times each, Bunzi, Detocs and Lit twice each (the tail;
+ * Detocs is ids 90 and 91), Azaca, Ceres, Menshen and Pycsar once each
+ * (unique values, ids 94 to 97), and 3 empty cells (ids 98 to 100).
+ *
+ * `systems.csv`: 250 rows, `id` 1 to 250 and a decimal `score`.
+ *
+ * `empties.tsv`, read as Galaxy types it: `score` is blank in row 2, `NA` in
+ * row 3 and `NaN` in row 4.
+ */
+const STORAGE = 'http://storage.test/object/sign/analysis_files'
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), '../fixtures/summaryTable')
+
+function fixture(name: string) {
+  return join(fixtures, name)
+}
+
+function signedUrl(path: string) {
+  return `${STORAGE}/${path}?token=t`
+}
+
+mockNuxtImport('useSupabaseClient', () => () => ({
+  storage: {
+    from: () => ({
+      createSignedUrl: async (path: string) => ({ data: { signedUrl: signedUrl(path) }, error: null }),
+      info: async (path: string) => ({ data: { size: readFileSync(fixture(path)).byteLength }, error: null }),
+    }),
+  },
+}))
+
+const realFetch = globalThis.fetch
+vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  if (!url.startsWith(STORAGE))
+    return realFetch(input, init)
+  const name = new URL(url).pathname.split('/').pop()!
+  if (!existsSync(fixture(name)))
+    return new Response(null, { status: 404, statusText: 'Not Found' })
+  return new Response(readFileSync(fixture(name)))
+})
+
+// A virtualised table draws no row in a viewport 0 px high (see
+// `SummaryTable.test.ts`).
+vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+  if (this.dataset.slot === 'root')
+    return 650
+  if (this.dataset.slot === 'tr')
+    return 65
+  return 0
+})
+
+/** Each column summary is laid out 200 px wide from the left edge, so a pointer's `clientX` is its position in the chart. */
+const layOut = Element.prototype.getBoundingClientRect
+vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+  if (this.tagName.toLowerCase() === 'svg')
+    return DOMRect.fromRect({ x: 0, y: 0, width: 200, height: 48 })
+  return layOut.call(this)
+})
+
+beforeAll(async () => {
+  usePageEngine({ duckdb: await createNodeDuckDB({}) })
+}, 30_000)
+
+let wrapper: VueWrapper | undefined
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+})
+
+async function mountTable(path: string, source: Partial<SummaryTableSource> = {}) {
+  wrapper = await mountSuspended(SummaryTable, {
+    props: { source: { bucket: 'analysis_files', path, ...source } },
+  })
+  return wrapper
+}
+
+function bodyRows(w: VueWrapper) {
+  return w.findAll('tbody tr')
+    .map(tr => tr.findAll('td').map(td => td.text()))
+    .filter(cells => cells.length > 1)
+}
+
+function columnTitles(w: VueWrapper) {
+  return w.findAll('thead th').map(th => th.find('span').text())
+}
+
+async function untilLoaded(w: VueWrapper, rowCount: string) {
+  await vi.waitFor(() => {
+    expect(w.text()).toContain(rowCount)
+    expect(bodyRows(w).length).toBeGreaterThan(0)
+  }, { timeout: 15_000 })
+}
+
+/** The column summary in the header of `column`. */
+function summaryOf(w: VueWrapper, column: string) {
+  const index = columnTitles(w).indexOf(column)
+  expect(index).toBeGreaterThanOrEqual(0)
+  return w.findAll('thead th')[index]!.find('figure')
+}
+
+/** What a keyboard reaches in the summary of `column`: every element in the tab order, in document order. */
+function tabStops(w: VueWrapper, column: string) {
+  return summaryOf(w, column).findAll<HTMLElement>('[tabindex="0"], button, input').filter(stop => stop.attributes('tabindex') !== '-1')
+}
+
+/** The segments of a column of categories, as buttons a keyboard reaches. */
+function segmentButtons(w: VueWrapper, column: string) {
+  return summaryOf(w, column).findAll('[role="button"][data-segment]')
+}
+
+function segmentButton(w: VueWrapper, column: string, name: string) {
+  const found = segmentButtons(w, column).find(button => (button.attributes('data-value') ?? button.attributes('data-segment')) === name)
+  expect(found).toBeDefined()
+  return found!
+}
+
+async function press(target: DOMWrapper<Element>, key: string) {
+  target.element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  await nextTick()
+}
+
+async function untilSegmented(w: VueWrapper, column: string) {
+  await vi.waitFor(() => expect(segmentButtons(w, column).length).toBeGreaterThan(0), { timeout: 15_000 })
+}
+
+describe('category segments from the keyboard', { timeout: 30_000 }, () => {
+  it('makes every segment a button in the tab order, ∅, the tail and the unique values included', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+
+    const names = segmentButtons(w, 'family').map(button => button.attributes('data-value') ?? button.attributes('data-segment'))
+    expect(names).toHaveLength(23)
+    expect(names.slice(0, 2)).toEqual(['Thoeris', 'Avs'])
+    expect(names.slice(-3)).toEqual(['tail', 'unique', 'empty'])
+    for (const button of segmentButtons(w, 'family')) {
+      expect(button.attributes('tabindex')).toBe('0')
+      expect(button.attributes('aria-pressed')).toBe('false')
+    }
+    // In the tab order, in the order they are drawn.
+    expect(tabStops(w, 'family').slice(0, 23).map(stop => stop.attributes('data-value') ?? stop.attributes('data-segment'))).toEqual(names)
+  })
+
+  it.each([
+    ['Enter', 'Thoeris', 30, ['1', '2', '3']],
+    [' ', 'unique', 4, ['94', '95', '96', '97']],
+    ['Enter', 'empty', 3, ['98', '99', '100']],
+  ])('picks a segment with %j, and drops the filter when pressed again (%s)', async (key, name, left, firstIds) => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+
+    await press(segmentButton(w, 'family', name), key)
+
+    await untilLoaded(w, `${left} of 100 rows`)
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0]).slice(0, firstIds.length)).toEqual(firstIds), { timeout: 10_000 })
+    expect(segmentButton(w, 'family', name).attributes('aria-pressed')).toBe('true')
+
+    await press(segmentButton(w, 'family', name), key)
+
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
+    expect(segmentButton(w, 'family', name).attributes('aria-pressed')).toBe('false')
+  })
+
+  it('names each segment by its value, rows and share, counting the rows the other filters leave', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    const name = (segment: string) => segmentButton(w, 'family', segment).attributes('aria-label')
+
+    expect(name('Thoeris')).toBe('Thoeris, 30 rows, 30 %')
+    expect(name('Avs')).toBe('Avs, 3 rows, 3 %')
+    expect(name('tail')).toBe('3 categories in the tail, 6 rows, 6 %')
+    expect(name('unique')).toBe('4 unique values, 4 rows, 4 %')
+    expect(name('empty')).toBe('Empty, 3 rows, 3 %')
+
+    // The tail names the value the keyboard reached in it.
+    await press(segmentButton(w, 'family', 'tail'), 'ArrowRight')
+    await vi.waitFor(() => expect(name('tail')).toBe('Bunzi, 2 rows, 2 %, 1 of 3 in the tail'), { timeout: 10_000 })
+
+    // With the rows narrowed to ids 1 to 14 by another column's filter.
+    await summaryOf(w, 'id').find('button[aria-label^="Filter range"]').trigger('click')
+    await summaryOf(w, 'id').find('input[aria-label^="To"]').setValue('14')
+    await untilLoaded(w, '14 of 100 rows')
+    await vi.waitFor(() => expect(name('Thoeris')).toBe('Thoeris, 14 of 30 rows, 14 %'), { timeout: 10_000 })
+    expect(name('Avs')).toBe('Avs, 0 of 3 rows, 0 %')
+  })
+
+  it('steps through the tail\'s values with the arrow keys, and picks the one reached', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    const tail = () => segmentButton(w, 'family', 'tail')
+    const readout = async (text: string) => vi.waitFor(() => expect(summaryOf(w, 'family').find('[role="tooltip"]').text()).toBe(text), { timeout: 10_000 })
+
+    // Enter on the tail reaches its first value, and picks nothing yet.
+    await press(tail(), 'Enter')
+    await readout('Bunzi: 2 rows, 2 %')
+    expect(w.text()).not.toContain('of 100 rows')
+    await press(tail(), 'ArrowRight')
+    await readout('Detocs: 2 rows, 2 %')
+    await press(tail(), 'ArrowRight')
+    await readout('Lit: 2 rows, 2 %')
+    // The last value is as far as it goes.
+    await press(tail(), 'ArrowRight')
+    await readout('Lit: 2 rows, 2 %')
+    await press(tail(), 'ArrowLeft')
+    await readout('Detocs: 2 rows, 2 %')
+
+    await press(tail(), 'Enter')
+
+    await untilLoaded(w, '2 of 100 rows')
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(['90', '91']), { timeout: 10_000 })
+    expect(tail().attributes('aria-pressed')).toBe('true')
+
+    await press(tail(), ' ')
+
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
+    expect(tail().attributes('aria-pressed')).toBe('false')
+  })
+})
+
+/** Send a pointer event to the histogram of `column`, `x` px from its left edge. */
+async function point(w: VueWrapper, column: string, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number) {
+  summaryOf(w, column).find('svg').element.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
+  await nextTick()
+}
+
+async function drag(w: VueWrapper, column: string, from: number, to: number) {
+  await point(w, column, 'pointerdown', from)
+  await point(w, column, 'pointermove', (from + to) / 2)
+  await point(w, column, 'pointermove', to)
+  await point(w, column, 'pointerup', to)
+}
+
+function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered') {
+  return summaryOf(w, column).find('svg').findAll(`[data-layer="${layer}"] rect`).map(rect => Number(rect.attributes('height')))
+}
+
+async function untilHistogram(w: VueWrapper, column: string) {
+  await vi.waitFor(() => expect(barHeights(w, column, 'filtered').length).toBeGreaterThan(0), { timeout: 15_000 })
+}
+
+/** The brush drawn over the histogram of `column`, in pixels, if any. */
+function brushOf(w: VueWrapper, column: string) {
+  const rect = summaryOf(w, column).find('svg > rect')
+  if (!rect.exists())
+    return undefined
+  const x = Number(rect.attributes('x'))
+  return [x, x + Number(rect.attributes('width'))]
+}
+
+function rangeInputs(w: VueWrapper, column: string) {
+  return {
+    from: summaryOf(w, column).find<HTMLInputElement>('input[aria-label^="From"]'),
+    to: summaryOf(w, column).find<HTMLInputElement>('input[aria-label^="To"]'),
+  }
+}
+
+async function openRange(w: VueWrapper, column: string) {
+  const control = summaryOf(w, column).find('button[aria-label^="Filter range"]')
+  expect(control.attributes('aria-expanded')).toBe('false')
+  await control.trigger('click')
+  expect(control.attributes('aria-expanded')).toBe('true')
+  expect(rangeInputs(w, column).from.exists()).toBe(true)
+}
+
+describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
+  it('filters to the range typed as the brush over it does, and draws that brush', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    const { from, to } = rangeInputs(w, 'id')
+    expect(from.attributes('aria-label')).toBe('From, the lowest id kept')
+    expect(to.attributes('aria-label')).toBe('To, the highest id kept')
+
+    // A brush over 100 to 150 px keeps ids 127 to 191, and shows its bounds.
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+    expect(from.element.value).toBe('127')
+    expect(to.element.value).toBe('190')
+
+    // Clearing the brush clears the inputs.
+    await point(w, 'id', 'pointerdown', 20)
+    await point(w, 'id', 'pointerup', 20)
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(from.element.value).toBe('')
+    expect(to.element.value).toBe('')
+
+    // Typing the same bounds keeps the same rows, and draws the same brush.
+    await from.setValue('127')
+    await to.setValue('190')
+    await untilLoaded(w, '65 of 250 rows')
+    await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('127'), { timeout: 10_000 })
+    const drawn = brushOf(w, 'id')!
+    // From 127 to the end of 190, which is drawn from 190 to 191.
+    expect(drawn[0]).toBeCloseTo(100, 0)
+    expect(drawn[1]).toBeGreaterThan(150)
+    expect(drawn[1]).toBeLessThan(151)
+
+    // Clearing the inputs clears the brush and the filter.
+    await from.setValue('')
+    await to.setValue('')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(brushOf(w, 'id')).toBeUndefined()
+  })
+
+  it('leaves an end open when its bound is empty, and takes the bounds in either order', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    const { from, to } = rangeInputs(w, 'id')
+
+    await from.setValue('241')
+    await untilLoaded(w, '10 of 250 rows')
+
+    await to.setValue('231')
+    await untilLoaded(w, '11 of 250 rows')
+    await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('231'), { timeout: 10_000 })
+  })
+
+  it('clears a typed range with the column\'s clear control and with "Clear filters"', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+
+    await rangeInputs(w, 'id').to.setValue('14')
+    await untilLoaded(w, '14 of 250 rows')
+    await summaryOf(w, 'id').find('button[aria-label="Clear the filter on id"]').trigger('click')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(rangeInputs(w, 'id').to.element.value).toBe('')
+
+    await rangeInputs(w, 'id').to.setValue('14')
+    await untilLoaded(w, '14 of 250 rows')
+    await w.findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(rangeInputs(w, 'id').to.element.value).toBe('')
+    expect(brushOf(w, 'id')).toBeUndefined()
+  })
+
+  it('names each bin by its range, rows and share', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    const names = () => summaryOf(w, 'id').find('svg').findAll('[data-layer="total"] rect').map(rect => [rect.attributes('role'), rect.attributes('aria-label')])
+
+    expect(names()).toHaveLength(18)
+    expect(names()[0]).toEqual(['img', '1 to 14, 14 rows, 5.6 %'])
+    expect(names()[17]).toEqual(['img', '239 to 250, 12 rows, 4.8 %'])
+    expect(summaryOf(w, 'score').find('svg [data-layer="total"] rect').attributes('aria-label')).toBe('0.1 to 5.62, 14 rows, 5.6 %')
+
+    // With the rows narrowed by another column's filter.
+    await drag(w, 'score', 0, 100)
+    await vi.waitFor(() => expect(names()[0]![1]).toMatch(/^1 to 14, \d+ of 14 rows, \d+(\.\d)? %$/), { timeout: 10_000 })
+  })
+
+  it('picks a histogram\'s ∅ bar with Enter or Space, and names it', async () => {
+    const w = await mountTable('empties.tsv', { layout: { headerRow: 'first', types: ['integer', 'text', 'decimal'] } })
+    await untilLoaded(w, '5 rows')
+    await untilHistogram(w, 'score')
+    const empty = () => summaryOf(w, 'score').find('svg[data-segment="empty"]')
+
+    expect(empty().attributes('role')).toBe('button')
+    expect(empty().attributes('tabindex')).toBe('0')
+    expect(empty().attributes('aria-label')).toBe('Empty, 3 rows, 60 %')
+    expect(empty().attributes('aria-pressed')).toBe('false')
+
+    await press(empty(), 'Enter')
+    await untilLoaded(w, '3 of 5 rows')
+    expect(empty().attributes('aria-pressed')).toBe('true')
+
+    await press(empty(), ' ')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 5 rows'), { timeout: 10_000 })
+  })
+})
