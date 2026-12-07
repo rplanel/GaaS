@@ -172,6 +172,10 @@ _Avoid_: Singletons
 What narrows a summary table's rows: a range brushed or typed on a histogram, a category picked in a segmented bar, the text in its search box. Filters combine, and sibling plots on the same page set and follow them too. Nothing keeps them once the page is left.
 _Avoid_: Selection (Mosaic's name for the shared filter state stays in code; in copy it would clash with **Workflow selection**), facet, query
 
+**Sort**:
+The order a reader puts a summary table's rows in by clicking a column's title: ascending, then descending, then back to the file's order. One column sorts at a time, over the rows the filters leave, with empty cells last. It reorders rows only; it narrows nothing and changes no column summary. Nothing keeps it once the page is left.
+_Avoid_: Order (the developer's `order` places a column, not rows), ranking
+
 ## Usage statistics
 
 **Monitoring record**:
