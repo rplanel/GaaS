@@ -293,6 +293,20 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(await summaryKind(w, 'accession')).toBe('categories')
   })
 
+  it('searches a hidden column only when told to', async () => {
+    const source = columnsSource(['integer', 'text', 'integer', 'text'])
+    const hidden = await mountTable({ source, columns: { accession: { hidden: true } } })
+    await untilLoaded(hidden, '5 rows')
+    // `np_` is only in the hidden accessions; `gabija` is in a drawn column.
+    await untilSearched(hidden, 'gabija', '1 of 5 rows')
+    await untilSearched(hidden, 'np_', '0 of 5 rows')
+    hidden.unmount()
+
+    const w = await mountTable({ source, columns: { accession: { hidden: true, searchable: true } } })
+    await untilLoaded(w, '5 rows')
+    await untilSearched(w, 'np_', '5 rows')
+  })
+
   it('draws a column\'s cells through its cell slot, with the row\'s other values at hand', async () => {
     const w = await mountTable({}, {
       'accession-cell': ({ row }) =>

@@ -333,7 +333,9 @@ const loadKey = computed(() => JSON.stringify({
   source: props.source,
   numbers: configured(config => config.kind === 'numbers'),
   include: configured(config => config.searchable === true),
-  exclude: configured(config => config.searchable === false),
+  // A hidden column is searched only when its configuration says so: the
+  // reader could not see why its row matched.
+  exclude: configured(config => config.searchable === false || (config.hidden === true && config.searchable !== true)),
 } satisfies LoadRequest))
 /** Bumped by the reader's retry, which loads the source again from the start. */
 const attempt = ref(0)
