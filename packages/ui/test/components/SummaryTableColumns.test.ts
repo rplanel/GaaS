@@ -472,14 +472,19 @@ describe('sorting', { timeout: 30_000 }, () => {
     return (w.findComponent({ name: 'UTable' }).props('data') as SummaryTableRow[]).map(row => Number(row.id))
   }
 
-  /** Scroll to the end of each page fetched until all `count` rows are. */
+  /**
+   * Scroll to the end of the rows fetched until all `count` rows are: the
+   * table may fetch a page on its own, when the scroll position it kept is
+   * already near the end.
+   */
   async function fetchAll(w: VueWrapper, count: number) {
-    await vi.waitFor(() => expect(fetchedIds(w)).toHaveLength(100), { timeout: 15_000 })
-    for (let fetched = 100; fetched < count; fetched = Math.min(fetched + 100, count)) {
+    await vi.waitFor(() => expect(fetchedIds(w).length).toBeGreaterThanOrEqual(100), { timeout: 15_000 })
+    while (fetchedIds(w).length < count) {
+      const fetched = fetchedIds(w).length
       await scrollToRow(w, fetched - 5)
-      const next = Math.min(fetched + 100, count)
-      await vi.waitFor(() => expect(fetchedIds(w)).toHaveLength(next), { timeout: 15_000 })
+      await vi.waitFor(() => expect(fetchedIds(w).length).toBeGreaterThan(fetched), { timeout: 15_000 })
     }
+    expect(fetchedIds(w)).toHaveLength(count)
   }
 
   it.each([
@@ -490,14 +495,16 @@ describe('sorting', { timeout: 30_000 }, () => {
     const w = await mountTable({ source: ties250 })
     await untilLoaded(w, '250 rows')
 
+    // Each sort's first page replaces the rows fetched before it.
     await sortBy(w, 'hits')
     await vi.waitFor(() => expect(sortState(w, 'hits')).toBe('ascending'), { timeout: 15_000 })
+    await vi.waitFor(() => expect(fetchedIds(w)[0]).toBe(ties.find(row => row.hits === 0)!.id), { timeout: 15_000 })
     await fetchAll(w, 250)
     expect(fetchedIds(w)).toEqual(ties.toSorted((a, b) => a.hits - b.hits || a.id - b.id).map(row => row.id))
 
+    await scrollToRow(w, 0)
     await sortBy(w, 'hits')
     await vi.waitFor(() => expect(sortState(w, 'hits')).toBe('descending'), { timeout: 15_000 })
-    // The first page of the new sort replaces the rows fetched.
     await vi.waitFor(() => expect(fetchedIds(w)[0]).toBe(ties.find(row => row.hits === 2)!.id), { timeout: 15_000 })
     await fetchAll(w, 250)
     expect(fetchedIds(w)).toEqual(ties.toSorted((a, b) => b.hits - a.hits || a.id - b.id).map(row => row.id))
