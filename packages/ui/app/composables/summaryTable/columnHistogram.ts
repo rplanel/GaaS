@@ -54,6 +54,11 @@ export interface ColumnHistogram {
   emptyFiltered: Ref<number>
   /** Whether the column is filtered on its empty rows. */
   emptyPicked: Ref<boolean>
+  /**
+   * The brushed range as drawn, in pixels from the chart's left edge: kept
+   * here, with the filter it drew, so a histogram drawn again draws it.
+   */
+  brush: Ref<[number, number] | undefined>
   /** Whether the column summary has drawn: its total is read. */
   ready: Ref<boolean>
   error: Readonly<Ref<Error | undefined>>
@@ -69,6 +74,10 @@ export interface ColumnHistogram {
    * summaries before the first move rather than on it.
    */
   activate: () => void
+  /** Stop querying while the histogram is not drawn; its filter stays. */
+  pause: () => void
+  /** Query again once the histogram is drawn, reading what changed while it was not. */
+  resume: () => void
   destroy: () => void
 }
 
@@ -134,8 +143,6 @@ export function connectColumnHistogram(params: {
   /** The column's DuckDB type, as `DESCRIBE` names it. */
   type: string
   selection: Selection
-  /** Called when the page clears every filter (`Selection.reset()`), this column's included. */
-  onReset?: () => void
 }): ColumnHistogram {
   const { coordinator, table, selection } = params
   const field = column(params.column)
@@ -150,6 +157,7 @@ export function connectColumnHistogram(params: {
   const emptyTotal = ref(0)
   const emptyFiltered = ref(0)
   const emptyPicked = ref(false)
+  const brush = ref<[number, number]>()
   const ready = ref(false)
   // A failed `prepare()` leaves no bins, so the queries after it succeed
   // with nothing to count: only a query's error is cleared by the next answer.
@@ -253,7 +261,7 @@ export function connectColumnHistogram(params: {
     /** Called by `Selection.reset()`, which clears every filter of the page. */
     reset() {
       ranged = false
-      params.onReset?.()
+      brush.value = undefined
     }
 
     override destroy() {
@@ -274,7 +282,7 @@ export function connectColumnHistogram(params: {
   const emptySource = {
     reset: () => {
       emptyPicked.value = false
-      params.onReset?.()
+      brush.value = undefined
     },
   }
 
@@ -323,6 +331,7 @@ export function connectColumnHistogram(params: {
     emptyTotal,
     emptyFiltered,
     emptyPicked,
+    brush,
     ready,
     error,
     filter: (range) => {
@@ -345,6 +354,15 @@ export function connectColumnHistogram(params: {
       const current = bins.value
       if (current)
         selection.activate(intervalClause([current.min, current.max]))
+    },
+    // A disabled Mosaic client answers no filter change, and queries once
+    // enabled again if one came meanwhile.
+    pause: () => {
+      client.enabled = false
+    },
+    resume: () => {
+      if (!client.destroyed)
+        client.enabled = true
     },
     destroy: () => {
       // Its clauses go with it, so no filter is left that nothing shows.

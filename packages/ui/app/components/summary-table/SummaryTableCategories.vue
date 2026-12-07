@@ -1,8 +1,5 @@
 <script setup lang="ts">
-import type { Selection } from '@uwdata/mosaic-core'
-import type { CategoryPick, CategorySegment, TailValue } from '../../composables/summaryTable/columnCategories'
-import type { PageEngine } from '../../composables/usePageEngine'
-import { connectColumnCategories } from '../../composables/summaryTable/columnCategories'
+import type { CategoryPick, CategorySegment, ColumnCategories, TailValue } from '../../composables/summaryTable/columnCategories'
 
 /**
  * The column summary of a column of categories: one bar split into segments
@@ -11,17 +8,16 @@ import { connectColumnCategories } from '../../composables/summaryTable/columnCa
  * in colour. Picking a segment filters the table to it, and picking it again
  * clears the filter; inside the striped tail, each value is read and picked
  * by its position.
+ *
+ * The categories it draws are its table's (`connectColumnCategories`), not
+ * its own: a column hidden and shown again draws the filter it kept.
  */
 const props = defineProps<{
-  engine: PageEngine
-  table: string
-  /** The column's name in the table, which the queries read. */
+  categories: ColumnCategories
+  /** The column's name in the table. */
   column: string
   /** The column's title, as its header draws it, which the labels name it by; its name by default. */
   title?: string
-  /** The column's DuckDB type. */
-  type: string
-  selection: Selection
 }>()
 
 /** The chart's size in SVG units: one unit is one pixel. */
@@ -32,14 +28,10 @@ const MIN_WIDTH = 1
 /** About how wide a character of a segment's label is, in pixels. */
 const CHAR_WIDTH = 6
 
-const categories = connectColumnCategories({
-  engine: props.engine,
-  table: props.table,
-  column: props.column,
-  type: props.type,
-  selection: props.selection,
-})
-onBeforeUnmount(() => categories.destroy())
+const categories = props.categories
+// Not drawn, it sends no query; its table destroys it, filter and all.
+categories.resume()
+onBeforeUnmount(() => categories.pause())
 
 const segments = categories.segments
 const error = categories.error

@@ -2,10 +2,14 @@
 import type { TableColumn } from '@nuxt/ui'
 import type { SelectionClause } from '@uwdata/mosaic-core'
 import type { VNode } from 'vue'
+import type { ColumnCategories } from '../../composables/summaryTable/columnCategories'
+import type { ColumnHistogram } from '../../composables/summaryTable/columnHistogram'
 import type { SummaryTableRow, SummaryTableRows, SummaryTableSort } from '../../composables/summaryTable/summaryTableRows'
 import type { SummaryTableColumnConfig, SummaryTableColumnKind, SummaryTableColumns, SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { clauseMatch, Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
+import { connectColumnCategories } from '../../composables/summaryTable/columnCategories'
+import { connectColumnHistogram } from '../../composables/summaryTable/columnHistogram'
 import { isNumbersType } from '../../composables/summaryTable/columnTypes'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
@@ -101,18 +105,13 @@ watch(searchInput, (text) => {
   searchTimer = setTimeout(() => publishSearch(text), SEARCH_DEBOUNCE_MS)
 })
 
-/**
- * Empty the search box, and drop its filter with the table it searched.
- * The filter goes once the table's column summaries have unmounted: Vue
- * stops this component's watchers before it unmounts the headers, and a
- * filter dropped sooner would have them query a table being dropped.
- */
+/** Empty the search box, and drop its filter with the table it searched. */
 function dropSearch() {
   const published = searchPublished
   const column = searchColumn
   searchSource.reset()
   if (published && column)
-    void nextTick(() => selection.update(searchClause(column, '')))
+    selection.update(searchClause(column, ''))
 }
 
 /** The cell slots given (`<column>-cell`), passed through to `UTable`. */
@@ -201,34 +200,72 @@ function titleOf(name: string) {
 /**
  * Each column's header, made once per loaded table: `UTable` renders a header
  * function as a component, so a new one each time the drawn columns change
- * would mount the column summaries again, and they would forget the filters
- * drawn on them.
+ * would mount every column summary again.
  */
 const headers = new Map<string, () => VNode>()
+
+/**
+ * Each column's summary, made when its header is first drawn and kept until
+ * the table is dropped: hiding a column is presentation only, so its summary
+ * keeps its filter, and draws it again when the column is shown.
+ */
+const summaries = new Map<string, ColumnSummary>()
+
+type ColumnSummary
+  = | { kind: 'numbers', histogram: ColumnHistogram }
+    | { kind: 'categories', categories: ColumnCategories }
+
+function summaryOf(key: string, name: string, type: string): ColumnSummary {
+  const made = summaries.get(key)
+  if (made)
+    return made
+  const summary: ColumnSummary = kindOf(name, type) === 'numbers'
+    ? { kind: 'numbers', histogram: connectColumnHistogram({ coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection }) }
+    : { kind: 'categories', categories: connectColumnCategories({ engine, table: tableName.value!, column: name, type, selection }) }
+  summaries.set(key, summary)
+  return summary
+}
+
+/**
+ * Drop every column summary with its table, and the filters drawn on them.
+ * Every one stops before any filter goes, so that a filter going sends no
+ * query to the table being dropped.
+ */
+function dropSummaries() {
+  const connections = [...summaries.values()].map(summary => summary.kind === 'numbers' ? summary.histogram : summary.categories)
+  summaries.clear()
+  for (const connection of connections)
+    connection.pause()
+  for (const connection of connections)
+    connection.destroy()
+}
 
 function headerOf(name: string, type: string) {
   const key = `${tableName.value}:${name}`
   const made = headers.get(key)
   if (made)
     return made
-  const header = () => h('div', { class: 'flex flex-col gap-1' }, [
-    h(UButton, {
-      'color': 'neutral',
-      'variant': 'ghost',
-      'size': 'xs',
-      'class': '-mx-2 self-start font-semibold',
-      'trailingIcon': SORT_ICON[sortState(name)],
-      'data-sort': sortState(name),
-      'onClick': () => cycleSort(name),
-    }, () => [
-      h('span', titleOf(name)),
-      // The icon is not read out: a screen reader hears the sort in words.
-      sortState(name) === 'none' ? null : h('span', { class: 'sr-only' }, `, sorted ${sortState(name)}`),
-    ]),
-    kindOf(name, type) === 'numbers'
-      ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, title: titleOf(name), type, selection })
-      : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, title: titleOf(name), type, selection }),
-  ])
+  const header = () => {
+    const summary = summaryOf(key, name, type)
+    return h('div', { class: 'flex flex-col gap-1' }, [
+      h(UButton, {
+        'color': 'neutral',
+        'variant': 'ghost',
+        'size': 'xs',
+        'class': '-mx-2 self-start font-semibold',
+        'trailingIcon': SORT_ICON[sortState(name)],
+        'data-sort': sortState(name),
+        'onClick': () => cycleSort(name),
+      }, () => [
+        h('span', titleOf(name)),
+        // The icon is not read out: a screen reader hears the sort in words.
+        sortState(name) === 'none' ? null : h('span', { class: 'sr-only' }, `, sorted ${sortState(name)}`),
+      ]),
+      summary.kind === 'numbers'
+        ? h(SummaryTableHistogram, { key: name, histogram: summary.histogram, column: name, title: titleOf(name) })
+        : h(SummaryTableCategories, { key: name, categories: summary.categories, column: name, title: titleOf(name) }),
+    ])
+  }
   headers.set(key, header)
   return header
 }
@@ -373,9 +410,10 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
   const name = engine.newTableName()
   onCleanup(() => {
     current = false
-    // Destroyed first, so that dropping the search sends no query to the
-    // table being dropped (the column summaries go with the headers).
+    // The rows and the column summaries first, so that dropping the search
+    // sends no query to the table being dropped.
     tableRows.value?.destroy()
+    dropSummaries()
     dropSearch()
     searchColumn = undefined
     tableRows.value = undefined

@@ -67,6 +67,10 @@ export interface ColumnCategories {
   pick: (pick: CategoryPick | undefined) => void
   /** The tail's value holding the tail's row `offset` (from 0), its values ordered by count. */
   tailValueAt: (offset: number) => Promise<TailValue | undefined>
+  /** Stop querying while the summary is not drawn; its filter stays. */
+  pause: () => void
+  /** Query again once the summary is drawn, reading what changed while it was not. */
+  resume: () => void
   destroy: () => void
 }
 
@@ -283,6 +287,15 @@ export function connectColumnCategories(params: {
         { cache: false },
       ) as FlechetteTable
       return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }
+    },
+    // A disabled Mosaic client answers no filter change, and queries once
+    // enabled again if one came meanwhile.
+    pause: () => {
+      client.enabled = false
+    },
+    resume: () => {
+      if (!client.destroyed)
+        client.enabled = true
     },
     destroy: () => {
       // Its clause goes with it, so no filter is left that nothing shows.

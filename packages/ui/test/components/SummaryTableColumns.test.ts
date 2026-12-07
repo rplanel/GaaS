@@ -381,6 +381,108 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(bodyRows(w).map(cells => cells[0])).toEqual(['4', '1'])
   })
 
+  it('keeps a filter drawn on a column while the column is hidden, and draws it again when shown', async () => {
+    const w = await mountTable({ source: columnsSource(['integer', 'text', 'integer', 'text']) })
+    await untilLoaded(w, '5 rows')
+    const thoeris = () => summaryOf(w, 'system').find('[data-layer="total"] rect[data-value="Thoeris"]')
+    await vi.waitFor(() => expect(thoeris().exists()).toBe(true), { timeout: 15_000 })
+    pickSegment(w, 'system', 'Thoeris')
+    await untilRowCount(w, '2 of 5 rows')
+
+    await w.setProps({ columns: { system: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'hits', 'accession']), { timeout: 15_000 })
+    // Long enough for a filter dropped with its summary to have reset the rows.
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(rowCount(w)).toBe('2 of 5 rows')
+    expect(bodyRows(w).map(cells => cells[0])).toEqual(['1', '4'])
+    expect(clearFiltersButton(w)).toBeDefined()
+
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => expect(thoeris().attributes('data-picked')).toBeDefined(), { timeout: 15_000 })
+    expect(rowCount(w)).toBe('2 of 5 rows')
+
+    // Cleared while hidden, it is drawn cleared when shown.
+    await w.setProps({ columns: { system: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'hits', 'accession']), { timeout: 15_000 })
+    await clearFiltersButton(w)!.trigger('click')
+    await untilRowCount(w, '5 rows')
+    expect(clearFiltersButton(w)).toBeUndefined()
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => expect(thoeris().exists()).toBe(true), { timeout: 15_000 })
+    expect(thoeris().attributes('data-picked')).toBeUndefined()
+    expect(rowCount(w)).toBe('5 rows')
+
+    // Shown again, it counts what the filters set while it was hidden leave.
+    const filteredWidth = (value: string) => Number(summaryOf(w, 'system').find(`[data-layer="filtered"] rect[data-value="${value}"]`).attributes('width'))
+    await vi.waitFor(() => expect(filteredWidth('Thoeris')).toBeGreaterThan(0), { timeout: 15_000 })
+    await w.setProps({ columns: { system: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'hits', 'accession']), { timeout: 15_000 })
+    await untilSearched(w, 'np_b', '1 of 5 rows')
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => {
+      expect(filteredWidth('Thoeris')).toBe(0)
+      expect(filteredWidth('Gabija')).toBeGreaterThan(0)
+    }, { timeout: 15_000 })
+  })
+
+  it('keeps a brush and an empty pick on a column of numbers while the column is hidden', async () => {
+    const w = await mountTable({ source: columnsSource(['integer', 'text', 'integer', 'text']) })
+    await untilLoaded(w, '5 rows')
+    const brushRect = () => summaryOf(w, 'hits').find('svg:not([data-segment]) rect.cursor-move')
+    const emptyBar = () => summaryOf(w, 'hits').find('svg[data-segment="empty"]')
+    await vi.waitFor(() => expect(emptyBar().exists()).toBe(true), { timeout: 15_000 })
+
+    // `hits` 3 to 25, in 12 whole bins of 2 over 200 px: 0 to 40 px covers 3 to 7.
+    await brushHistogram(w, 'hits', 0, 40)
+    await untilRowCount(w, '2 of 5 rows')
+    const drawn = { x: brushRect().attributes('x'), width: brushRect().attributes('width') }
+
+    await w.setProps({ columns: { hits: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'system', 'accession']), { timeout: 15_000 })
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(rowCount(w)).toBe('2 of 5 rows')
+    expect(clearFiltersButton(w)).toBeDefined()
+
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => expect(brushRect().exists()).toBe(true), { timeout: 15_000 })
+    expect({ x: brushRect().attributes('x'), width: brushRect().attributes('width') }).toEqual(drawn)
+    expect(rowCount(w)).toBe('2 of 5 rows')
+
+    // The ∅ bar: row 3's NA.
+    await emptyBar().trigger('click')
+    await untilRowCount(w, '1 of 5 rows')
+    await w.setProps({ columns: { hits: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'system', 'accession']), { timeout: 15_000 })
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(rowCount(w)).toBe('1 of 5 rows')
+
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => expect(emptyBar().attributes('data-picked')).toBeDefined(), { timeout: 15_000 })
+    expect(brushRect().exists()).toBe(false)
+    expect(rowCount(w)).toBe('1 of 5 rows')
+  })
+
+  it('keeps a filter drawn on a column in the shared filter state while the column is hidden, until the table goes', async () => {
+    const selection = Selection.crossfilter()
+    const w = await mountTable({ source: columnsSource(['integer', 'text', 'integer', 'text']), selection })
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(summaryOf(w, 'system').find('rect[data-value="Thoeris"]').exists()).toBe(true), { timeout: 15_000 })
+    pickSegment(w, 'system', 'Thoeris')
+    await untilRowCount(w, '2 of 5 rows')
+    const thoerisClauses = () => selection.clauses.filter(clause => clause.predicate && (clause.value as { value?: string } | null)?.value === 'Thoeris')
+    expect(thoerisClauses()).toHaveLength(1)
+
+    await w.setProps({ columns: { system: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'hits', 'accession']), { timeout: 15_000 })
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(thoerisClauses()).toHaveLength(1)
+
+    // Dropped with the table, so no filter is left that nothing shows.
+    w.unmount()
+    wrapper = undefined
+    await vi.waitFor(() => expect(thoerisClauses()).toHaveLength(0), { timeout: 15_000 })
+  })
+
   it('names a column by its title in its column summary\'s controls', async () => {
     const w = await mountTable({
       source: columnsSource(['integer', 'text', 'integer', 'text']),
@@ -589,6 +691,40 @@ function sortState(w: VueWrapper, title: string) {
 /** The text a screen reader reads for column `title`'s sort button. */
 function sortButtonText(w: VueWrapper, title: string) {
   return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('button[data-sort]').text()
+}
+
+/** The column summary drawn in the header of `title`. */
+function summaryOf(w: VueWrapper, title: string) {
+  return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('figure')
+}
+
+/** Click the segment of `value` in the categories of column `title`. */
+function pickSegment(w: VueWrapper, title: string, value: string) {
+  const segment = summaryOf(w, title).find(`[data-layer="total"] rect[data-value="${value}"]`)
+  summaryOf(w, title).find('svg').element.dispatchEvent(new MouseEvent('click', {
+    clientX: Number(segment.attributes('x')) + Number(segment.attributes('width')) / 2,
+    bubbles: true,
+  }))
+}
+
+/** Drag across the histogram of column `title` from `from` to `to` px. */
+async function brushHistogram(w: VueWrapper, title: string, from: number, to: number) {
+  for (const [type, x] of [['pointerdown', from], ['pointermove', (from + to) / 2], ['pointermove', to], ['pointerup', to]] as const) {
+    summaryOf(w, title).find('svg').element.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
+    await nextTick()
+  }
+}
+
+function rowCount(w: VueWrapper) {
+  return w.find('p[aria-live="polite"]').text()
+}
+
+async function untilRowCount(w: VueWrapper, expected: string) {
+  await vi.waitFor(() => expect(rowCount(w)).toBe(expected), { timeout: 15_000 })
+}
+
+function clearFiltersButton(w: VueWrapper) {
+  return w.findAll('button').find(button => button.text() === 'Clear filters')
 }
 
 /** Wait for the drawn rows' `id`s (the first column) to be `expected`. */
