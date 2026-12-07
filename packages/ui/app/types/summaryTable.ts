@@ -94,8 +94,9 @@ export interface SummaryTableColumnConfig {
   title?: string
   /**
    * Whether it is left out of the drawn columns. A hidden column is still
-   * loaded, and a filter on it set in the shared filter state still narrows
-   * the rows, but the search box searches it only when `searchable` is true.
+   * loaded, a filter on it set in the shared filter state still narrows the
+   * rows, and the search box still searches it when it is searchable: give
+   * it `searchable: false` too to leave it out.
    */
   hidden?: boolean
   /**
@@ -114,8 +115,8 @@ export interface SummaryTableColumnConfig {
    */
   kind?: SummaryTableColumnKind
   /**
-   * Whether the search box searches it. By default drawn text columns are,
-   * and others are not; another column turned on, hidden or not, is searched
+   * Whether the search box searches it, drawn or hidden. By default text
+   * columns are, and others are not; another column turned on is searched
    * in DuckDB's text form of its values.
    */
   searchable?: boolean

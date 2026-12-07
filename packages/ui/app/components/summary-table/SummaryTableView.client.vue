@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
 import type { SelectionClause } from '@uwdata/mosaic-core'
+import type { VNode } from 'vue'
 import type { SummaryTableRow, SummaryTableRows, SummaryTableSort } from '../../composables/summaryTable/summaryTableRows'
 import type { SummaryTableColumnConfig, SummaryTableColumnKind, SummaryTableColumns, SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { clauseMatch, Selection } from '@uwdata/mosaic-core'
@@ -192,9 +193,20 @@ function kindOf(name: string, type: string): SummaryTableColumnKind {
   return props.columns?.[name]?.kind !== 'categories' && isNumbersType(type) ? 'numbers' : 'categories'
 }
 
-const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => drawnColumns.value.map(({ name, type }) => ({
-  id: name,
-  header: () => h('div', { class: 'flex flex-col gap-1' }, [
+/**
+ * Each column's header, made once per loaded table: `UTable` renders a header
+ * function as a component, so a new one each time the drawn columns change
+ * would mount the column summaries again, and they would forget the filters
+ * drawn on them.
+ */
+const headers = new Map<string, () => VNode>()
+
+function headerOf(name: string, type: string) {
+  const key = `${tableName.value}:${name}`
+  const made = headers.get(key)
+  if (made)
+    return made
+  const header = () => h('div', { class: 'flex flex-col gap-1' }, [
     h(UButton, {
       'color': 'neutral',
       'variant': 'ghost',
@@ -207,7 +219,14 @@ const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => drawnColumns
     kindOf(name, type) === 'numbers'
       ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection })
       : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, type, selection }),
-  ]),
+  ])
+  headers.set(key, header)
+  return header
+}
+
+const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => drawnColumns.value.map(({ name, type }) => ({
+  id: name,
+  header: headerOf(name, type),
   accessorFn: row => row[name],
   cell: ({ getValue }) => display(getValue()),
 })))
@@ -334,9 +353,9 @@ const loadKey = computed(() => JSON.stringify({
   source: props.source,
   numbers: configured(config => config.kind === 'numbers'),
   include: configured(config => config.searchable === true),
-  // A hidden column is searched only when its configuration says so: the
-  // reader could not see why its row matched.
-  exclude: configured(config => config.searchable === false || (config.hidden === true && config.searchable !== true)),
+  // Hiding is presentation only: a hidden text column is still searched, so
+  // hiding or showing a column does not load the table again.
+  exclude: configured(config => config.searchable === false),
 } satisfies LoadRequest))
 /** Bumped by the reader's retry, which loads the source again from the start. */
 const attempt = ref(0)
@@ -352,6 +371,7 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
     searchColumn = undefined
     tableRows.value = undefined
     tableName.value = undefined
+    headers.clear()
     sort.value = undefined
     // A CSV table holds its whole file in the page's memory.
     engine.drop(name).catch((cause) => {

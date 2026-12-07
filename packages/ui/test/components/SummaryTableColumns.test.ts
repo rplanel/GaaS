@@ -301,18 +301,54 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(await summaryKind(w, 'accession')).toBe('categories')
   })
 
-  it('searches a hidden column only when told to', async () => {
+  it('searches a hidden text column, unless told not to', async () => {
     const source = columnsSource(['integer', 'text', 'integer', 'text'])
     const hidden = await mountTable({ source, columns: { accession: { hidden: true } } })
     await untilLoaded(hidden, '5 rows')
-    // `np_` is only in the hidden accessions; `gabija` is in a drawn column.
-    await untilSearched(hidden, 'gabija', '1 of 5 rows')
-    await untilSearched(hidden, 'np_', '0 of 5 rows')
+    expect(columnTitles(hidden)).toEqual(['id', 'system', 'hits'])
+    // `np_d` is only in a hidden accession.
+    await untilSearched(hidden, 'np_d', '1 of 5 rows')
+    expect(bodyRows(hidden).map(cells => cells[0])).toEqual(['4'])
     hidden.unmount()
 
-    const w = await mountTable({ source, columns: { accession: { hidden: true, searchable: true } } })
+    const w = await mountTable({ source, columns: { accession: { hidden: true, searchable: false } } })
     await untilLoaded(w, '5 rows')
-    await untilSearched(w, 'np_', '5 rows')
+    await untilSearched(w, 'np_d', '0 of 5 rows')
+    // A drawn column is still searched.
+    await untilSearched(w, 'gabija', '1 of 5 rows')
+  })
+
+  it('keeps the search, the filters and the sort when a column is hidden', async () => {
+    const w = await mountTable({ source: columnsSource(['integer', 'text', 'integer', 'text']) })
+    await untilLoaded(w, '5 rows')
+    const systemSummary = () => w.findAll('thead th')[columnTitles(w).indexOf('system')]!.find('figure')
+    const thoeris = () => systemSummary().find('[data-layer="total"] rect[data-value="Thoeris"]')
+    await vi.waitFor(() => expect(thoeris().exists()).toBe(true), { timeout: 15_000 })
+
+    // A column-summary filter on `system`, a search and a sort by `id`.
+    const segment = thoeris()
+    systemSummary().find('svg').element.dispatchEvent(new MouseEvent('click', {
+      clientX: Number(segment.attributes('x')) + Number(segment.attributes('width')) / 2,
+      bubbles: true,
+    }))
+    await vi.waitFor(() => expect(w.find('p[aria-live="polite"]').text()).toBe('2 of 5 rows'), { timeout: 15_000 })
+    expect(thoeris().attributes('data-picked')).toBeDefined()
+    await untilSearched(w, 'thoeris', '2 of 5 rows')
+    await sortBy(w, 'id')
+    await sortBy(w, 'id')
+    await untilIds(w, ['4', '1'])
+    expect(sortState(w, 'id')).toBe('descending')
+
+    await w.setProps({ columns: { hits: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'system', 'accession']), { timeout: 15_000 })
+    // Long enough for a load of the table again to have reset the rows.
+    await new Promise(resolve => setTimeout(resolve, 500))
+
+    expect(w.find<HTMLInputElement>('input[aria-label="Search the rows"]').element.value).toBe('thoeris')
+    expect(w.find('p[aria-live="polite"]').text()).toBe('2 of 5 rows')
+    expect(thoeris().attributes('data-picked')).toBeDefined()
+    expect(sortState(w, 'id')).toBe('descending')
+    expect(bodyRows(w).map(cells => cells[0])).toEqual(['4', '1'])
   })
 
   it('draws a column\'s cells through its cell slot, with the row\'s other values at hand', async () => {
@@ -343,20 +379,6 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
 describe('sorting', { timeout: 30_000 }, () => {
   // `hits` by `id`: 12, 3, empty, 7, 25.
   const source = columnsSource(['integer', 'text', 'integer', 'text'])
-
-  function sortBy(w: VueWrapper, title: string) {
-    const index = columnTitles(w).indexOf(title)
-    expect(index).toBeGreaterThanOrEqual(0)
-    return w.findAll('thead th')[index]!.find('button[data-sort]').trigger('click')
-  }
-
-  function sortState(w: VueWrapper, title: string) {
-    return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('button[data-sort]').attributes('data-sort')
-  }
-
-  async function untilIds(w: VueWrapper, expected: string[]) {
-    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(expected), { timeout: 15_000 })
-  }
 
   it('sorts by a column ascending, then descending, then not at all, its empty cells last', async () => {
     const w = await mountTable({ source })
@@ -484,6 +506,23 @@ async function scrollToRow(w: VueWrapper, index: number) {
   root.scrollTop = index * 65
   root.dispatchEvent(new Event('scroll'))
   await nextTick()
+}
+
+/** Click the title of column `title`, which sorts by it. */
+function sortBy(w: VueWrapper, title: string) {
+  const index = columnTitles(w).indexOf(title)
+  expect(index).toBeGreaterThanOrEqual(0)
+  return w.findAll('thead th')[index]!.find('button[data-sort]').trigger('click')
+}
+
+/** How column `title` sorts the rows: `none`, `ascending` or `descending`. */
+function sortState(w: VueWrapper, title: string) {
+  return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('button[data-sort]').attributes('data-sort')
+}
+
+/** Wait for the drawn rows' `id`s (the first column) to be `expected`. */
+async function untilIds(w: VueWrapper, expected: string[]) {
+  await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toEqual(expected), { timeout: 15_000 })
 }
 
 /** Type `text` in the search box, and wait for the row count to read `rowCount`. */
