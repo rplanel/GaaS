@@ -150,10 +150,13 @@ const drawnColumns = computed(() => {
       : (b.order === undefined ? -1 : a.order - b.order || a.position - b.position))
 })
 
+/** The table of rows, whose root is the element that scrolls them. */
+const rowsTable = useTemplateRef<{ $el?: HTMLElement }>('rowsTable')
+
 /** How the rows are sorted, if they are: by one column at a time. */
 const sort = ref<SummaryTableSort>()
 
-/** How column `name` sorts the rows, named as `aria-sort` names it. */
+/** How column `name` sorts the rows, in `aria-sort`'s words; the sort button says it in text, since `UTable` sets no attribute on a header cell. */
 function sortState(name: string) {
   if (sort.value?.column !== name)
     return 'none'
@@ -173,6 +176,10 @@ function cycleSort(name: string) {
     ? { column: name, descending: false }
     : state === 'ascending' ? { column: name, descending: true } : undefined
   tableRows.value?.sortBy(sort.value)
+  // The rows start again from the first sorted one: so does the view of them.
+  const root = rowsTable.value?.$el
+  if (root)
+    root.scrollTop = 0
 }
 
 // A column the configuration hides, once drawn no more, sorts nothing.
@@ -486,6 +493,7 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
       </div>
       <UTable
         v-if="tableRows"
+        ref="rowsTable"
         :data="rows"
         :columns="tableColumns"
         :virtualize="{ onChange: onVirtualChange }"

@@ -42,6 +42,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * detects as true/false. `text_columns.parquet`: `columns.tsv` with every
  * column stored as text.
  *
+ * `ties_rowid.tsv`: `ties.tsv` with a column of its own named `rowid`
+ * (`id * 7 % 10`), which hides DuckDB's `rowid` unless moved aside.
+ *
  * `row_clash.csv`: 3 rows of `id` (1 to 3), `system` (Thoeris, Gabija,
  * Thoeris) and a column named as the row column, `__gaas_row`, counting down.
  */
@@ -627,6 +630,7 @@ describe('sorting', { timeout: 30_000 }, () => {
     ['a tabular file read as laid out', { bucket: 'analysis_files', path: 'ties.tsv', layout: { headerRow: 'first', types: ['integer', 'text', 'integer'] } }],
     ['a TSV file whose types DuckDB detected', { bucket: 'analysis_files', path: 'ties.tsv' }],
     ['a Parquet file', { bucket: 'analysis_files', path: 'ties.parquet' }],
+    ['a TSV file with a column of its own named rowid', { bucket: 'analysis_files', path: 'ties_rowid.tsv' }],
   ] satisfies [string, SummaryTableSource][])('fetches every row once over pages of a sort, ties in file order, from %s', async (_, ties250) => {
     const w = await mountTable({ source: ties250 })
     await untilLoaded(w, '250 rows')
@@ -644,6 +648,29 @@ describe('sorting', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(fetchedIds(w)[0]).toBe(ties.find(row => row.hits === 2)!.id), { timeout: 15_000 })
     await fetchAll(w, 250)
     expect(fetchedIds(w)).toEqual(ties.toSorted((a, b) => b.hits - a.hits || a.id - b.id).map(row => row.id))
+  })
+
+  it('shows a column of the file named rowid as the file has it', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'ties_rowid.tsv' } })
+    await untilLoaded(w, '250 rows')
+    expect(columnTitles(w)).toEqual(['id', 'system', 'hits', 'rowid'])
+    expect(bodyRows(w).slice(0, 3).map(cells => cells[3])).toEqual(['7', '4', '1'])
+  })
+
+  it('shows the first sorted rows when a sort starts, wherever the reader had scrolled', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'ties.tsv' } })
+    await untilLoaded(w, '250 rows')
+    await fetchAll(w, 250)
+    await scrollToRow(w, 240)
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).not.toContain('1'), { timeout: 15_000 })
+
+    await sortBy(w, 'hits')
+    const root = w.find('table').element.closest<HTMLElement>('[data-slot="root"]')!
+    expect(root.scrollTop).toBe(0)
+    // A browser announces the new position with a scroll event; happy-dom does not.
+    root.dispatchEvent(new Event('scroll'))
+    const first = ties.toSorted((a, b) => a.hits - b.hits || a.id - b.id).slice(0, 3).map(row => String(row.id))
+    await vi.waitFor(() => expect(bodyRows(w).slice(0, 3).map(cells => cells[0])).toEqual(first), { timeout: 15_000 })
   })
 
   it('shows a column of the file named as the row column, and keeps ties in file order still', async () => {

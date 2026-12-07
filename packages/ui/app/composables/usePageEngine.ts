@@ -271,9 +271,19 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       await coordinator.exec(loadCSV(name, file, { delim }))
     // One rewrite of the table adds its row column, reads its numbers and
     // adds its search column. A table's `rowid` follows the order its rows
-    // were inserted in, which is the file's: DuckDB keeps it by default.
-    const rowColumn = freeName(ROW_COLUMN, (await describeColumns(name)).map(column => column.name))
-    const read = await asNumbers(`(SELECT *, rowid AS ${sqlIdentifier(rowColumn)} FROM ${name})`, source.numbers)
+    // were inserted in, which is the file's: DuckDB keeps it by default. A
+    // column of the file named `rowid` hides it, so it is renamed out of the
+    // way for the rewrite, which gives it its name back.
+    const names = (await describeColumns(name)).map(column => column.name)
+    const rowColumn = freeName(ROW_COLUMN, names)
+    const ownRowid = names.find(column => column.toLowerCase() === 'rowid')
+    let all = '*'
+    if (ownRowid) {
+      const aside = freeName(`${ROW_COLUMN}_rowid`, [...names, rowColumn])
+      await coordinator.exec(`ALTER TABLE ${name} RENAME COLUMN ${sqlIdentifier(ownRowid)} TO ${sqlIdentifier(aside)}`)
+      all = `* RENAME (${sqlIdentifier(aside)} AS ${sqlIdentifier(ownRowid)})`
+    }
+    const read = await asNumbers(`(SELECT ${all}, rowid AS ${sqlIdentifier(rowColumn)} FROM ${name})`, source.numbers)
     const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
     await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(read, search)}`)
     return { searchColumn: search?.column, rowColumn }
