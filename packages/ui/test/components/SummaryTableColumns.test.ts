@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { clausePoint, Selection } from '@uwdata/mosaic-core'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { h, nextTick } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
@@ -31,6 +31,13 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  *
  * `empties.parquet`: 7 rows. `name` is NULL in row 2 and an empty string in
  * row 3; `score` is NULL in row 2 and NaN in row 3.
+ *
+ * `ties.tsv` and `ties.parquet`: the same 250 rows of `id` (1 to 250),
+ * `system` (5 values) and `hits` (0, 1 or 2), so a sort by `hits` ties about
+ * 83 rows on each value, across pages of 100.
+ *
+ * `row_clash.csv`: 3 rows of `id` (1 to 3), `system` (Thoeris, Gabija,
+ * Thoeris) and a column named as the row column, `__gaas_row`, counting down.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -85,6 +92,7 @@ beforeAll(async () => {
   usePageEngine({
     duckdb: await createNodeDuckDB({
       [signedUrl('empties.parquet')]: fixture('empties.parquet'),
+      [signedUrl('ties.parquet')]: fixture('ties.parquet'),
     }),
   })
 }, 30_000)
@@ -409,6 +417,55 @@ describe('sorting', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[1])).toEqual(['Gabija', 'Thoeris', 'Thoeris', 'Wadjet', 'Zorya']), { timeout: 15_000 })
   })
 
+  /** `ties.tsv`'s rows, in file order. */
+  const ties = readFileSync(fixture('ties.tsv'), 'utf8').trim().split('\n').slice(1).map(line => line.split('\t')).map(([id, , hits]) => ({ id: Number(id), hits: Number(hits) }))
+
+  /** The `id` of every row fetched so far, drawn or not: the virtualised table draws only a screenful. */
+  function fetchedIds(w: VueWrapper) {
+    return (w.findComponent({ name: 'UTable' }).props('data') as SummaryTableRow[]).map(row => Number(row.id))
+  }
+
+  /** Scroll to the end of each page fetched until all `count` rows are. */
+  async function fetchAll(w: VueWrapper, count: number) {
+    await vi.waitFor(() => expect(fetchedIds(w)).toHaveLength(100), { timeout: 15_000 })
+    for (let fetched = 100; fetched < count; fetched = Math.min(fetched + 100, count)) {
+      await scrollToRow(w, fetched - 5)
+      const next = Math.min(fetched + 100, count)
+      await vi.waitFor(() => expect(fetchedIds(w)).toHaveLength(next), { timeout: 15_000 })
+    }
+  }
+
+  it.each([
+    ['a tabular file read as laid out', { bucket: 'analysis_files', path: 'ties.tsv', layout: { headerRow: 'first', types: ['integer', 'text', 'integer'] } }],
+    ['a TSV file whose types DuckDB detected', { bucket: 'analysis_files', path: 'ties.tsv' }],
+    ['a Parquet file', { bucket: 'analysis_files', path: 'ties.parquet' }],
+  ] satisfies [string, SummaryTableSource][])('fetches every row once over pages of a sort, ties in file order, from %s', async (_, ties250) => {
+    const w = await mountTable({ source: ties250 })
+    await untilLoaded(w, '250 rows')
+
+    await sortBy(w, 'hits')
+    await vi.waitFor(() => expect(sortState(w, 'hits')).toBe('ascending'), { timeout: 15_000 })
+    await fetchAll(w, 250)
+    expect(fetchedIds(w)).toEqual(ties.toSorted((a, b) => a.hits - b.hits || a.id - b.id).map(row => row.id))
+
+    await sortBy(w, 'hits')
+    await vi.waitFor(() => expect(sortState(w, 'hits')).toBe('descending'), { timeout: 15_000 })
+    // The first page of the new sort replaces the rows fetched.
+    await vi.waitFor(() => expect(fetchedIds(w)[0]).toBe(ties.find(row => row.hits === 2)!.id), { timeout: 15_000 })
+    await fetchAll(w, 250)
+    expect(fetchedIds(w)).toEqual(ties.toSorted((a, b) => b.hits - a.hits || a.id - b.id).map(row => row.id))
+  })
+
+  it('shows a column of the file named as the row column, and keeps ties in file order still', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'row_clash.csv' } })
+    await untilLoaded(w, '3 rows')
+    expect(columnTitles(w)).toEqual(['id', 'system', '__gaas_row'])
+    expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', '3'])
+
+    await sortBy(w, 'system')
+    await untilIds(w, ['2', '1', '3'])
+  })
+
   it('sorts by one column at a time', async () => {
     const w = await mountTable({ source })
     await untilLoaded(w, '5 rows')
@@ -416,10 +473,18 @@ describe('sorting', { timeout: 30_000 }, () => {
     await sortBy(w, 'hits')
     await untilIds(w, ['2', '4', '1', '5', '3'])
     await sortBy(w, 'system')
-    // Gabija, Thoeris, Thoeris, Wadjet, Zorya, ties in no promised order.
-    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[1])).toEqual(['Gabija', 'Thoeris', 'Thoeris', 'Wadjet', 'Zorya']), { timeout: 15_000 })
+    // Gabija, Thoeris, Thoeris, Wadjet, Zorya, the two Thoeris in file order.
+    await untilIds(w, ['2', '1', '4', '5', '3'])
   })
 })
+
+/** Scroll the table's own scroll root so that row `index` (from 0) is at the top (see `SummaryTable.test.ts`). */
+async function scrollToRow(w: VueWrapper, index: number) {
+  const root = w.find('table').element.closest<HTMLElement>('[data-slot="root"]')!
+  root.scrollTop = index * 65
+  root.dispatchEvent(new Event('scroll'))
+  await nextTick()
+}
 
 /** Type `text` in the search box, and wait for the row count to read `rowCount`. */
 async function untilSearched(w: VueWrapper, text: string, rowCount: string) {

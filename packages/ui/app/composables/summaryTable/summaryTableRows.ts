@@ -36,7 +36,7 @@ interface FlechetteTable {
 }
 
 export interface SummaryTableRows {
-  /** The table's columns, in table order, its search column left out. */
+  /** The table's columns, in table order, its search and row columns left out. */
   columns: ShallowRef<SummaryTableColumn[]>
   /** Whether the table has its search column, once its columns are read. */
   searchable: Ref<boolean>
@@ -65,9 +65,15 @@ export function connectSummaryTableRows(params: {
   table: string
   /** The table's search column, as `PageEngine.load` named it, if it has one. */
   searchColumn?: string
+  /**
+   * The table's row column, as `PageEngine.load` named it, if it has one:
+   * the last sort key. Without one, rows that tie keep no order from page to
+   * page, and a sorted table can draw a row twice and another never.
+   */
+  rowColumn?: string
   selection: Selection
 }): SummaryTableRows {
-  const { coordinator, table, searchColumn, selection } = params
+  const { coordinator, table, searchColumn, rowColumn, selection } = params
   const columns = shallowRef<SummaryTableColumn[]>([])
   const searchable = ref(false)
   const rows = shallowRef<SummaryTableRow[]>([])
@@ -102,8 +108,8 @@ export function connectSummaryTableRows(params: {
     override async prepare() {
       const described = await coordinator.query(`DESCRIBE ${table}`) as FlechetteTable
       const all = described.toArray().map(column => ({ name: String(column.column_name), type: String(column.column_type) }))
-      columns.value = all.filter(column => column.name !== searchColumn)
-      searchable.value = all.length > columns.value.length
+      columns.value = all.filter(column => column.name !== searchColumn && column.name !== rowColumn)
+      searchable.value = all.some(column => column.name === searchColumn)
     }
 
     // Every query Mosaic sends comes from here, including the one it sends on
@@ -113,15 +119,20 @@ export function connectSummaryTableRows(params: {
       this.#nextOffset = 0
       this.#sent.push(offset)
       // Empty cells last either way: NULL, and an empty string or NaN, which
-      // DuckDB would sort among the values. Rows that tie keep no promised
-      // order, as unsorted rows keep none: pages are read in one thread.
+      // DuckDB would sort among the values. Rows that tie stay in file order,
+      // by the row column: DuckDB picks tied rows afresh for each page, so
+      // without it one page repeats rows another leaves out.
       const sort = this.#sort
       const sorted = sort && columns.value.find(({ name }) => name === sort.column)
       return Query.from(table)
         .select(columns.value.map(column => column.name))
         .where(filter ?? [])
         .orderby(sort && sorted
-          ? [asc(isEmptyCell(column(sort.column), sorted.type)), (sort.descending ? desc : asc)(column(sort.column))]
+          ? [
+              asc(isEmptyCell(column(sort.column), sorted.type)),
+              (sort.descending ? desc : asc)(column(sort.column)),
+              ...rowColumn ? [asc(column(rowColumn))] : [],
+            ]
           : [])
         .limit(ROWS_PAGE_SIZE)
         .offset(offset)

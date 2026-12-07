@@ -289,15 +289,16 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
       return
     // Loads and drops of one name run in turn, so a load overtaken here is
     // dropped once done.
-    const loadedSearchColumn = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: { include, exclude }, numbers })
+    const loaded = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: { include, exclude }, numbers })
     if (!isCurrent())
       return
     tableName.value = name
-    searchColumn = loadedSearchColumn
+    searchColumn = loaded.searchColumn
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
       table: name,
       searchColumn,
+      rowColumn: loaded.rowColumn,
       selection,
     })
   }
