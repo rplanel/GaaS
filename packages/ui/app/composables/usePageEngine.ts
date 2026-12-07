@@ -5,7 +5,7 @@ import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
 import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
 import { column, contains, isTableRef, literal, loadCSV, lower, walk } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
-import { isTextType } from './summaryTable/columnTypes'
+import { isNumbersType, isTextType } from './summaryTable/columnTypes'
 import { errorText } from './summaryTable/errorText'
 
 /**
@@ -320,6 +320,13 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     // Only text and true/false: DuckDB refuses to cast a date or a list to a
     // number, and a column of numbers is one already.
     const cast = [...new Set(names)].filter(name => CASTS_TO_NUMBERS.test(types.get(name) ?? ''))
+    // A column of numbers already is one; any other (a date, a list) stays
+    // categories (#298), which the developer is told.
+    for (const name of new Set(names)) {
+      const type = types.get(name)
+      if (!cast.includes(name) && (type === undefined || !isNumbersType(type)))
+        log.warn({ action: 'summary_table:numbers_ignored', tag: 'usePageEngine', column: name, type: type ?? 'no such column' })
+    }
     if (cast.length === 0)
       return from
     // A value reads as a number when it reads as a DOUBLE, and is whole when

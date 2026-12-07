@@ -110,7 +110,7 @@ export interface SummaryTableColumnConfig {
    * `numbers` is read as numbers when the table is loaded: as whole numbers
    * if every value that reads as a number is one, else as decimal numbers,
    * and a cell that reads as no number is empty; a column of another type,
-   * such as dates, stays categories. A column made `categories` keeps its
+   * such as dates, stays categories, with a warning logged. A column made `categories` keeps its
    * type.
    */
   kind?: SummaryTableColumnKind

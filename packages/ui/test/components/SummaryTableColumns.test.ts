@@ -7,9 +7,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { clausePoint, Selection } from '@uwdata/mosaic-core'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
+import { binsOver } from '../../app/composables/summaryTable/columnHistogram'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
 
@@ -35,6 +37,10 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `ties.tsv` and `ties.parquet`: the same 250 rows of `id` (1 to 250),
  * `system` (5 values) and `hits` (0, 1 or 2), so a sort by `hits` ties about
  * 83 rows on each value, across pages of 100.
+ *
+ * `flags.csv`: 3 rows of `id` and `flag` (true, false, true), which DuckDB
+ * detects as true/false. `text_columns.parquet`: `columns.tsv` with every
+ * column stored as text.
  *
  * `row_clash.csv`: 3 rows of `id` (1 to 3), `system` (Thoeris, Gabija,
  * Thoeris) and a column named as the row column, `__gaas_row`, counting down.
@@ -93,6 +99,7 @@ beforeAll(async () => {
     duckdb: await createNodeDuckDB({
       [signedUrl('empties.parquet')]: fixture('empties.parquet'),
       [signedUrl('ties.parquet')]: fixture('ties.parquet'),
+      [signedUrl('text_columns.parquet')]: fixture('text_columns.parquet'),
     }),
   })
 }, 30_000)
@@ -196,6 +203,10 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(bodyRows(w).map(cells => cells[2])).toEqual(['12', '3', '', '7', '25'])
     // NA reads as no number: one empty cell, drawn as the ∅ bar.
     await vi.waitFor(() => expect(w.find('thead [data-summary="histogram"] [data-segment="empty"]').exists()).toBe(true), { timeout: 15_000 })
+    // Read as whole numbers, so binned by whole steps, not as decimals.
+    const whole = binsOver(3, 25, true).count
+    expect(whole).not.toBe(binsOver(3, 25, false).count)
+    expect(w.findAll('thead [data-summary="histogram"] svg:not([data-segment]) [data-layer="total"] rect')).toHaveLength(whole)
   })
 
   it('reads a column told to be numbers as decimal numbers when one of its values is not whole', async () => {
@@ -238,16 +249,33 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
 
   it('reads numbers into a text column of a Parquet file, and still searches the others', async () => {
     const w = await mountTable({
-      source: { bucket: 'analysis_files', path: 'empties.parquet' },
-      columns: { name: { kind: 'numbers' } },
+      source: { bucket: 'analysis_files', path: 'text_columns.parquet' },
+      columns: { hits: { kind: 'numbers' } },
     })
-    await untilLoaded(w, '7 rows')
+    await untilLoaded(w, '5 rows')
 
-    expect(await summaryKind(w, 'name')).toBe('histogram')
-    expect(bodyRows(w).every(cells => cells[columnTitles(w).indexOf('name')] === '')).toBe(true)
+    expect(await summaryKind(w, 'hits')).toBe('histogram')
+    expect(bodyRows(w).map(cells => cells[2])).toEqual(['12', '3', '', '7', '25'])
+    await untilSearched(w, 'gabija', '1 of 5 rows')
+    expect(bodyRows(w).map(cells => cells[0])).toEqual(['2'])
   })
 
-  it('leaves a column of dates as categories when told it holds numbers', async () => {
+  it('reads a column of true/false as numbers when told to', async () => {
+    const source: SummaryTableSource = { bucket: 'analysis_files', path: 'flags.csv' }
+    const plain = await mountTable({ source })
+    await untilLoaded(plain, '3 rows')
+    expect(await summaryKind(plain, 'flag')).toBe('categories')
+    plain.unmount()
+
+    const w = await mountTable({ source, columns: { flag: { kind: 'numbers' } } })
+    await untilLoaded(w, '3 rows')
+
+    expect(await summaryKind(w, 'flag')).toBe('histogram')
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['1', '0', '1'])
+  })
+
+  it('leaves a column of dates as categories when told it holds numbers, and tells the developer', async () => {
+    const warn = vi.spyOn(log, 'warn')
     const w = await mountTable({
       source: { bucket: 'analysis_files', path: 'dates.csv' },
       columns: { day: { kind: 'numbers' } },
@@ -257,6 +285,8 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     // Loaded, its dates kept: no cell is empty.
     expect(await summaryKind(w, 'day')).toBe('categories')
     expect(bodyRows(w).map(cells => cells[1]).every(Boolean)).toBe(true)
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:numbers_ignored', column: 'day', type: 'DATE' }))
+    warn.mockRestore()
   })
 
   it('offers to clear a filter the shared filter state held before the table loaded', async () => {
@@ -412,12 +442,16 @@ describe('sorting', { timeout: 30_000 }, () => {
 
     await sortBy(w, 'hits')
     await untilIds(w, ['2', '4', '1', '5', '3'])
+    // A screen reader hears the sort, which the icon only shows.
+    expect(sortButtonText(w, 'hits')).toBe('hits, sorted ascending')
 
     await sortBy(w, 'hits')
     await untilIds(w, ['5', '1', '4', '2', '3'])
+    expect(sortButtonText(w, 'hits')).toBe('hits, sorted descending')
 
     await sortBy(w, 'hits')
     await untilIds(w, ['1', '2', '3', '4', '5'])
+    expect(sortButtonText(w, 'hits')).toBe('hits')
   })
 
   it('sorts the rows the filters leave, and keeps the sort as they change', async () => {
@@ -550,6 +584,11 @@ function sortBy(w: VueWrapper, title: string) {
 /** How column `title` sorts the rows: `none`, `ascending` or `descending`. */
 function sortState(w: VueWrapper, title: string) {
   return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('button[data-sort]').attributes('data-sort')
+}
+
+/** The text a screen reader reads for column `title`'s sort button. */
+function sortButtonText(w: VueWrapper, title: string) {
+  return w.findAll('thead th')[columnTitles(w).indexOf(title)]!.find('button[data-sort]').text()
 }
 
 /** Wait for the drawn rows' `id`s (the first column) to be `expected`. */

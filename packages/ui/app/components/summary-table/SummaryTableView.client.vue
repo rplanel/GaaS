@@ -154,7 +154,7 @@ const drawnColumns = computed(() => {
 /** How the rows are sorted, if they are: by one column at a time. */
 const sort = ref<SummaryTableSort>()
 
-/** How column `name` sorts the rows: as `aria-sort` names it. */
+/** How column `name` sorts the rows, named as `aria-sort` names it. */
 function sortState(name: string) {
   if (sort.value?.column !== name)
     return 'none'
@@ -220,7 +220,11 @@ function headerOf(name: string, type: string) {
       'trailingIcon': SORT_ICON[sortState(name)],
       'data-sort': sortState(name),
       'onClick': () => cycleSort(name),
-    }, () => h('span', titleOf(name))),
+    }, () => [
+      h('span', titleOf(name)),
+      // The icon is not read out: a screen reader hears the sort in words.
+      sortState(name) === 'none' ? null : h('span', { class: 'sr-only' }, `, sorted ${sortState(name)}`),
+    ]),
     kindOf(name, type) === 'numbers'
       ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, title: titleOf(name), type, selection })
       : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, title: titleOf(name), type, selection }),
