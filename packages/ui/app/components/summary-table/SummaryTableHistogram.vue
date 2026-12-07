@@ -175,23 +175,23 @@ function brushedValues(from: number, to: number): [number, number] {
 const rangeOpen = ref(false)
 const rangeId = useId()
 /** The range inputs' text: an empty one leaves its end of the range open. */
-const from = ref('')
-const to = ref('')
+const fromText = ref('')
+const toText = ref('')
 
 function publish() {
   const range = brush.value
   const values = range && range[1] > range[0] ? brushedValues(range[0], range[1]) : null
   histogram.filter(values)
   // The range inputs show what the brush keeps.
-  from.value = values ? inputText(values[0]) : ''
-  to.value = values ? inputText(values[1]) : ''
+  fromText.value = values ? inputText(values[0]) : ''
+  toText.value = values ? inputText(values[1]) : ''
 }
 
 // A brush cleared, by a click, a control or the page, clears the inputs too.
 watch(brush, (range) => {
   if (!range) {
-    from.value = ''
-    to.value = ''
+    fromText.value = ''
+    toText.value = ''
   }
 })
 
@@ -223,19 +223,23 @@ function boundOf(text: string) {
  * An empty bound leaves its end open; both empty clear the filter.
  */
 function onRangeInput(end: 'from' | 'to', text: string | number) {
-  ;(end === 'from' ? from : to).value = String(text)
+  ;(end === 'from' ? fromText : toText).value = String(text)
   const current = bins.value
   if (!current)
     return
-  const low = boundOf(from.value)
-  const high = boundOf(to.value)
+  const low = boundOf(fromText.value)
+  const high = boundOf(toText.value)
   if (low === undefined && high === undefined) {
     brush.value = undefined
     histogram.filter(null)
     return
   }
+  // Bounds typed in either order are one range. An open end is not sorted:
+  // a bound typed past every value keeps no row, as no brush can.
   const domainEnd = current.start + current.count * current.step
-  const bounds = [low ?? current.start, high ?? domainEnd].sort((a, b) => a - b) as [number, number]
+  const bounds: [number, number] = low !== undefined && high !== undefined
+    ? [Math.min(low, high), Math.max(low, high)]
+    : [low ?? current.start, high ?? domainEnd]
   // An integer v is drawn from v to v + 1: the brush covers it, and no more.
   const right = current.integers && high !== undefined ? pixelOf(bounds[1] + 1) - 0.01 : pixelOf(bounds[1])
   brush.value = [pixelOf(bounds[0]), Math.max(pixelOf(bounds[0]), right)]
@@ -423,7 +427,7 @@ function onPointerUp(event: PointerEvent) {
         step="any"
         size="xs"
         class="w-24"
-        :model-value="from"
+        :model-value="fromText"
         :placeholder="format(bins.lowest)"
         :aria-label="`From, the lowest ${column} kept`"
         @update:model-value="onRangeInput('from', $event)"
@@ -434,7 +438,7 @@ function onPointerUp(event: PointerEvent) {
         step="any"
         size="xs"
         class="w-24"
-        :model-value="to"
+        :model-value="toText"
         :placeholder="format(bins.highest)"
         :aria-label="`To, the highest ${column} kept`"
         @update:model-value="onRangeInput('to', $event)"

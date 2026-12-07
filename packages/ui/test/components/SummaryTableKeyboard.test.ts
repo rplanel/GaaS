@@ -235,6 +235,29 @@ describe('category segments from the keyboard', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
     expect(tail().attributes('aria-pressed')).toBe('false')
   })
+
+  it('names the tail\'s picked value, and drops it with Enter once the tail is left and reached again', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    const tail = () => segmentButton(w, 'family', 'tail')
+
+    await press(tail(), 'ArrowRight')
+    await press(tail(), 'ArrowRight')
+    await vi.waitFor(() => expect(tail().attributes('aria-label')).toMatch(/^Detocs, /), { timeout: 10_000 })
+    await press(tail(), 'Enter')
+    await untilLoaded(w, '2 of 100 rows')
+
+    // Tabbing away forgets the value reached, not the one picked.
+    await tail().trigger('blur')
+    expect(tail().attributes('aria-pressed')).toBe('true')
+    expect(tail().attributes('aria-label')).toBe('3 categories in the tail, 6 rows, 6 %, Detocs picked')
+
+    await press(tail(), 'Enter')
+
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
+    expect(tail().attributes('aria-pressed')).toBe('false')
+  })
 })
 
 /** Send a pointer event to the histogram of `column`, `x` px from its left edge. */
@@ -336,6 +359,20 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     await to.setValue('231')
     await untilLoaded(w, '11 of 250 rows')
     await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('231'), { timeout: 10_000 })
+  })
+
+  it.each([
+    ['To', 'below', '0'],
+    ['From', 'above', '300'],
+  ])('keeps no row when only %s is typed, %s every value', async (bound, _, typed) => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+
+    await summaryOf(w, 'id').find(`input[aria-label^="${bound}"]`).setValue(typed)
+
+    await vi.waitFor(() => expect(w.text()).toContain('0 of 250 rows'), { timeout: 10_000 })
   })
 
   it('clears a typed range with the column\'s clear control and with "Clear filters"', async () => {

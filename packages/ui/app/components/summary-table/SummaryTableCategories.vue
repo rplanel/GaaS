@@ -143,6 +143,13 @@ function readoutOf({ name, rows, share }: ReturnType<typeof describeSegment>) {
   return `${name}: ${rows}, ${share}`
 }
 
+const pickedText = computed(() => {
+  const pick = picked.value
+  if (!pick)
+    return undefined
+  return pick.segment === 'value' ? pick.value : pick.segment === 'unique' ? 'Unique values' : 'Empty'
+})
+
 /** The tail's value the keyboard has reached, by rank, and the value read there. */
 const tailStep = ref<{ rank: number, value?: TailValue }>()
 
@@ -157,13 +164,16 @@ function accessibleName(segment: CategorySegment & { index: number }) {
     return `${name}, ${rows}, ${share}, ${step.rank + 1} of ${segment.values.toLocaleString('en')} in the tail`
   }
   const { name, rows, share } = describeSegment(segment)
-  return `${name}, ${rows}, ${share}`
+  // The tail is pressed for one of its values: say which.
+  const pickedInTail = segment.segment === 'tail' && isPicked(segment) ? `, ${pickedText.value} picked` : ''
+  return `${name}, ${rows}, ${share}${pickedInTail}`
 }
 
 /** Read the tail's value of rank `rank` and show it, unless a newer readout came first. */
 async function stepTail(rank: number) {
   const read = ++reads
-  tailStep.value = { rank, value: tailStep.value?.value }
+  // Until it is read, no value is reached: Enter does not pick the one left.
+  tailStep.value = { rank }
   let tailValue: TailValue | undefined
   try {
     tailValue = await categories.tailValueRanked(rank)
@@ -264,20 +274,17 @@ function onKeydown(event: KeyboardEvent, segment: CategorySegment) {
     toggle({ segment: segment.segment })
   }
   else {
-    const reached = tailStep.value?.value
-    if (reached)
-      toggle({ segment: 'value', value: reached.value })
-    else
+    // While a value is being read, Enter waits for it rather than picking another.
+    const step = tailStep.value
+    if (step?.value)
+      toggle({ segment: 'value', value: step.value.value })
+    // A tail value is picked: Enter drops it, as on any picked segment.
+    else if (!step && isPicked(segment))
+      categories.pick(undefined)
+    else if (!step)
       void stepTail(0)
   }
 }
-
-const pickedText = computed(() => {
-  const pick = picked.value
-  if (!pick)
-    return undefined
-  return pick.segment === 'value' ? pick.value : pick.segment === 'unique' ? 'Unique values' : 'Empty'
-})
 </script>
 
 <template>
