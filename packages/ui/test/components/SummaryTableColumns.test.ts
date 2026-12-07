@@ -463,6 +463,39 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(emptyBar().attributes('data-picked')).toBeDefined(), { timeout: 15_000 })
     expect(brushRect().exists()).toBe(false)
     expect(rowCount(w)).toBe('1 of 5 rows')
+
+    // Shown again, it counts what the filters set while it was hidden leave:
+    // `np_b` leaves row 2 alone, whose 3 is in the first bin.
+    await emptyBar().trigger('click')
+    await untilRowCount(w, '5 rows')
+    const filteredHeights = () => summaryOf(w, 'hits').findAll('svg:not([data-segment]) [data-layer="filtered"] rect').map(rect => Number(rect.attributes('height')))
+    await vi.waitFor(() => expect(filteredHeights().filter(height => height > 0)).toHaveLength(4), { timeout: 15_000 })
+    await w.setProps({ columns: { hits: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'system', 'accession']), { timeout: 15_000 })
+    await untilSearched(w, 'np_b', '1 of 5 rows')
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => {
+      const heights = filteredHeights()
+      expect(heights[0]).toBeGreaterThan(0)
+      expect(heights.slice(1).every(height => height === 0)).toBe(true)
+    }, { timeout: 15_000 })
+  })
+
+  it('sends no query for the column summary of a hidden column', async () => {
+    const w = await mountTable({ source: columnsSource(['integer', 'text', 'integer', 'text']) })
+    await untilLoaded(w, '5 rows')
+    await w.setProps({ columns: { system: { hidden: true }, hits: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).toEqual(['id', 'accession']), { timeout: 15_000 })
+
+    const { coordinator } = usePageEngine()
+    const query = vi.spyOn(coordinator, 'query')
+    await untilSearched(w, 'np_b', '1 of 5 rows')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    // A column summary's query bins or segments its column: `SELECT CASE WHEN ("column" …`.
+    const summarised = new Set(query.mock.calls.map(([sql]) => /^SELECT CASE WHEN \(*"([^"]+)"/.exec(String(sql))?.[1]).filter(Boolean))
+    query.mockRestore()
+    // The drawn columns' summaries count what the search leaves; the hidden ones' wait.
+    expect([...summarised].sort()).toEqual(['accession', 'id'])
   })
 
   it('keeps a filter drawn on a column in the shared filter state while the column is hidden, until the table goes', async () => {
@@ -484,6 +517,24 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     w.unmount()
     wrapper = undefined
     await vi.waitFor(() => expect(thoerisClauses()).toHaveLength(0), { timeout: 15_000 })
+  })
+
+  it('draws the summary of the kind the configuration gives as it changes, dropping the old one\'s filter', async () => {
+    const w = await mountTable({ source: columnsSource(['integer', 'text', 'integer', 'text']) })
+    await untilLoaded(w, '5 rows')
+    expect(await summaryKind(w, 'hits')).toBe('histogram')
+    // The ∅ bar: row 3's NA.
+    await vi.waitFor(() => expect(summaryOf(w, 'hits').find('svg[data-segment="empty"]').exists()).toBe(true), { timeout: 15_000 })
+    await summaryOf(w, 'hits').find('svg[data-segment="empty"]').trigger('click')
+    await untilRowCount(w, '1 of 5 rows')
+
+    await w.setProps({ columns: { hits: { kind: 'categories' } } })
+    await vi.waitFor(() => expect(summaryOf(w, 'hits').attributes('data-summary')).toBe('categories'), { timeout: 15_000 })
+    await untilRowCount(w, '5 rows')
+
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => expect(summaryOf(w, 'hits').attributes('data-summary')).toBe('histogram'), { timeout: 15_000 })
+    expect(rowCount(w)).toBe('5 rows')
   })
 
   it('names a column by its title in its column summary\'s controls', async () => {
@@ -578,15 +629,20 @@ describe('sorting', { timeout: 30_000 }, () => {
     const cellsOf = (title: string) => bodyRows(w).map(cells => cells[columnTitles(w).indexOf(title)])
 
     for (const title of ['name', 'score']) {
+      // Sorted, the 5 values come in order and the last two cells are the
+      // empty ones (rows 2 and 3, which `name` and `score` share).
       await sortBy(w, title)
-      await vi.waitFor(() => expect(cellsOf(title).slice(0, 5)).not.toContain(''), { timeout: 15_000 })
-      expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')
-      await sortBy(w, title)
-      await vi.waitFor(() => expect(sortState(w, title)).toBe('descending'), { timeout: 15_000 })
       await vi.waitFor(() => {
-        expect(cellsOf(title).slice(0, 5)).not.toContain('')
-        expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')
+        const values = cellsOf(title).slice(0, 5)
+        expect(values).toEqual(values.toSorted((a, b) => Number(a) - Number(b) || (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)))
+        expect(cellsOf(title).slice(5).every(cell => cell === '' || cell === 'NaN')).toBe(true)
       }, { timeout: 15_000 })
+      expect(cellsOf(title).slice(0, 5)).not.toContain('')
+      expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')
+      // The 5 values, then the 2 empty cells: descending, the same 5 reversed.
+      const ascending = cellsOf(title).slice(0, 5)
+      await sortBy(w, title)
+      await vi.waitFor(() => expect(cellsOf(title).slice(0, 5)).toEqual(ascending.toReversed()), { timeout: 15_000 })
     }
   })
 

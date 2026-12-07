@@ -223,10 +223,18 @@ type ColumnSummary
     | { kind: 'categories', categories: ColumnCategories }
 
 function summaryOf(key: string, name: string, type: string): ColumnSummary {
+  const kind = kindOf(name, type)
   const made = summaries.get(key)
-  if (made)
+  if (made?.kind === kind)
     return made
-  const summary: ColumnSummary = kindOf(name, type) === 'numbers'
+  if (made) {
+    // The configuration changed the column's kind: its summary is made anew,
+    // and the old one goes with its filter, once this draw is done.
+    const old = made.kind === 'numbers' ? made.histogram : made.categories
+    old.pause()
+    void nextTick(() => old.destroy())
+  }
+  const summary: ColumnSummary = kind === 'numbers'
     ? { kind: 'numbers', histogram: connectColumnHistogram({ coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection }) }
     : { kind: 'categories', categories: connectColumnCategories({ engine, table: tableName.value!, column: name, type, selection }) }
   summaries.set(key, summary)
