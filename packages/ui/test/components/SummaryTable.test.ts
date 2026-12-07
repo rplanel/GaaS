@@ -11,6 +11,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import SummaryTableHistogram from '../../app/components/summary-table/SummaryTableHistogram.vue'
+import { connectColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
 
@@ -782,9 +783,8 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const { coordinator } = usePageEngine()
     await coordinator.exec('CREATE OR REPLACE TABLE histogram_of_nothing AS SELECT range AS id FROM range(10)')
     // A column the table lacks: reading its range fails.
-    wrapper = await mountSuspended(SummaryTableHistogram, {
-      props: { coordinator, table: 'histogram_of_nothing', column: 'missing', type: 'BIGINT', selection: Selection.crossfilter() },
-    })
+    const histogram = connectColumnHistogram({ coordinator, table: 'histogram_of_nothing', column: 'missing', type: 'BIGINT', selection: Selection.crossfilter() })
+    wrapper = await mountSuspended(SummaryTableHistogram, { props: { histogram, column: 'missing' } })
     const w = wrapper
     await vi.waitFor(() => expect(w.text()).toContain('No summary:'), { timeout: 10_000 })
     // The query sent once preparing failed counts nothing, and succeeds.
@@ -794,6 +794,7 @@ describe('column summaries', { timeout: 30_000 }, () => {
     expect(w.text()).toMatch(/No summary: .*missing/)
     w.unmount()
     wrapper = undefined
+    histogram.destroy()
     await coordinator.exec('DROP TABLE histogram_of_nothing')
     logged.mockRestore()
   })
@@ -803,9 +804,8 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const { coordinator } = usePageEngine()
     await coordinator.exec('CREATE OR REPLACE TABLE histogram_of_ten AS SELECT range AS id FROM range(10)')
     const selection = Selection.crossfilter()
-    wrapper = await mountSuspended(SummaryTableHistogram, {
-      props: { coordinator, table: 'histogram_of_ten', column: 'id', type: 'BIGINT', selection },
-    })
+    const histogram = connectColumnHistogram({ coordinator, table: 'histogram_of_ten', column: 'id', type: 'BIGINT', selection })
+    wrapper = await mountSuspended(SummaryTableHistogram, { props: { histogram, column: 'id' } })
     const w = wrapper
     await vi.waitFor(() => expect(w.findAll('[data-layer="filtered"] rect')).toHaveLength(10), { timeout: 10_000 })
     const source = {}
@@ -824,6 +824,7 @@ describe('column summaries', { timeout: 30_000 }, () => {
     expect(w.text()).not.toContain('Not filtered')
     w.unmount()
     wrapper = undefined
+    histogram.destroy()
     await coordinator.exec('DROP TABLE histogram_of_ten')
     logged.mockRestore()
   })

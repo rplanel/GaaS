@@ -6,6 +6,7 @@ import { and, column, count, float64, floor, isBetween, isNotNull, isNull, liter
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
+import { isFloatingType } from './columnTypes'
 import { errorText } from './errorText'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
@@ -17,16 +18,7 @@ export const HISTOGRAM_BINS = 18
  */
 export const HISTOGRAM_WIDTH = 200
 
-/** DuckDB's numeric types, as `DESCRIBE` names them. */
-const NUMERIC_TYPE = /^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|FLOAT|DOUBLE|REAL|DECIMAL\b.*)$/i
 const INTEGER_TYPE = /INT/i
-/** The floating-point types, whose columns can hold NaN and infinities. */
-const FLOATING_TYPE = /^(?:FLOAT|DOUBLE|REAL)$/i
-
-/** Whether a column of this DuckDB type is summarised as numbers. */
-export function isNumbersType(type: string) {
-  return NUMERIC_TYPE.test(type)
-}
 
 /**
  * The equal-width bins of a column: `count` bins of `step` from `start`. A
@@ -62,6 +54,11 @@ export interface ColumnHistogram {
   emptyFiltered: Ref<number>
   /** Whether the column is filtered on its empty rows. */
   emptyPicked: Ref<boolean>
+  /**
+   * The brushed range as drawn, in pixels from the chart's left edge: kept
+   * here, with the filter it drew, so a histogram drawn again draws it.
+   */
+  brush: Ref<[number, number] | undefined>
   /** Whether the column summary has drawn: its total is read. */
   ready: Ref<boolean>
   error: Readonly<Ref<Error | undefined>>
@@ -77,6 +74,10 @@ export interface ColumnHistogram {
    * summaries before the first move rather than on it.
    */
   activate: () => void
+  /** Stop querying while the histogram is not drawn; its filter stays. */
+  pause: () => void
+  /** Query again once the histogram is drawn, reading what changed while it was not. */
+  resume: () => void
   destroy: () => void
 }
 
@@ -142,14 +143,12 @@ export function connectColumnHistogram(params: {
   /** The column's DuckDB type, as `DESCRIBE` names it. */
   type: string
   selection: Selection
-  /** Called when the page clears every filter (`Selection.reset()`), this column's included. */
-  onReset?: () => void
 }): ColumnHistogram {
   const { coordinator, table, selection } = params
   const field = column(params.column)
   // NaN is no number: it counts as empty with NULL. An infinity is a value,
   // drawn in an end bin, though the bins span the finite values alone.
-  const floating = FLOATING_TYPE.test(params.type)
+  const floating = isFloatingType(params.type)
   const valued = floating ? and(isNotNull(field), sql`NOT isnan(${field})`) : isNotNull(field)
   const empty = floating ? or(isNull(field), sql`isnan(${field})`) : isNull(field)
   const bins = shallowRef<HistogramBins>()
@@ -158,6 +157,7 @@ export function connectColumnHistogram(params: {
   const emptyTotal = ref(0)
   const emptyFiltered = ref(0)
   const emptyPicked = ref(false)
+  const brush = ref<[number, number]>()
   const ready = ref(false)
   // A failed `prepare()` leaves no bins, so the queries after it succeed
   // with nothing to count: only a query's error is cleared by the next answer.
@@ -261,7 +261,7 @@ export function connectColumnHistogram(params: {
     /** Called by `Selection.reset()`, which clears every filter of the page. */
     reset() {
       ranged = false
-      params.onReset?.()
+      brush.value = undefined
     }
 
     override destroy() {
@@ -282,7 +282,7 @@ export function connectColumnHistogram(params: {
   const emptySource = {
     reset: () => {
       emptyPicked.value = false
-      params.onReset?.()
+      brush.value = undefined
     },
   }
 
@@ -331,6 +331,7 @@ export function connectColumnHistogram(params: {
     emptyTotal,
     emptyFiltered,
     emptyPicked,
+    brush,
     ready,
     error,
     filter: (range) => {
@@ -353,6 +354,15 @@ export function connectColumnHistogram(params: {
       const current = bins.value
       if (current)
         selection.activate(intervalClause([current.min, current.max]))
+    },
+    // A disabled Mosaic client answers no filter change, and queries once
+    // enabled again if one came meanwhile.
+    pause: () => {
+      client.enabled = false
+    },
+    resume: () => {
+      if (!client.destroyed)
+        client.enabled = true
     },
     destroy: () => {
       // Its clauses go with it, so no filter is left that nothing shows.

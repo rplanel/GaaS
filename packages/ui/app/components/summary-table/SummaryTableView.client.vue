@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
 import type { SelectionClause } from '@uwdata/mosaic-core'
-import type { SummaryTableRow, SummaryTableRows } from '../../composables/summaryTable/summaryTableRows'
-import type { SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
+import type { VNode } from 'vue'
+import type { ColumnCategories } from '../../composables/summaryTable/columnCategories'
+import type { ColumnHistogram } from '../../composables/summaryTable/columnHistogram'
+import type { SummaryTableRow, SummaryTableRows, SummaryTableSort } from '../../composables/summaryTable/summaryTableRows'
+import type { SummaryTableColumnConfig, SummaryTableColumnKind, SummaryTableColumns, SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
 import { clauseMatch, Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
-import { isNumbersType } from '../../composables/summaryTable/columnHistogram'
+import { connectColumnCategories } from '../../composables/summaryTable/columnCategories'
+import { connectColumnHistogram } from '../../composables/summaryTable/columnHistogram'
+import { isNumbersType } from '../../composables/summaryTable/columnTypes'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { searchPredicate, usePageEngine } from '../../composables/usePageEngine'
@@ -24,20 +29,30 @@ const props = withDefaults(defineProps<{
   source: SummaryTableSource
   /** The largest CSV or TSV source loaded, in bytes; a larger one is refused. */
   ceiling?: number
+  /** How each column is presented, by column name. */
+  columns?: SummaryTableColumns
+  /** The filter state shared with the page; the table makes its own when none is given. */
+  selection?: Selection
 }>(), { ceiling: SUMMARY_TABLE_CEILING })
 
 /** How long a signed URL lives: a Parquet source is read through it for as long as the table is open. */
 const SIGNED_URL_SECONDS = 60 * 60
 
+const UButton = resolveComponent('UButton')
+
 const supabase = useSupabaseClient()
 const engine = usePageEngine()
-const selection = Selection.crossfilter()
+// Read once: the column summaries and the rows are connected to it, so a
+// `selection` the parent swaps for another later is not followed.
+const selection = props.selection ?? Selection.crossfilter()
 
 /** Whether any filter narrows the rows. */
 const filtering = ref(false)
 function onFilterChange() {
   filtering.value = selection.clauses.some(clause => clause.predicate)
 }
+// A shared filter state may hold filters already.
+onFilterChange()
 selection.addEventListener('value', onFilterChange)
 onBeforeUnmount(() => selection.removeEventListener('value', onFilterChange))
 
@@ -90,18 +105,19 @@ watch(searchInput, (text) => {
   searchTimer = setTimeout(() => publishSearch(text), SEARCH_DEBOUNCE_MS)
 })
 
-/**
- * Empty the search box, and drop its filter with the table it searched.
- * The filter goes once the table's column summaries have unmounted: Vue
- * stops this component's watchers before it unmounts the headers, and a
- * filter dropped sooner would have them query a table being dropped.
- */
+/** Empty the search box, and drop its filter with the table it searched. */
 function dropSearch() {
   const published = searchPublished
   const column = searchColumn
   searchSource.reset()
   if (published && column)
-    void nextTick(() => selection.update(searchClause(column, '')))
+    selection.update(searchClause(column, ''))
+}
+
+/** The cell slots given (`<column>-cell`), passed through to `UTable`. */
+const slots = useSlots()
+function cellSlots() {
+  return Object.keys(slots).filter(name => name.endsWith('-cell'))
 }
 
 /** The loaded table's name in the page engine, once its rows are connected. */
@@ -111,21 +127,167 @@ const loadError = ref<string>()
 /** A CSV or TSV source above the ceiling: its size, and where to download it instead. */
 const refusal = ref<{ size: number, ceiling: number, downloadUrl: string }>()
 
-const columns = computed(() => tableRows.value?.columns.value ?? [])
+const loadedColumns = computed(() => tableRows.value?.columns.value ?? [])
 const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
 const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
 const searchable = computed(() => tableRows.value?.searchable.value ?? false)
 const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
 
-const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => columns.value.map(({ name, type }) => ({
+/**
+ * The columns drawn, as the columns configuration says: those with an
+ * `order` first, from the lowest up, then the others in table order, the
+ * hidden ones left out.
+ */
+const drawnColumns = computed(() => {
+  const config = props.columns ?? {}
+  const ordered = loadedColumns.value
+    .map((column, position) => ({ ...column, position, order: config[column.name]?.order }))
+    .filter(column => !config[column.name]?.hidden)
+  return ordered.sort((a, b) =>
+    a.order === undefined
+      ? (b.order === undefined ? a.position - b.position : 1)
+      : (b.order === undefined ? -1 : a.order - b.order || a.position - b.position))
+})
+
+/** The table of rows, whose root is the element that scrolls them. */
+const rowsTable = useTemplateRef<{ $el?: HTMLElement }>('rowsTable')
+
+/** How the rows are sorted, if they are: by one column at a time. */
+const sort = ref<SummaryTableSort>()
+
+/** How column `name` sorts the rows, in `aria-sort`'s words; the sort button says it in text, since `UTable` sets no attribute on a header cell. */
+function sortState(name: string) {
+  if (sort.value?.column !== name)
+    return 'none'
+  return sort.value.descending ? 'descending' : 'ascending'
+}
+
+const SORT_ICON = {
+  none: 'i-lucide-arrow-up-down',
+  ascending: 'i-lucide-arrow-up-narrow-wide',
+  descending: 'i-lucide-arrow-down-wide-narrow',
+} as const
+
+/** Sort by column `name` ascending, then descending, then not at all; another column starts again. */
+function cycleSort(name: string) {
+  const state = sortState(name)
+  sort.value = state === 'none'
+    ? { column: name, descending: false }
+    : state === 'ascending' ? { column: name, descending: true } : undefined
+  tableRows.value?.sortBy(sort.value)
+  // The rows start again from the first sorted one: so does the view of them.
+  const root = rowsTable.value?.$el
+  if (root)
+    root.scrollTop = 0
+}
+
+// A column the configuration hides, once drawn no more, sorts nothing.
+watch(drawnColumns, (drawn) => {
+  if (sort.value && !drawn.some(column => column.name === sort.value!.column)) {
+    sort.value = undefined
+    tableRows.value?.sortBy(undefined)
+  }
+})
+
+/**
+ * A column's kind: the one its DuckDB type gives, unless it is configured as
+ * categories. A column configured as numbers was cast at load, if its type
+ * could be.
+ */
+function kindOf(name: string, type: string): SummaryTableColumnKind {
+  return props.columns?.[name]?.kind !== 'categories' && isNumbersType(type) ? 'numbers' : 'categories'
+}
+
+/** The title column `name` is drawn and named by: the configured one, else its name. */
+function titleOf(name: string) {
+  return props.columns?.[name]?.title ?? name
+}
+
+/**
+ * Each column's header, made once per loaded table: `UTable` renders a header
+ * function as a component, so a new one each time the drawn columns change
+ * would mount every column summary again.
+ */
+const headers = new Map<string, () => VNode>()
+
+/**
+ * Each column's summary, made when its header is first drawn and kept until
+ * the table is dropped: hiding a column is presentation only, so its summary
+ * keeps its filter, and draws it again when the column is shown.
+ */
+const summaries = new Map<string, ColumnSummary>()
+
+type ColumnSummary
+  = | { kind: 'numbers', histogram: ColumnHistogram }
+    | { kind: 'categories', categories: ColumnCategories }
+
+function summaryOf(key: string, name: string, type: string): ColumnSummary {
+  const kind = kindOf(name, type)
+  const made = summaries.get(key)
+  if (made?.kind === kind)
+    return made
+  if (made) {
+    // The configuration changed the column's kind: its summary is made anew,
+    // and the old one goes with its filter, once this draw is done.
+    const old = made.kind === 'numbers' ? made.histogram : made.categories
+    old.pause()
+    void nextTick(() => old.destroy())
+  }
+  const summary: ColumnSummary = kind === 'numbers'
+    ? { kind: 'numbers', histogram: connectColumnHistogram({ coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection }) }
+    : { kind: 'categories', categories: connectColumnCategories({ engine, table: tableName.value!, column: name, type, selection }) }
+  summaries.set(key, summary)
+  return summary
+}
+
+/**
+ * Drop every column summary with its table, and the filters drawn on them.
+ * Every one stops before any filter goes, so that a filter going sends no
+ * query to the table being dropped.
+ */
+function dropSummaries() {
+  const connections = [...summaries.values()].map(summary => summary.kind === 'numbers' ? summary.histogram : summary.categories)
+  summaries.clear()
+  for (const connection of connections)
+    connection.pause()
+  for (const connection of connections)
+    connection.destroy()
+}
+
+function headerOf(name: string, type: string) {
+  const key = `${tableName.value}:${name}`
+  const made = headers.get(key)
+  if (made)
+    return made
+  const header = () => {
+    const summary = summaryOf(key, name, type)
+    return h('div', { class: 'flex flex-col gap-1' }, [
+      h(UButton, {
+        'color': 'neutral',
+        'variant': 'ghost',
+        'size': 'xs',
+        'class': '-mx-2 self-start font-semibold',
+        'trailingIcon': SORT_ICON[sortState(name)],
+        'data-sort': sortState(name),
+        'onClick': () => cycleSort(name),
+      }, () => [
+        h('span', titleOf(name)),
+        // The icon is not read out: a screen reader hears the sort in words.
+        sortState(name) === 'none' ? null : h('span', { class: 'sr-only' }, `, sorted ${sortState(name)}`),
+      ]),
+      summary.kind === 'numbers'
+        ? h(SummaryTableHistogram, { key: name, histogram: summary.histogram, column: name, title: titleOf(name) })
+        : h(SummaryTableCategories, { key: name, categories: summary.categories, column: name, title: titleOf(name) }),
+    ])
+  }
+  headers.set(key, header)
+  return header
+}
+
+const tableColumns = computed<TableColumn<SummaryTableRow>[]>(() => drawnColumns.value.map(({ name, type }) => ({
   id: name,
-  header: () => h('div', { class: 'flex flex-col gap-1' }, [
-    h('span', name),
-    isNumbersType(type)
-      ? h(SummaryTableHistogram, { key: name, coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection })
-      : h(SummaryTableCategories, { key: name, engine, table: tableName.value!, column: name, type, selection }),
-  ]),
+  header: headerOf(name, type),
   accessorFn: row => row[name],
   cell: ({ getValue }) => display(getValue()),
 })))
@@ -176,7 +338,7 @@ function formatOf(source: SummaryTableSource): SummaryTableFormat {
  * rows, unless the source changes or the table unmounts on the way
  * (`isCurrent`).
  */
-async function loadSource(name: string, source: SummaryTableSource, ceiling: number, isCurrent: () => boolean) {
+async function loadSource(name: string, { source, numbers, include, exclude }: LoadRequest, ceiling: number, isCurrent: () => boolean) {
   loadError.value = undefined
   refusal.value = undefined
   try {
@@ -207,15 +369,16 @@ async function loadSource(name: string, source: SummaryTableSource, ceiling: num
       return
     // Loads and drops of one name run in turn, so a load overtaken here is
     // dropped once done.
-    const loadedSearchColumn = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: true })
+    const loaded = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: { include, exclude }, numbers })
     if (!isCurrent())
       return
     tableName.value = name
-    searchColumn = loadedSearchColumn
+    searchColumn = loaded.searchColumn
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
       table: name,
       searchColumn,
+      rowColumn: loaded.rowColumn,
       selection,
     })
   }
@@ -227,31 +390,57 @@ async function loadSource(name: string, source: SummaryTableSource, ceiling: num
   }
 }
 
-// Watched by value: a parent that builds the source afresh on each render
-// does not reload the table. Each load is under a name of its own, dropped
-// when the source or the ceiling changes, the reader retries, or the table
-// unmounts.
-const sourceKey = computed(() => JSON.stringify(props.source))
+/**
+ * What a load reads: the source, the columns the configuration makes
+ * numbers, and those it adds to or takes out of the searched text columns.
+ */
+interface LoadRequest {
+  source: SummaryTableSource
+  numbers: string[]
+  include: string[]
+  exclude: string[]
+}
+
+/** The names of the columns whose configuration says `test`, in order. */
+function configured(test: (config: SummaryTableColumnConfig) => boolean) {
+  return Object.entries(props.columns ?? {}).filter(([, config]) => test(config)).map(([name]) => name).sort()
+}
+
+// Watched by value: a parent that builds the source or the columns
+// configuration afresh on each render does not reload the table. Each load
+// is under a name of its own, dropped when what it reads or the ceiling
+// changes, the reader retries, or the table unmounts.
+const loadKey = computed(() => JSON.stringify({
+  source: props.source,
+  numbers: configured(config => config.kind === 'numbers'),
+  include: configured(config => config.searchable === true),
+  // Hiding is presentation only: a hidden text column is still searched, so
+  // hiding or showing a column does not load the table again.
+  exclude: configured(config => config.searchable === false),
+} satisfies LoadRequest))
 /** Bumped by the reader's retry, which loads the source again from the start. */
 const attempt = ref(0)
-watch([sourceKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
+watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
   let current = true
   const name = engine.newTableName()
   onCleanup(() => {
     current = false
-    // Destroyed first, so that dropping the search sends no query to the
-    // table being dropped (the column summaries go with the headers).
+    // The rows and the column summaries first, so that dropping the search
+    // sends no query to the table being dropped.
     tableRows.value?.destroy()
+    dropSummaries()
     dropSearch()
     searchColumn = undefined
     tableRows.value = undefined
     tableName.value = undefined
+    headers.clear()
+    sort.value = undefined
     // A CSV table holds its whole file in the page's memory.
     engine.drop(name).catch((cause) => {
       log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(cause) })
     })
   })
-  void loadSource(name, JSON.parse(key) as SummaryTableSource, ceiling, () => current)
+  void loadSource(name, JSON.parse(key) as LoadRequest, ceiling, () => current)
 }, { immediate: true })
 
 /** The part of `UTable`'s virtualizer read here. */
@@ -312,11 +501,16 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
       </div>
       <UTable
         v-if="tableRows"
+        ref="rowsTable"
         :data="rows"
         :columns="tableColumns"
         :virtualize="{ onChange: onVirtualChange }"
         class="h-[60vh]"
-      />
+      >
+        <template v-for="slotName in cellSlots()" #[slotName]="slotProps">
+          <slot :name="slotName" v-bind="slotProps" />
+        </template>
+      </UTable>
     </template>
   </div>
 </template>

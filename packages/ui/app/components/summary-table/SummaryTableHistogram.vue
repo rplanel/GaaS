@@ -1,21 +1,22 @@
 <script setup lang="ts">
-import type { Coordinator, Selection } from '@uwdata/mosaic-core'
-import type { HistogramBins } from '../../composables/summaryTable/columnHistogram'
-import { connectColumnHistogram, HISTOGRAM_WIDTH } from '../../composables/summaryTable/columnHistogram'
+import type { ColumnHistogram, HistogramBins } from '../../composables/summaryTable/columnHistogram'
+import { HISTOGRAM_WIDTH } from '../../composables/summaryTable/columnHistogram'
 
 /**
  * The column summary of a column of numbers: a histogram of its total in
  * grey, under the rows the other columns' filters leave in colour. Brushing a
  * range filters the table to it; the brush moves when dragged from inside, is
  * resized from an edge, and a click outside it clears it.
+ *
+ * The histogram it draws is its table's (`connectColumnHistogram`), not its
+ * own: a column hidden and shown again draws the filter it kept.
  */
 const props = defineProps<{
-  coordinator: Coordinator
-  table: string
+  histogram: ColumnHistogram
+  /** The column's name in the table. */
   column: string
-  /** The column's DuckDB type. */
-  type: string
-  selection: Selection
+  /** The column's title, as its header draws it, which the labels name it by; its name by default. */
+  title?: string
 }>()
 
 /** The chart's size in SVG units: one unit is one pixel. */
@@ -27,21 +28,13 @@ const EDGE = 4
 /** The ∅ bar's width, beside the bins. */
 const EMPTY_WIDTH = 12
 
-/** The brushed range, in pixels from the chart's left edge. */
-const brush = ref<[number, number]>()
+const histogram = props.histogram
+// Not drawn, it sends no query; its table destroys it, filter and all.
+histogram.resume()
+onBeforeUnmount(() => histogram.pause())
 
-const histogram = connectColumnHistogram({
-  coordinator: props.coordinator,
-  table: props.table,
-  column: props.column,
-  type: props.type,
-  selection: props.selection,
-  // Every filter of the page is cleared: so is the brush drawn here.
-  onReset: () => {
-    brush.value = undefined
-  },
-})
-onBeforeUnmount(() => histogram.destroy())
+/** The brushed range, in pixels from the chart's left edge. */
+const brush = histogram.brush
 
 const bins = histogram.bins
 const error = histogram.error
@@ -308,7 +301,7 @@ function onPointerUp(event: PointerEvent) {
           color="neutral"
           variant="ghost"
           icon="i-lucide-x"
-          :aria-label="`Clear the filter on ${column}`"
+          :aria-label="`Clear the filter on ${title ?? column}`"
           @click="clear"
         />
       </template>

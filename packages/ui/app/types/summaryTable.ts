@@ -81,3 +81,50 @@ export interface SummaryTableSource {
   size?: number
   layout?: SummaryTableLayout
 }
+
+/**
+ * A column kind: a column of numbers is summarised by a histogram, a column
+ * of categories by its categories.
+ */
+export type SummaryTableColumnKind = 'numbers' | 'categories'
+
+/** How the developer presents one column of a summary table. */
+export interface SummaryTableColumnConfig {
+  /** The title drawn in its header; its name in the table by default. */
+  title?: string
+  /**
+   * Whether it is left out of the drawn columns. A hidden column is still
+   * loaded, a filter on it set in the shared filter state still narrows the
+   * rows, and the search box still searches it when it is searchable: give
+   * it `searchable: false` too to leave it out.
+   */
+  hidden?: boolean
+  /**
+   * Where it is drawn: columns with an `order` come first, from the lowest
+   * up, then the others in the table's order.
+   */
+  order?: number
+  /**
+   * Its kind, over the one its type gives (Galaxy's column type, a Parquet
+   * schema or CSV detection). A column of text or of true/false made
+   * `numbers` is read as numbers when the table is loaded: as whole numbers
+   * if every value that reads as a number is one, else as decimal numbers,
+   * and a cell that reads as no number is empty; a column of another type,
+   * such as dates, stays categories, with a warning logged. A column made `categories` keeps its
+   * type.
+   */
+  kind?: SummaryTableColumnKind
+  /**
+   * Whether the search box searches it, drawn or hidden. By default text
+   * columns are, and others are not; another column turned on is searched
+   * in DuckDB's text form of its values.
+   */
+  searchable?: boolean
+}
+
+/**
+ * The columns configuration of a summary table, by column name: the name the
+ * table gives the column (Galaxy's column name, the header row's title, or
+ * `c1`, `c2`, …). A column it does not name is drawn as the table has it.
+ */
+export type SummaryTableColumns = Record<string, SummaryTableColumnConfig>

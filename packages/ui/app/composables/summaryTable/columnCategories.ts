@@ -7,6 +7,7 @@ import { cast, column, count, isNull, literal, or, Query, sql } from '@uwdata/mo
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
+import { isTextType } from './columnTypes'
 import { errorText } from './errorText'
 
 /**
@@ -66,6 +67,10 @@ export interface ColumnCategories {
   pick: (pick: CategoryPick | undefined) => void
   /** The tail's value holding the tail's row `offset` (from 0), its values ordered by count. */
   tailValueAt: (offset: number) => Promise<TailValue | undefined>
+  /** Stop querying while the summary is not drawn; its filter stays. */
+  pause: () => void
+  /** Query again once the summary is drawn, reading what changed while it was not. */
+  resume: () => void
   destroy: () => void
 }
 
@@ -78,11 +83,6 @@ interface FlechetteTable {
 const TAIL = LABELLED_VALUES + 1
 const UNIQUE = LABELLED_VALUES + 2
 const EMPTY = -1
-
-/** Whether a column of this DuckDB type holds text: its empty string is empty too. */
-function isText(type: string) {
-  return /^VARCHAR$/i.test(type)
-}
 
 /**
  * The column summary of a column of categories, over the page's engine. The
@@ -105,8 +105,8 @@ export function connectColumnCategories(params: {
   // Every filter of this column is written over this one node: Mosaic
   // pre-aggregates the other summaries by it, and rewrites each filter of
   // this column to read the pre-aggregated column in its place.
-  const value: ExprNode = isText(params.type) ? field : cast(field, 'VARCHAR')
-  const empty: ExprNode = isText(params.type) ? or(isNull(value), sql`${value} = ''`) : isNull(value)
+  const value: ExprNode = isTextType(params.type) ? field : cast(field, 'VARCHAR')
+  const empty: ExprNode = isTextType(params.type) ? or(isNull(value), sql`${value} = ''`) : isNull(value)
 
   const segments = shallowRef<CategorySegment[]>([])
   const distinct = ref<number>()
@@ -287,6 +287,15 @@ export function connectColumnCategories(params: {
         { cache: false },
       ) as FlechetteTable
       return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }
+    },
+    // A disabled Mosaic client answers no filter change, and queries once
+    // enabled again if one came meanwhile.
+    pause: () => {
+      client.enabled = false
+    },
+    resume: () => {
+      if (!client.destroyed)
+        client.enabled = true
     },
     destroy: () => {
       // Its clause goes with it, so no filter is left that nothing shows.

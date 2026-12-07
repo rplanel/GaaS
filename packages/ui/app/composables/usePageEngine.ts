@@ -5,6 +5,7 @@ import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
 import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
 import { column, contains, isTableRef, literal, loadCSV, lower, walk } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
+import { isNumbersType, isTextType } from './summaryTable/columnTypes'
 import { errorText } from './summaryTable/errorText'
 
 /**
@@ -20,10 +21,19 @@ export interface EngineSource {
   /** How a CSV or TSV file is laid out, when its header row does not say it. */
   layout?: SummaryTableLayout
   /**
-   * Whether the table gets a search column over every text column, when it
-   * has one (`searchColumnName`).
+   * The columns of the table's search column (`SEARCH_COLUMN`), when it
+   * gets one: every text column, unless `exclude` names it, and every column
+   * `include` names, in DuckDB's text form. `{}` searches the text columns;
+   * with none, or none to search, the table gets no search column.
    */
-  search?: boolean
+  search?: SearchedColumns
+  /**
+   * Columns of text or of true/false to read as numbers: whole numbers when
+   * every value that reads as a number is one, else decimal numbers. A value
+   * that reads as no number is empty (NULL). A column of any other type, or
+   * that the table does not have, is left as it is.
+   */
+  numbers?: string[]
 }
 
 /**
@@ -31,9 +41,16 @@ export interface EngineSource {
  * row's text columns, joined by a separator taken out of every value first,
  * so no match can span two columns (`searchPredicate`). It is named
  * `SEARCH_COLUMN`, or that name with a `_2`, `_3`, … suffix when a column of
- * the file holds it (`searchColumnName`), and no summary shows it.
+ * the file holds it (`freeName`), and no summary shows it.
  */
 const SEARCH_COLUMN = '__gaas_search'
+
+/**
+ * The column that numbers a loaded table's rows in file order, from 0, so
+ * that rows tied by a sort keep one order from page to page. It is named
+ * like the search column (`freeName`), and no summary shows it.
+ */
+const ROW_COLUMN = '__gaas_row'
 
 /** What joins the columns of a search column: U+001F, the unit separator. */
 const SEARCH_SEPARATOR = '\u001F'
@@ -48,15 +65,33 @@ export function searchPredicate(searchColumn: string, text: string) {
   return contains(column(searchColumn), lower(literal(text.replaceAll(SEARCH_SEPARATOR, ''))))
 }
 
+/** The columns a search column holds beyond, or short of, every text column. */
+export interface SearchedColumns {
+  include?: string[]
+  exclude?: string[]
+}
+
+/** The columns `PageEngine.load` added to a table, besides the file's own. */
+export interface LoadedTable {
+  /** Its search column, when `EngineSource.search` gave it one. */
+  searchColumn?: string
+  /**
+   * Its row column, which numbers its rows in file order. A Parquet file
+   * holding a column named `file_row_number` gets none: that column hides the
+   * row number DuckDB reads Parquet rows by.
+   */
+  rowColumn?: string
+}
+
 export interface PageEngine {
   coordinator: Coordinator
   /**
    * Load a file into the table `name`, replacing any table of that name, and
-   * answer the name of its search column, when `source.search` gave it one.
-   * Parquet is attached in place and read over HTTP range requests; CSV and
-   * TSV are downloaded whole, then loaded.
+   * answer the columns it added: the search column, when `source.search` gave
+   * it one, and the row column. Parquet is attached in place and read over
+   * HTTP range requests; CSV and TSV are downloaded whole, then loaded.
    */
-  load: (name: string, source: EngineSource) => Promise<string | undefined>
+  load: (name: string, source: EngineSource) => Promise<LoadedTable>
   /**
    * Drop the table `name`, the file behind it and the tables Mosaic
    * pre-aggregated over it, if loaded.
@@ -85,6 +120,9 @@ export interface PageEngineOptions {
 }
 
 let engine: PageEngine | undefined
+
+/** The DuckDB types a column made numbers (`EngineSource.numbers`) is cast from. */
+const CASTS_TO_NUMBERS = /^(?:VARCHAR|BOOLEAN)$/i
 
 /** A name DuckDB takes unquoted, so it can go into SQL as it is. */
 const TABLE_NAME = /^[a-z_]\w*$/i
@@ -196,7 +234,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     coordinator.manager.cache().clear()
   }
 
-  async function loadNow(name: string, source: EngineSource) {
+  async function loadNow(name: string, source: EngineSource): Promise<LoadedTable> {
     if (!TABLE_NAME.test(name))
       throw new Error(`Not a table name: ${name}`)
     await dropNow(name)
@@ -205,12 +243,18 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     if (source.format === 'parquet') {
       await duckdb.registerFileURL(file, source.url, DuckDBDataProtocol.HTTP, false)
       loaded.set(name, { kind: 'VIEW', file })
-      // A view: the file is read in place, so its search column is computed
-      // as it is read rather than stored.
-      const read = `read_parquet(${sqlString(file)})`
-      const search = source.search ? await searchExpression(read) : undefined
+      // A view: the file is read in place, so its numbers, its search column
+      // and its row column are computed as it is read rather than stored.
+      // `file_row_number` is the row's position in the file, which DuckDB
+      // reads off any Parquet file unless the file has a column of that name.
+      const parquet = `read_parquet(${sqlString(file)})`
+      const names = (await describeColumns(parquet)).map(column => column.name)
+      const rowColumn = names.some(column => column.toLowerCase() === 'file_row_number') ? undefined : freeName(ROW_COLUMN, names)
+      const numbered = rowColumn ? `(SELECT *, file_row_number AS ${sqlIdentifier(rowColumn)} FROM ${parquet})` : parquet
+      const read = await asNumbers(numbered, source.numbers)
+      const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
       await coordinator.exec(`CREATE VIEW ${name} AS ${selectAll(read, search)}`)
-      return search?.column
+      return { searchColumn: search?.column, rowColumn }
     }
     const response = await fetch(source.url)
     if (!response.ok)
@@ -225,40 +269,90 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       await loadLaidOut(name, file, delim, rows, source.layout)
     else
       await coordinator.exec(loadCSV(name, file, { delim }))
-    return source.search ? await addSearchColumn(name) : undefined
+    // One rewrite of the table adds its row column, reads its numbers and
+    // adds its search column. A table's `rowid` follows the order its rows
+    // were inserted in, which is the file's: DuckDB keeps it by default. A
+    // column of the file named `rowid` hides it, so it is renamed out of the
+    // way for the rewrite, which gives it its name back.
+    const names = (await describeColumns(name)).map(column => column.name)
+    const rowColumn = freeName(ROW_COLUMN, names)
+    const ownRowid = names.find(column => column.toLowerCase() === 'rowid')
+    let all = '*'
+    if (ownRowid) {
+      const aside = freeName(`${ROW_COLUMN}_rowid`, [...names, rowColumn])
+      await coordinator.exec(`ALTER TABLE ${name} RENAME COLUMN ${sqlIdentifier(ownRowid)} TO ${sqlIdentifier(aside)}`)
+      all = `* RENAME (${sqlIdentifier(aside)} AS ${sqlIdentifier(ownRowid)})`
+    }
+    const read = await asNumbers(`(SELECT ${all}, rowid AS ${sqlIdentifier(rowColumn)} FROM ${name})`, source.numbers)
+    const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
+    await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(read, search)}`)
+    return { searchColumn: search?.column, rowColumn }
   }
 
   /**
    * The search column of `from`, a table or a table function: its name and
-   * its SQL over the text columns of `from`, or nothing when it has none.
+   * its SQL over the searched columns of `from`, or nothing when it has none.
+   * Its row column `rowColumn` is never searched.
    */
-  async function searchExpression(from: string): Promise<SearchColumn | undefined> {
-    // Uncached: Mosaic caches an answer by its SQL text, and a table name
-    // can hold another table by the time it is asked again.
-    const described = await coordinator.query(`DESCRIBE SELECT * FROM ${from}`, { cache: false })
-    const columns = (described.toArray() as { column_name: unknown, column_type: unknown }[])
-      .map(column => ({ name: String(column.column_name), type: column.column_type }))
+  async function searchExpression(from: string, { include = [], exclude = [] }: SearchedColumns, rowColumn?: string): Promise<SearchColumn | undefined> {
+    const columns = await describeColumns(from)
     const texts = columns
-      .filter(column => column.type === 'VARCHAR')
-      .map(column => sqlIdentifier(column.name))
+      .filter(column => column.name !== rowColumn)
+      .filter(column => include.includes(column.name) || (isTextType(column.type) && !exclude.includes(column.name)))
+      .map(column => isTextType(column.type) ? sqlIdentifier(column.name) : `CAST(${sqlIdentifier(column.name)} AS VARCHAR)`)
     if (texts.length === 0)
       return undefined
     const separator = `chr(${SEARCH_SEPARATOR.charCodeAt(0)})`
     return {
-      column: searchColumnName(columns.map(column => column.name)),
+      column: freeName(SEARCH_COLUMN, columns.map(column => column.name)),
       sql: `lower(concat_ws(${separator}, ${texts.map(text => `replace(${text}, ${separator}, '')`).join(', ')}))`,
     }
   }
 
+  /** The columns of `from`, a table or a table function, with their DuckDB types. */
+  async function describeColumns(from: string) {
+    // Uncached: Mosaic caches an answer by its SQL text, and a table name
+    // can hold another table by the time it is asked again.
+    const described = await coordinator.query(`DESCRIBE SELECT * FROM ${from}`, { cache: false })
+    return (described.toArray() as { column_name: unknown, column_type: unknown }[])
+      .map(column => ({ name: String(column.column_name), type: String(column.column_type) }))
+  }
+
   /**
-   * Store a search column in the loaded table `name`, if it has a text
-   * column, and answer its name.
+   * `from`, a table or a table function, with the columns `names` read as
+   * numbers (`EngineSource.numbers`): a subquery over it, or `from` itself
+   * when no column of `names` is to be cast.
    */
-  async function addSearchColumn(name: string) {
-    const search = await searchExpression(name)
-    if (search)
-      await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(name, search)}`)
-    return search?.column
+  async function asNumbers(from: string, names: string[] = []): Promise<string> {
+    if (names.length === 0)
+      return from
+    const types = new Map((await describeColumns(from)).map(column => [column.name, column.type]))
+    // Only text and true/false: DuckDB refuses to cast a date or a list to a
+    // number, and a column of numbers is one already.
+    const cast = [...new Set(names)].filter(name => CASTS_TO_NUMBERS.test(types.get(name) ?? ''))
+    // A column of numbers already is one; any other (a date, a list) stays
+    // categories (#298), which the developer is told.
+    for (const name of new Set(names)) {
+      const type = types.get(name)
+      if (!cast.includes(name) && (type === undefined || !isNumbersType(type)))
+        log.warn({ action: 'summary_table:numbers_ignored', tag: 'usePageEngine', column: name, type: type ?? 'no such column' })
+    }
+    if (cast.length === 0)
+      return from
+    // A value reads as a number when it reads as a DOUBLE, and is whole when
+    // it reads as the same number as a BIGINT: DuckDB rounds `3.5` to the
+    // BIGINT 4, reads `1e20` as no BIGINT, and `0x10` as the BIGINT 16 but as
+    // no DOUBLE, so as no number.
+    const asDouble = (name: string) => `TRY_CAST(${sqlIdentifier(name)} AS DOUBLE)`
+    const asBigint = (name: string) => `TRY_CAST(${sqlIdentifier(name)} AS BIGINT)`
+    const whole = cast.map(name =>
+      `coalesce(bool_and(${asDouble(name)} IS NULL OR coalesce(${asBigint(name)} = ${asDouble(name)}, false)), true) AS ${sqlIdentifier(name)}`)
+    const answer = await coordinator.query(`SELECT ${whole.join(', ')} FROM ${from}`, { cache: false })
+    const isWhole = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
+    const replaced = cast.map(name => `${isWhole[name]
+      ? `CASE WHEN ${asDouble(name)} IS NOT NULL THEN ${asBigint(name)} END`
+      : asDouble(name)} AS ${sqlIdentifier(name)}`)
+    return `(SELECT * REPLACE (${replaced.join(', ')}) FROM ${from})`
   }
 
   /**
@@ -624,16 +718,17 @@ interface SearchColumn {
 }
 
 /**
- * The name of the search column of a table whose columns are `names`:
- * `SEARCH_COLUMN`, or it with a `_2`, `_3`, … suffix, the first that names
- * none of them. Names are compared ignoring case, as DuckDB compares them: a
- * name it took for a column's would have it rename the search column.
+ * The name of a column added to a table whose columns are `names` (the
+ * search column, the row column): `base`, or it with a `_2`, `_3`, … suffix,
+ * the first that names none of them. Names are compared ignoring case, as
+ * DuckDB compares them: a name it took for a column's would have it rename
+ * the added column.
  */
-function searchColumnName(names: string[]) {
+function freeName(base: string, names: string[]) {
   const taken = new Set(names.map(name => name.toLowerCase()))
-  let name = SEARCH_COLUMN
+  let name = base
   for (let n = 2; taken.has(name); n++)
-    name = `${SEARCH_COLUMN}_${n}`
+    name = `${base}_${n}`
   return name
 }
 
