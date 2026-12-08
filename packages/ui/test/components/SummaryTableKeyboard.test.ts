@@ -297,6 +297,11 @@ function rangeInputs(w: VueWrapper, column: string) {
   }
 }
 
+/** The rows the bins of `column` count under the filters of the other columns, read from their names. */
+function keptByBins(w: VueWrapper, column: string) {
+  return summaryOf(w, column).find('svg').findAll('[data-layer="total"] rect').map(rect => Number(/, (\d+) of \d+ rows/.exec(rect.attributes('aria-label') ?? '')?.[1] ?? Number.NaN)).reduce((sum, rows) => sum + rows, 0)
+}
+
 async function openRange(w: VueWrapper, column: string) {
   const control = summaryOf(w, column).find('button[aria-label^="Filter range"]')
   expect(control.attributes('aria-expanded')).toBe('false')
@@ -306,7 +311,7 @@ async function openRange(w: VueWrapper, column: string) {
 }
 
 describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
-  it('filters to the range typed as the brush over it does, and draws that brush', async () => {
+  it('filters to the range typed exactly, draws the brush over it, and shows what a brush keeps', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w, '250 rows')
     await untilHistogram(w, 'id')
@@ -315,11 +320,12 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     expect(from.attributes('aria-label')).toBe('From, the lowest id kept')
     expect(to.attributes('aria-label')).toBe('To, the highest id kept')
 
-    // A brush over 100 to 150 px keeps ids 127 to 191, and shows its bounds.
+    // A brush over 100 to 150 px keeps ids 127 to 191: pixel 150 holds 190
+    // and 191. The inputs show the ids it keeps.
     await drag(w, 'id', 100, 150)
     await untilLoaded(w, '65 of 250 rows')
     expect(from.element.value).toBe('127')
-    expect(to.element.value).toBe('190')
+    expect(to.element.value).toBe('191')
 
     // Clearing the brush clears the inputs.
     await point(w, 'id', 'pointerdown', 20)
@@ -328,16 +334,29 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     expect(from.element.value).toBe('')
     expect(to.element.value).toBe('')
 
-    // Typing the same bounds keeps the same rows, and draws the same brush.
+    // Typed bounds keep exactly the ids typed, though 191 shares 190's pixel;
+    // the other summaries count the same rows, not their pixels'.
     await from.setValue('127')
     await to.setValue('190')
-    await untilLoaded(w, '65 of 250 rows')
+    await untilLoaded(w, '64 of 250 rows')
     await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('127'), { timeout: 10_000 })
+    await vi.waitFor(() => expect(keptByBins(w, 'score')).toBe(64), { timeout: 10_000 })
     const drawn = brushOf(w, 'id')!
     // From 127 to the end of 190, which is drawn from 190 to 191.
     expect(drawn[0]).toBeCloseTo(100, 0)
     expect(drawn[1]).toBeGreaterThan(150)
     expect(drawn[1]).toBeLessThan(151)
+
+    // The bounds a brush showed keep, typed, the rows it kept.
+    await to.setValue('191')
+    await untilLoaded(w, '65 of 250 rows')
+
+    // A brush elsewhere replaces typed bounds: left with it, they keep no row.
+    await drag(w, 'id', 20, 60)
+    await vi.waitFor(() => expect(from.element.value).not.toBe('127'), { timeout: 10_000 })
+    const brushed = Number(to.element.value) - Number(from.element.value) + 1
+    await untilLoaded(w, `${brushed} of 250 rows`)
+    await vi.waitFor(() => expect(keptByBins(w, 'score')).toBe(brushed), { timeout: 10_000 })
 
     // Clearing the inputs clears the brush and the filter.
     await from.setValue('')
@@ -359,6 +378,22 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     await to.setValue('231')
     await untilLoaded(w, '11 of 250 rows')
     await vi.waitFor(() => expect(bodyRows(w)[0]?.[0]).toBe('231'), { timeout: 10_000 })
+  })
+
+  it('keeps a decimal just past a typed bound out, though it shares the bound\'s pixel', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'score')
+    await openRange(w, 'score')
+    const { from, to } = rangeInputs(w, 'score')
+
+    await from.setValue('7.3')
+    await to.setValue('14.6')
+    await untilLoaded(w, '20 of 250 rows')
+    // 14.6 and 14.7 are in 14.5's pixel; a brush to it would keep them.
+    await to.setValue('14.5')
+    await untilLoaded(w, '19 of 250 rows')
+    await vi.waitFor(() => expect(keptByBins(w, 'id')).toBe(19), { timeout: 10_000 })
   })
 
   it.each([

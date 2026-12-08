@@ -171,6 +171,29 @@ function brushedValues(from: number, to: number): [number, number] {
   return [valueAt(from), valueAt(to)]
 }
 
+/**
+ * The lowest and highest values a brush over `values` keeps. Its clause keeps
+ * every value in the pixels it covers, as the clause computes them, so a
+ * pixel holding more than one integer keeps them all.
+ */
+function keptValues(values: [number, number]): [number, number] {
+  const current = bins.value!
+  const scale = WIDTH / (current.count * current.step)
+  const pixel = (value: number) => Math.floor(scale * (value - current.start))
+  const [first, last] = values.map(pixel) as [number, number]
+  if (current.min === current.max)
+    return values
+  if (!current.integers)
+    return [Math.max(current.min, valueAt(first)), Math.min(current.max, valueAt(last + 1))]
+  let low = Math.ceil(valueAt(first))
+  while (pixel(low) < first) low++
+  while (pixel(low - 1) >= first) low--
+  let high = Math.floor(valueAt(last + 1))
+  while (pixel(high) > last) high--
+  while (pixel(high + 1) <= last) high++
+  return [Math.max(low, current.min), Math.min(high, current.max)]
+}
+
 /** Whether the "Filter range" inputs are open. */
 const rangeOpen = ref(false)
 const rangeId = useId()
@@ -182,9 +205,11 @@ function publish() {
   const range = brush.value
   const values = range && range[1] > range[0] ? brushedValues(range[0], range[1]) : null
   histogram.filter(values)
-  // The range inputs show what the brush keeps.
-  fromText.value = values ? inputText(values[0]) : ''
-  toText.value = values ? inputText(values[1]) : ''
+  // The range inputs show what the brush keeps, so that typed they keep the
+  // same rows: exactly for integers, to the inputs' rounding for decimals.
+  const kept = values && keptValues(values)
+  fromText.value = kept ? inputText(kept[0]) : ''
+  toText.value = kept ? inputText(kept[1]) : ''
 }
 
 // A brush cleared, by a click, a control or the page, clears the inputs too.
@@ -219,8 +244,8 @@ function boundOf(text: string) {
 }
 
 /**
- * Filter to the range typed, as a brush over it would, and draw that brush.
- * An empty bound leaves its end open; both empty clear the filter.
+ * Filter to the range typed, exactly, and draw the brush over the pixels it
+ * covers. An empty bound leaves its end open; both empty clear the filter.
  */
 function onRangeInput(end: 'from' | 'to', text: string | number) {
   ;(end === 'from' ? fromText : toText).value = String(text)
@@ -231,19 +256,19 @@ function onRangeInput(end: 'from' | 'to', text: string | number) {
   const high = boundOf(toText.value)
   if (low === undefined && high === undefined) {
     brush.value = undefined
-    histogram.filter(null)
+    histogram.filterBetween(undefined, undefined)
     return
   }
   // Bounds typed in either order are one range. An open end is not sorted:
-  // a bound typed past every value keeps no row, as no brush can.
-  const domainEnd = current.start + current.count * current.step
-  const bounds: [number, number] = low !== undefined && high !== undefined
-    ? [Math.min(low, high), Math.max(low, high)]
-    : [low ?? current.start, high ?? domainEnd]
+  // a bound typed past every value keeps no row.
+  const [from, to] = low !== undefined && high !== undefined && low > high ? [high, low] : [low, high]
+  histogram.filterBetween(from, to)
+  const left = pixelOf(from ?? current.start)
   // An integer v is drawn from v to v + 1: the brush covers it, and no more.
-  const right = current.integers && high !== undefined ? pixelOf(bounds[1] + 1) - 0.01 : pixelOf(bounds[1])
-  brush.value = [pixelOf(bounds[0]), Math.max(pixelOf(bounds[0]), right)]
-  histogram.filter(bounds)
+  const right = to === undefined
+    ? WIDTH
+    : current.integers ? pixelOf(to + 1) - 0.01 : pixelOf(to)
+  brush.value = [left, Math.max(left, right)]
 }
 
 // A brush is likely next: have Mosaic pre-aggregate now, not on its first move.
