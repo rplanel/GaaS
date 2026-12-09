@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
@@ -146,6 +147,7 @@ async function untilLoaded(w: VueWrapper, rowCount: string) {
 
 describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
   it('reads columns of numbers and categories, titled by Galaxy\'s column names', async () => {
+    const warn = vi.spyOn(log, 'warn')
     const w = await mountDataset(dataset('hits.tabular', {
       column_types: ['int', 'float', 'str'],
       column_names: ['hits', 'score', 'accession'],
@@ -164,6 +166,9 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
       ['40', '0.125', ''],
     ])
     expect(downloads).toEqual([signedUrl('owner/0b5e/hits.tabular')])
+    // Galaxy's names and types fit the file: nothing is wrong to report.
+    expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:metadata_mismatch' }))
+    warn.mockRestore()
   })
 
   it('titles the columns from the file\'s # header line, which is not a row', async () => {
@@ -316,6 +321,29 @@ describe('comment lines', { timeout: 30_000 }, () => {
 
     expect(titles(w)).toEqual(['candidate_id', 'replicon', 'hit_pos', 'reasons'])
     expect(bodyRows(w)[0]).toEqual(['UserReplicon_cfPICI_1', 'UserReplicon', '248', 'quorum not reached: 1'])
+  })
+
+  // #295: Galaxy typed the columns off the file's second line, a comment, so
+  // it gave one type for four columns. Its names are not used anyway.
+  it('types a tsv dataset\'s columns from their cells when Galaxy\'s types do not fit them, and logs it', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('rejected_candidates.tsv', {
+      extension: 'tsv',
+      column_names: ['# macsyfinder 2.0'],
+      column_types: ['str'],
+    }))
+    await untilLoaded(w, '3 rows')
+
+    await vi.waitFor(() => expect(w.findAll('thead th').map(th => th.find('figure').attributes('data-summary'))).toEqual(['categories', 'categories', 'histogram', 'categories']), { timeout: 15_000 })
+    const mismatches = warn.mock.calls.map(([event]) => event).filter(event => (event as { action?: string }).action === 'summary_table:metadata_mismatch')
+    expect(mismatches).toEqual([expect.objectContaining({
+      bucket: 'analysis_files',
+      path: 'owner/0b5e/rejected_candidates.tsv',
+      field: 'types',
+      given: 1,
+      read: 4,
+    })])
+    warn.mockRestore()
   })
 
   // R26: the file's only `#` line is a note of one field, and the header row
@@ -745,5 +773,44 @@ describe('the CSV/TSV ceiling', { timeout: 30_000 }, () => {
     await untilLoaded(w, '250 rows')
 
     expect(storageCalls).not.toContain('info analysis_files/owner/0b5e/systems.parquet')
+  })
+})
+
+// #295: Galaxy's names and types are checked against the columns read. The
+// analysis 543 case, where its types do not fit, is under `comment lines`.
+describe('galaxy column metadata checked against the file', { timeout: 30_000 }, () => {
+  const summaries = (w: VueWrapper) => w.findAll('thead th').map(th => th.find('figure').attributes('data-summary'))
+  const mismatchesLogged = (warn: { mock: { calls: unknown[][] } }) => warn.mock.calls
+    .map(([event]) => event)
+    .filter(event => (event as { action?: string }).action === 'summary_table:metadata_mismatch')
+
+  // Galaxy sends `[]` for a tabular dataset with no types or names set: that
+  // is no metadata, not metadata for no column.
+  it('reads every column as text and logs nothing when Galaxy sends no types or names', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('systems_bare.tabular', { column_types: [], column_names: [] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2'])
+    await vi.waitFor(() => expect(summaries(w)).toEqual(['categories', 'categories']), { timeout: 15_000 })
+    expect(mismatchesLogged(warn)).toEqual([])
+    warn.mockRestore()
+  })
+
+  it('titles no column from Galaxy\'s names when they do not fit the columns, keeps its types, and logs it', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('systems_bare.tabular', { column_types: ['str', 'int'], column_names: ['system'] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2'])
+    await vi.waitFor(() => expect(summaries(w)).toEqual(['categories', 'histogram']), { timeout: 15_000 })
+    expect(mismatchesLogged(warn)).toEqual([expect.objectContaining({
+      bucket: 'analysis_files',
+      path: 'owner/0b5e/systems_bare.tabular',
+      field: 'titles',
+      given: 1,
+      read: 2,
+    })])
+    warn.mockRestore()
   })
 })

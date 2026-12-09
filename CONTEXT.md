@@ -153,7 +153,7 @@ One interval of a column summary's histogram, sized from the column's own values
 _Avoid_: Bucket, bar (in anything a user reads)
 
 **Column kind**:
-How a column of a summary table is summarised: as *numbers*, drawn as a histogram, or as *categories*, drawn as one segmented bar. For a Galaxy dataset it follows the column's Galaxy type, which the developer of a results view can override; the type is where a kind comes from, not the kind itself.
+How a column of a summary table is summarised: as *numbers*, drawn as a histogram, or as *categories*, drawn as one segmented bar. For a Galaxy dataset it follows the column's Galaxy type or, when Galaxy's types are not one per column of the dataset, what the column's cells hold; the developer of a results view can override it. The type is where a kind comes from, not the kind itself.
 _Avoid_: Type, dtype
 
 **Empty**:

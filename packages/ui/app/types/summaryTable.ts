@@ -60,9 +60,18 @@ export interface SummaryTableLayout {
    * With none, every line that is not a comment is a row.
    */
   headerRow?: 'first' | 'comment-or-first'
-  /** The title of each column, by position. */
+  /**
+   * The title of each column, by position. Titles that are not one per
+   * column of the file are wrong about it, and none is used (#295).
+   */
   titles?: string[]
-  /** The type of each column, by position; a column with none is text. */
+  /**
+   * The type of each column, by position; a column with none is text. Types
+   * that are not one per column of the file are wrong about it: none is
+   * used, and each column's type is read from its cells instead, `integer`
+   * when its cells all read as whole numbers, `decimal` when they all read
+   * as numbers, else `text`, empty cells aside (#295).
+   */
   types?: SummaryTableColumnType[]
 }
 
