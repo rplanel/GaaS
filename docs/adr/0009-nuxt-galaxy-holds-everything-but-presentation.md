@@ -51,7 +51,7 @@ We decided that **the line between the two packages is presentation**:
     - file-type icons;
     - step kinds;
     - anything that names a Nuxt UI colour.
-- **Two parts of `@gaas/ui` stay whole, outside the line.** They are the wiki (ADR 0008) and the Meilisearch, Mosaic and plot toolkit, which only downstream apps use. Neither is part of what a swap has to replace. [2026-12-09: #290 removed the Meilisearch and Mosaic prototypes. The part that now sits outside the line beside the wiki is the summary table (ADR 0011).]
+- **Two parts of `@gaas/ui` stay whole, outside the line.** They are the wiki (ADR 0008) and the Meilisearch, Mosaic and plot toolkit, which only downstream apps use. Neither is part of what a swap has to replace. [2026-12-09: #290 removed the Meilisearch and Mosaic prototypes, so only the wiki stays outside the line. The summary table, which replaced them, is inside it: results views mount it, and its engine lives in `@gaas/ui` (ADR 0011).]
 - **An app built on `nuxt-galaxy` alone gets `@nuxtjs/supabase`'s own redirect defaults.** Nuxt concatenates a module dependency's array defaults, so as long as `nuxt-galaxy` set the four public pages, no app could remove them. An app on `@gaas/ui` keeps `@gaas/ui`'s redirects and can add pages of its own.
 - **`@gaas/ui`'s agent instructions carry the rule for new code**, and code review checks it.
 - **No new glossary term.** "The Nuxt module" and "the UI layer" stay the names.
