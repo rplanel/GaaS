@@ -775,3 +775,42 @@ describe('the CSV/TSV ceiling', { timeout: 30_000 }, () => {
     expect(storageCalls).not.toContain('info analysis_files/owner/0b5e/systems.parquet')
   })
 })
+
+// #295: Galaxy's names and types are checked against the columns read. The
+// analysis 543 case, where its types do not fit, is under `comment lines`.
+describe('galaxy column metadata checked against the file', { timeout: 30_000 }, () => {
+  const summaries = (w: VueWrapper) => w.findAll('thead th').map(th => th.find('figure').attributes('data-summary'))
+  const mismatchesLogged = (warn: { mock: { calls: unknown[][] } }) => warn.mock.calls
+    .map(([event]) => event)
+    .filter(event => (event as { action?: string }).action === 'summary_table:metadata_mismatch')
+
+  // Galaxy sends `[]` for a tabular dataset with no types or names set: that
+  // is no metadata, not metadata for no column.
+  it('reads every column as text and logs nothing when Galaxy sends no types or names', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('systems_bare.tabular', { column_types: [], column_names: [] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2'])
+    await vi.waitFor(() => expect(summaries(w)).toEqual(['categories', 'categories']), { timeout: 15_000 })
+    expect(mismatchesLogged(warn)).toEqual([])
+    warn.mockRestore()
+  })
+
+  it('titles no column from Galaxy\'s names when they do not fit the columns, keeps its types, and logs it', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('systems_bare.tabular', { column_types: ['str', 'int'], column_names: ['system'] }))
+    await untilLoaded(w, '2 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2'])
+    await vi.waitFor(() => expect(summaries(w)).toEqual(['categories', 'histogram']), { timeout: 15_000 })
+    expect(mismatchesLogged(warn)).toEqual([expect.objectContaining({
+      bucket: 'analysis_files',
+      path: 'owner/0b5e/systems_bare.tabular',
+      field: 'titles',
+      given: 1,
+      read: 2,
+    })])
+    warn.mockRestore()
+  })
+})

@@ -75,6 +75,21 @@ describe('a layout whose types do not fit the file', { timeout: 30_000 }, () => 
     // numbers makes the column text, as does having nothing but blanks.
     expect(await columnsOf(name)).toEqual([['c1', 'BIGINT'], ['c2', 'VARCHAR'], ['c3', 'VARCHAR'], ['c4', 'VARCHAR']])
   })
+
+  // As Python's `float()` reads them, which Galaxy's own guess uses: numbers,
+  // and none of them whole, as `1e20` is past the whole numbers DuckDB holds.
+  it('reads infinities, NaN and numbers past the whole range as decimal numbers', async () => {
+    const { name } = await loadTsv('a\t1\nb\tinf\nc\t-inf\nd\tnan\ne\t1e20\n', { types: ['text'] })
+
+    expect(await columnsOf(name)).toEqual([['c1', 'VARCHAR'], ['c2', 'DOUBLE']])
+  })
+
+  it('keeps a header row\'s columns as text in a file with no row', async () => {
+    const { name, loaded } = await loadTsv('gene\tcount\n', { headerRow: 'first', titles: ['gene', 'count', 'score'], types: ['integer'] })
+
+    expect(await columnsOf(name)).toEqual([['gene', 'VARCHAR'], ['count', 'VARCHAR']])
+    expect(loaded.mismatches).toEqual([{ field: 'titles', given: 3, read: 2 }, { field: 'types', given: 1, read: 2 }])
+  })
 })
 
 describe('a layout whose titles do not fit the file', { timeout: 30_000 }, () => {
