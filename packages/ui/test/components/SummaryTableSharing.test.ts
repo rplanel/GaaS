@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { clausePoint, MosaicClient, Selection } from '@uwdata/mosaic-core'
 import { count, Query } from '@uwdata/mosaic-sql'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
@@ -22,7 +23,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `columns.tsv`, read with its header row: 5 rows of `id` (1 to 5), `system`
  * (Thoeris, Gabija, Zorya, Thoeris, Wadjet), `hits` and `accession`.
  * `genomes.csv`: `system` and `genomes`, the genomes counted per system
- * (Thoeris 40, Gabija 25, Zorya 10, Wadjet 5), for a join.
+ * (Thoeris 40, Gabija 25, Zorya 10, Wadjet 5), for a join. `systems.csv`:
+ * 250 rows with a `system` column. `categories.csv`: 100 rows and no
+ * `system` column.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -89,11 +92,21 @@ afterEach(() => {
   wrapper = undefined
 })
 
-/** Mount a summary table over `source`, noting each table name it emits. */
-async function mountTable(props: { source?: SummaryTableSource, selection?: Selection } = {}) {
+/**
+ * Mount a summary table over `source`, noting each table name it emits and
+ * handing it on to `onTableName`.
+ */
+async function mountTable({ onTableName, ...props }: { source?: SummaryTableSource, selection?: Selection, onTableName?: (name: string | undefined) => void } = {}) {
   const names: (string | undefined)[] = []
   wrapper = await mountSuspended(SummaryTable, {
-    props: { source: SOURCE, ...props, onTableName: (name: string | undefined) => names.push(name) },
+    props: {
+      source: SOURCE,
+      ...props,
+      onTableName: (name: string | undefined) => {
+        names.push(name)
+        onTableName?.(name)
+      },
+    },
   })
   return { w: wrapper, names }
 }
@@ -249,6 +262,93 @@ describe('a summary table sharing its filters with sibling plots', { timeout: 60
     wrapper = undefined
     expect(names.at(-1)).toBeUndefined()
     expect(names).toHaveLength(4)
+  })
+
+  it('emits the name only once the table can be queried: a sibling connected on the event queries it without error (R1)', async () => {
+    const error = vi.spyOn(log, 'error')
+    error.mockClear()
+    const selection = Selection.crossfilter()
+    let sibling: RowCounter | undefined
+    const { w } = await mountTable({
+      selection,
+      onTableName: (name) => {
+        if (name)
+          sibling = connectSibling(new RowCounter(name, selection))
+      },
+    })
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(sibling?.count).toBe(5), { timeout: 15_000 })
+    expect(error.mock.calls.map(([event]) => (event as { action?: string }).action)).not.toContain('summary_table:mosaic_error')
+  })
+
+  it('emits nothing for a load overtaken by a new source, only the new table\'s name (R2)', async () => {
+    const { w, names } = await mountTable()
+    // At once: the first file is still loading.
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.csv' } })
+    await untilLoaded(w, '250 rows')
+    expect(names).toHaveLength(1)
+    expect(names[0]).toBeDefined()
+  })
+
+  it('emits nothing for a load that fails in the engine, and no undefined for it when the next source loads (R3)', async () => {
+    const { w, names } = await mountTable({ source: { bucket: 'analysis_files', path: 'missing.parquet' } })
+    await vi.waitFor(() => expect(w.text()).toContain('The table could not be loaded'), { timeout: 15_000 })
+    expect(names).toEqual([])
+    await w.setProps({ source: SOURCE })
+    await untilLoaded(w, '5 rows')
+    expect(names).toHaveLength(1)
+    expect(names[0]).toBeDefined()
+  })
+
+  it('emits undefined, then a new name, when a columns change loads the file again (R5)', async () => {
+    const { w, names } = await mountTable()
+    await untilLoaded(w, '5 rows')
+    const first = await loadedName(names)
+    await w.setProps({ columns: { hits: { kind: 'numbers' } } })
+    await vi.waitFor(() => expect(names).toHaveLength(3), { timeout: 15_000 })
+    expect(names[1]).toBeUndefined()
+    expect(names[2]).toBeDefined()
+    expect(names[2]).not.toBe(first)
+    await untilLoaded(w, '5 rows')
+  })
+
+  it('follows a change of source as the docs say: the sibling\'s filters leave with it, and the new table loads unfiltered', async () => {
+    const selection = Selection.crossfilter()
+    const { coordinator } = usePageEngine()
+    // The docs' `follow`: on `undefined`, remove the sibling's own filters,
+    // then disconnect it; on a name, connect a new one.
+    let sibling: RowCounter | undefined
+    function follow(table: string | undefined) {
+      if (sibling) {
+        selection.reset(selection.clauses.filter(clause => clause.source === sibling))
+        coordinator.disconnect(sibling)
+      }
+      sibling = table ? connectSibling(new RowCounter(table, selection)) : undefined
+    }
+    const { w } = await mountTable({ selection, onTableName: follow })
+    await untilLoaded(w, '5 rows')
+    await vi.waitFor(() => expect(sibling?.count).toBe(5), { timeout: 15_000 })
+    selection.update(clausePoint('system', 'Thoeris', { source: sibling! }))
+    await vi.waitFor(() => expect(rowCount(w)).toBe('2 of 5 rows'), { timeout: 15_000 })
+
+    // A file with a `system` column: the old sibling's filter does not narrow it.
+    const first = sibling
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.csv' } })
+    await untilLoaded(w, '250 rows')
+    expect(sibling).not.toBe(first)
+    await vi.waitFor(() => expect(sibling?.count).toBe(250), { timeout: 15_000 })
+    expect(selection.clauses).toHaveLength(0)
+
+    // The new sibling sets a filter, then the source changes to a file with
+    // no `system` column: the filter would fail its load if it stayed.
+    selection.update(clausePoint('system', 'Thoeris', { source: sibling! }))
+    await vi.waitFor(() => expect(rowCount(w)).toMatch(/^\d+ of 250 rows$/), { timeout: 15_000 })
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'categories.csv' } })
+    await vi.waitFor(() => expect(w.text()).toMatch(/100 rows|The table could not be loaded/), { timeout: 15_000 })
+    expect(w.text()).not.toContain('The table could not be loaded')
+    await untilLoaded(w, '100 rows')
+    await vi.waitFor(() => expect(sibling?.count).toBe(100), { timeout: 15_000 })
+    expect(selection.clauses).toHaveLength(0)
   })
 
   it('shares the page engine with a further source a sibling joins its table to', async () => {

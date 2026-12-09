@@ -38,8 +38,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   /**
    * The name of the table loaded in the page engine, once its rows are
-   * connected, and `undefined` just before it is dropped, when the source
-   * changes or the table unmounts. Sibling plots query it by that name.
+   * connected, and `undefined` just before it is dropped: whenever the file
+   * is loaded again under a new name (`loadKey`, the ceiling, a retry) and
+   * on unmount. Sibling plots query it by that name.
    */
   tableName: [name: string | undefined]
 }>()
