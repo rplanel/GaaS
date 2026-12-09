@@ -466,6 +466,64 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     await untilLoaded(w, '61 of 250 rows')
   })
 
+  it('empties a hidden histogram\'s range text when "Clear filters" clears its brush', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+    await vi.waitFor(() => expect(rangeInputs(w, 'id').to.element.value).toBe('191'), { timeout: 10_000 })
+
+    await w.setProps({ columns: { id: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).not.toContain('id'), { timeout: 10_000 })
+    await w.findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    await w.setProps({ columns: {} })
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+
+    expect(rangeInputs(w, 'id').from.element.value).toBe('')
+    expect(rangeInputs(w, 'id').to.element.value).toBe('')
+  })
+
+  it('leaves an end open where a brush keeps an infinity, which typed back keeps it too', async () => {
+    const w = await mountTable('infinities.tsv', { layout: { headerRow: 'first', types: ['integer', 'decimal'] } })
+    await untilLoaded(w, '6 rows')
+    await untilHistogram(w, 'score')
+    await openRange(w, 'score')
+    const { from, to } = rangeInputs(w, 'score')
+
+    // −inf, 1.5 and 2.5.
+    await drag(w, 'score', 0, 100)
+    await untilLoaded(w, '3 of 6 rows')
+    await vi.waitFor(() => expect(to.element.value).toBe('2.5'), { timeout: 10_000 })
+    expect(from.element.value).toBe('')
+
+    await summaryOf(w, 'score').find('button[aria-label="Clear the filter on score"]').trigger('click')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 6 rows'), { timeout: 10_000 })
+    await to.setValue('2.5')
+    await untilLoaded(w, '3 of 6 rows')
+  })
+
+  it('keeps a bound typed while a brush\'s kept values are still being read', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    const { from, to } = rangeInputs(w, 'id')
+
+    // Typed at once, before the brush's kept values are read: they must not overwrite it.
+    await drag(w, 'id', 100, 150)
+    await from.setValue('5')
+
+    // The To shown while the brush moved stays: 5 to 190.
+    await untilLoaded(w, '186 of 250 rows')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(from.element.value).toBe('5')
+    expect(to.element.value).toBe('190')
+  })
+
   it('replaces typed bounds with the empty rows when ∅ is picked', async () => {
     const w = await mountTable('empties.tsv', { layout: { headerRow: 'first', types: ['integer', 'text', 'decimal'] } })
     await untilLoaded(w, '5 rows')
