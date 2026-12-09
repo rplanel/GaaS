@@ -372,6 +372,11 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
     const loaded = await engine.load(name, { url: data.signedUrl, format, layout: source.layout, search: { include, exclude }, numbers })
     if (!isCurrent())
       return
+    // Titles or types the layout gave (Galaxy's column metadata) that do not
+    // fit the file were left out: the table shows the file, and the
+    // developer is told the metadata are wrong (#295).
+    for (const { field, given, read } of loaded.mismatches)
+      log.warn({ action: 'summary_table:metadata_mismatch', tag: 'SummaryTableView', bucket: source.bucket, path: source.path, field, given, read })
     tableName.value = name
     searchColumn = loaded.searchColumn
     tableRows.value = connectSummaryTableRows({

@@ -81,6 +81,24 @@ export interface LoadedTable {
    * row number DuckDB reads Parquet rows by.
    */
   rowColumn?: string
+  /**
+   * The parts of the source's layout that do not fit its file, and that the
+   * load therefore left out (#295). None for a source with no layout.
+   */
+  mismatches: LayoutMismatch[]
+}
+
+/**
+ * Titles or types of a layout that are not one per column of the file it
+ * lays out: the layout is wrong about the file, so the load leaves them out
+ * (`SummaryTableLayout`).
+ */
+export interface LayoutMismatch {
+  field: 'titles' | 'types'
+  /** How many the layout gave. */
+  given: number
+  /** How many columns the file has. */
+  read: number
 }
 
 export interface PageEngine {
@@ -254,7 +272,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       const read = await asNumbers(numbered, source.numbers)
       const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
       await coordinator.exec(`CREATE VIEW ${name} AS ${selectAll(read, search)}`)
-      return { searchColumn: search?.column, rowColumn }
+      return { searchColumn: search?.column, rowColumn, mismatches: [] }
     }
     const response = await fetch(source.url)
     if (!response.ok)
@@ -265,8 +283,9 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const rows = source.layout ? rowsOf(bytes, source.layout, delim) : undefined
     await duckdb.registerFileBuffer(file, rows?.bytes ?? bytes)
     loaded.set(name, { kind: 'TABLE', file })
+    let mismatches: LayoutMismatch[] = []
     if (source.layout && rows)
-      await loadLaidOut(name, file, delim, rows, source.layout)
+      mismatches = await loadLaidOut(name, file, delim, rows, source.layout)
     else
       await coordinator.exec(loadCSV(name, file, { delim }))
     // One rewrite of the table adds its row column, reads its numbers and
@@ -286,7 +305,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const read = await asNumbers(`(SELECT ${all}, rowid AS ${sqlIdentifier(rowColumn)} FROM ${name})`, source.numbers)
     const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
     await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(read, search)}`)
-    return { searchColumn: search?.column, rowColumn }
+    return { searchColumn: search?.column, rowColumn, mismatches }
   }
 
   /**
@@ -339,14 +358,12 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     }
     if (cast.length === 0)
       return from
-    // A value reads as a number when it reads as a DOUBLE, and is whole when
-    // it reads as the same number as a BIGINT: DuckDB rounds `3.5` to the
-    // BIGINT 4, reads `1e20` as no BIGINT, and `0x10` as the BIGINT 16 but as
-    // no DOUBLE, so as no number.
-    const asDouble = (name: string) => `TRY_CAST(${sqlIdentifier(name)} AS DOUBLE)`
-    const asBigint = (name: string) => `TRY_CAST(${sqlIdentifier(name)} AS BIGINT)`
+    // Whole numbers when every value that reads as a number is whole
+    // (`isWholeNumber`).
+    const asDouble = (name: string) => tryDouble(sqlIdentifier(name))
+    const asBigint = (name: string) => tryBigint(sqlIdentifier(name))
     const whole = cast.map(name =>
-      `coalesce(bool_and(${asDouble(name)} IS NULL OR coalesce(${asBigint(name)} = ${asDouble(name)}, false)), true) AS ${sqlIdentifier(name)}`)
+      `coalesce(bool_and(${asDouble(name)} IS NULL OR ${isWholeNumber(sqlIdentifier(name))}), true) AS ${sqlIdentifier(name)}`)
     const answer = await coordinator.query(`SELECT ${whole.join(', ')} FROM ${from}`, { cache: false })
     const isWhole = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
     const replaced = cast.map(name => `${isWhole[name]
@@ -359,22 +376,33 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    * Load a CSV or TSV file laid out as `layout` says (see
    * `SummaryTableLayout`), from its rows as `rowsOf` found them: every cell
    * is read as text into as many columns as the widest row has, then each
-   * column is cast to its type and titled.
+   * column is cast to its type and titled. Answers the titles and types of
+   * `layout` left out for not fitting the file.
    */
-  async function loadLaidOut(name: string, file: string, delim: string, rows: FileRows, layout: SummaryTableLayout) {
+  async function loadLaidOut(name: string, file: string, delim: string, rows: FileRows, layout: SummaryTableLayout): Promise<LayoutMismatch[]> {
     const { header, headerComment } = rows
+    // Titles or types that are not one per column are wrong about the file
+    // (#295). A file with no row and no header row says nothing to compare.
+    const columnsRead = rows.columnCount
+    const mismatches = (['titles', 'types'] as const)
+      .filter(field => columnsRead > 0 && (layout[field]?.length ?? columnsRead) !== columnsRead)
+      // Defined: a layout field it does not give fits any file.
+      .map(field => ({ field, given: layout[field]!.length, read: columnsRead }))
+    const fits = (field: LayoutMismatch['field']) => !mismatches.some(mismatch => mismatch.field === field)
+    const givenTitles = fits('titles') ? layout.titles : undefined
+    const givenTypes = fits('types') ? layout.types : undefined
     // A file with no row is as wide as what names its columns: Galaxy's
     // names, its header row, or a `#` line that can be one (R27).
     const columnCount = rows.hasData
       ? rows.columnCount
-      : Math.max(rows.columnCount, layout.titles?.length ?? 0, header ? 0 : headerComment?.length ?? 0, 1)
+      : Math.max(rows.columnCount, givenTitles?.length ?? 0, header ? 0 : headerComment?.length ?? 0, 1)
     const commentTitles = header ? undefined : commentNames(headerComment, columnCount)
     const titles = uniqueTitles(Array.from({ length: columnCount }, (_, i) =>
-      layout.titles?.[i] || header?.[i] || commentTitles?.[i] || `c${i + 1}`))
+      givenTitles?.[i] || header?.[i] || commentTitles?.[i] || `c${i + 1}`))
     if (!rows.hasData) {
-      const columns = titles.map((title, i) => `${sqlIdentifier(title)} ${sqlType(layout.types?.[i] ?? 'text')}`)
+      const columns = titles.map((title, i) => `${sqlIdentifier(title)} ${sqlType(givenTypes?.[i] ?? 'text')}`)
       await coordinator.exec(`CREATE TABLE ${name} (${columns.join(', ')})`)
-      return
+      return mismatches
     }
     // Nothing is left to DuckDB's sniffer, which guesses quotes in a
     // tab-split file, takes `#` for a comment, and sizes the table on the
@@ -394,8 +422,9 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const staged = `${name}_text`
     await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, ${options.join(', ')})`)
     try {
+      const types = givenTypes ?? (fits('types') ? undefined : await typesOfCells(staged, cells))
       const select = cells.map((cell, i) =>
-        `${castTo(sqlIdentifier(cell), layout.types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
+        `${castTo(sqlIdentifier(cell), types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
       )
       // Cast from a table, not from `read_csv`: DuckDB 2.0 pushes a cast on
       // the reader's output down into the reader, `TRY_CAST` included, and
@@ -405,6 +434,32 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     finally {
       await coordinator.exec(`DROP TABLE IF EXISTS ${staged}`)
     }
+    return mismatches
+  }
+
+  /**
+   * The types of the text columns `cells` of `table`, read from what they
+   * hold, for a file whose layout gave no types that fit it (#295). Empty
+   * cells (missing or blank) are left out: a column whose other cells all
+   * read as whole numbers is `integer`, one whose other cells all read as
+   * numbers is `decimal`, and any other column is `text`, one with no other
+   * cell included.
+   */
+  async function typesOfCells(table: string, cells: string[]): Promise<SummaryTableColumnType[]> {
+    const tests = cells.flatMap((cell, i) => {
+      const value = sqlIdentifier(cell)
+      const empty = `(${value} IS NULL OR trim(${value}) = '')`
+      return [
+        `count(*) FILTER (WHERE NOT ${empty}) AS filled_${i}`,
+        `coalesce(bool_and(${empty} OR ${tryDouble(value)} IS NOT NULL), true) AS number_${i}`,
+        `coalesce(bool_and(${empty} OR ${isWholeNumber(value)}), true) AS whole_${i}`,
+      ]
+    })
+    const answer = await coordinator.query(`SELECT ${tests.join(', ')} FROM ${table}`, { cache: false })
+    const found = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
+    return cells.map((_, i) => !Number(found[`filled_${i}`]) || !found[`number_${i}`]
+      ? 'text'
+      : found[`whole_${i}`] ? 'integer' : 'decimal')
   }
 
   return {
@@ -697,12 +752,31 @@ function uniqueTitles(titles: string[]): string[] {
   })
 }
 
+/** `value` read as a DOUBLE, or NULL: a value reads as a number when it reads as one. */
+function tryDouble(value: string) {
+  return `TRY_CAST(${value} AS DOUBLE)`
+}
+
+/** `value` read as a BIGINT, or NULL. */
+function tryBigint(value: string) {
+  return `TRY_CAST(${value} AS BIGINT)`
+}
+
+/**
+ * Whether `value` reads as a whole number: as the same number as a BIGINT
+ * and as a DOUBLE. DuckDB rounds `3.5` to the BIGINT 4, reads `1e20` as no
+ * BIGINT, and `0x10` as the BIGINT 16 but as no DOUBLE, so as no number.
+ */
+function isWholeNumber(value: string) {
+  return `coalesce(${tryBigint(value)} = ${tryDouble(value)}, false)`
+}
+
 /** A text cell read as `type`: one that does not read as it is empty (NULL). */
 function castTo(cell: string, type: SummaryTableColumnType) {
   if (type === 'integer')
-    return `TRY_CAST(${cell} AS BIGINT)`
+    return tryBigint(cell)
   if (type === 'decimal')
-    return `TRY_CAST(${cell} AS DOUBLE)`
+    return tryDouble(cell)
   return cell
 }
 

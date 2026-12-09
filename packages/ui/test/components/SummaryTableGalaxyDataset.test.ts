@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
@@ -146,6 +147,7 @@ async function untilLoaded(w: VueWrapper, rowCount: string) {
 
 describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
   it('reads columns of numbers and categories, titled by Galaxy\'s column names', async () => {
+    const warn = vi.spyOn(log, 'warn')
     const w = await mountDataset(dataset('hits.tabular', {
       column_types: ['int', 'float', 'str'],
       column_names: ['hits', 'score', 'accession'],
@@ -164,6 +166,9 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
       ['40', '0.125', ''],
     ])
     expect(downloads).toEqual([signedUrl('owner/0b5e/hits.tabular')])
+    // Galaxy's names and types fit the file: nothing is wrong to report.
+    expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:metadata_mismatch' }))
+    warn.mockRestore()
   })
 
   it('titles the columns from the file\'s # header line, which is not a row', async () => {
@@ -316,6 +321,29 @@ describe('comment lines', { timeout: 30_000 }, () => {
 
     expect(titles(w)).toEqual(['candidate_id', 'replicon', 'hit_pos', 'reasons'])
     expect(bodyRows(w)[0]).toEqual(['UserReplicon_cfPICI_1', 'UserReplicon', '248', 'quorum not reached: 1'])
+  })
+
+  // #295: Galaxy typed the columns off the file's second line, a comment, so
+  // it gave one type for four columns. Its names are not used anyway.
+  it('types a tsv dataset\'s columns from their cells when Galaxy\'s types do not fit them, and logs it', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('rejected_candidates.tsv', {
+      extension: 'tsv',
+      column_names: ['# macsyfinder 2.0'],
+      column_types: ['str'],
+    }))
+    await untilLoaded(w, '3 rows')
+
+    await vi.waitFor(() => expect(w.findAll('thead th').map(th => th.find('figure').attributes('data-summary'))).toEqual(['categories', 'categories', 'histogram', 'categories']), { timeout: 15_000 })
+    const mismatches = warn.mock.calls.map(([event]) => event).filter(event => (event as { action?: string }).action === 'summary_table:metadata_mismatch')
+    expect(mismatches).toEqual([expect.objectContaining({
+      bucket: 'analysis_files',
+      path: 'owner/0b5e/rejected_candidates.tsv',
+      field: 'types',
+      given: 1,
+      read: 4,
+    })])
+    warn.mockRestore()
   })
 
   // R26: the file's only `#` line is a note of one field, and the header row

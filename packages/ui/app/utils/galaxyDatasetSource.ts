@@ -39,8 +39,13 @@ export function isGalaxyTableDataset(dataset: DatasetRow): boolean {
  *   cells possibly quoted, and the others the way `Tabular.set_meta` does,
  *   each line cut at every tab (`reading`).
  * - A column's type comes from Galaxy's `column_types`: `int` is read as
- *   whole numbers, `float` as decimal numbers, anything else as text. A
- *   column Galaxy gave no type is text.
+ *   whole numbers, `float` as decimal numbers, anything else as text. When
+ *   Galaxy gave no types, every column is text. When it did not give one per
+ *   column of the file, its types are wrong about the file (a `tsv` it typed
+ *   off a comment line), so none is used: each column is typed from its
+ *   cells, and the mismatch is logged (#295, `SummaryTableLayout.types`).
+ * - Galaxy's `column_names` that are not one per column of the file title
+ *   no column either (`SummaryTableLayout.titles`).
  * - A `csv` or `tsv` dataset Galaxy found column names for has a header row.
  *   Galaxy reads the names off the file's first line. When they do not start
  *   with `#`, that line is the header row and the names title the columns.
