@@ -96,7 +96,7 @@ afterEach(() => {
  * Mount a summary table over `source`, noting each table name it emits and
  * handing it on to `onTableName`.
  */
-async function mountTable({ onTableName, ...props }: { source?: SummaryTableSource, selection?: Selection, onTableName?: (name: string | undefined) => void } = {}) {
+async function mountTable({ onTableName, ...props }: { source?: SummaryTableSource, selection?: Selection, ceiling?: number, onTableName?: (name: string | undefined) => void } = {}) {
   const names: (string | undefined)[] = []
   wrapper = await mountSuspended(SummaryTable, {
     props: {
@@ -305,6 +305,25 @@ describe('a summary table sharing its filters with sibling plots', { timeout: 60
     await untilLoaded(w, '5 rows')
     const first = await loadedName(names)
     await w.setProps({ columns: { hits: { kind: 'numbers' } } })
+    await vi.waitFor(() => expect(names).toHaveLength(3), { timeout: 15_000 })
+    expect(names[1]).toBeUndefined()
+    expect(names[2]).toBeDefined()
+    expect(names[2]).not.toBe(first)
+    await untilLoaded(w, '5 rows')
+  })
+
+  it('emits a name when a raised ceiling loads a refused file, and undefined, then a new name, when the ceiling changes again (R7)', async () => {
+    // `columns.tsv` is above a 10-byte ceiling: refused, no name.
+    const { w, names } = await mountTable({ ceiling: 10 })
+    await vi.waitFor(() => expect(w.text()).toContain('This file is too large'), { timeout: 15_000 })
+    expect(names).toEqual([])
+
+    await w.setProps({ ceiling: 1_000_000 })
+    await untilLoaded(w, '5 rows')
+    const first = await loadedName(names)
+    expect(names).toEqual([first])
+
+    await w.setProps({ ceiling: 2_000_000 })
     await vi.waitFor(() => expect(names).toHaveLength(3), { timeout: 15_000 })
     expect(names[1]).toBeUndefined()
     expect(names[2]).toBeDefined()
