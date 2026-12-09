@@ -59,13 +59,6 @@ Network Trash Folder
 Temporary Items
 .apdisk
 
-
-# Meilisearch
-meili_data/
-
-# public data test
-**/public/data-test
-
 gaas-logo*
 
 # OpenCode review-loop handoff files

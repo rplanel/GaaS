@@ -73,11 +73,6 @@
       "branch": "v0.35.1",
       "description": "Mosaic SQL utilities — use for query building, SQL helpers, and database expression generation"
     },
-    "uwdata-vgplot": {
-      "repository": "uwdata/mosaic",
-      "branch": "v0.35.1",
-      "description": "Mosaic vgplot — use for declarative visualization grammars, marks, and chart specifications"
-    },
     "nuxt-content": {
       "repository": "nuxt/content",
       "branch": "v3.15.1",

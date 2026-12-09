@@ -45,7 +45,6 @@ export default defineNuxtConfig({
         '@supabase/supabase-js',
         '@uwdata/mosaic-core',
         '@uwdata/mosaic-sql',
-        '@uwdata/vgplot',
       ],
     },
   },

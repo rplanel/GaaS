@@ -47,14 +47,6 @@ export default defineNuxtConfig({
 
   ],
 
-  runtimeConfig: {
-    public: {
-      meilisearch: {
-        hostUrl: 'http://localhost:7700', // required
-        searchApiKey: 'MASTER_KEY', // required
-      },
-    },
-  },
   supabase: {
     // No `types`: a value here would win over nuxt-galaxy's in every app on
     // the layer. `test/supabaseClient.test-d.ts` checks the client (#196).
@@ -116,11 +108,8 @@ export default defineNuxtConfig({
       include: [
         '@uwdata/mosaic-core',
         '@uwdata/mosaic-sql',
-        'scule',
-        '@uwdata/vgplot',
         '@observablehq/plot',
         'd3',
-        'htl',
         '@nuxt/content/utils',
         '@vue/devtools-core',
         '@vue/devtools-kit',

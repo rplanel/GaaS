@@ -5,9 +5,9 @@ const sequences = generateSequences(5000)
 </script>
 
 <template>
-  <UDashboardPanel id="meili-data-table" title="Meili Data Table">
+  <UDashboardPanel id="sequence-browser" title="Sequence browser">
     <template #header>
-      <UDashboardNavbar title="Datatable powered by Meilisearch">
+      <UDashboardNavbar title="Sequence browser">
         <template #leading>
           <UDashboardSidebarCollapse />
         </template>
