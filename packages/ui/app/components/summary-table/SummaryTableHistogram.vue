@@ -86,12 +86,8 @@ function binRange(current: HistogramBins, index: number) {
   return `${format(from)} to ${format(to)}`
 }
 
-/** The bin under the pointer, or the ∅ bar. */
-const hovered = ref<number | 'empty'>()
-const readout = computed(() => {
-  const index = hovered.value
-  if (index === undefined)
-    return undefined
+/** What a bin or the ∅ bar holds: its range, its rows the other columns' filters leave, and their share of the column. */
+function describe(index: number | 'empty') {
   const isEmpty = index === 'empty'
   if (!isEmpty && !bins.value)
     return undefined
@@ -100,8 +96,29 @@ const readout = computed(() => {
   const left = error.value ? all : isEmpty ? histogram.emptyFiltered.value : (histogram.filtered.value[index] ?? all)
   const rows = left === all ? `${all.toLocaleString('en')} ${all === 1 ? 'row' : 'rows'}` : `${left.toLocaleString('en')} of ${all.toLocaleString('en')} rows`
   const share = columnRows.value ? (left / columnRows.value * 100).toLocaleString('en', { maximumFractionDigits: 1 }) : '0'
-  return `${isEmpty ? 'Empty' : binRange(bins.value!, index)}: ${rows}, ${share} %`
+  return { name: isEmpty ? 'Empty' : binRange(bins.value!, index), rows, share: `${share} %` }
+}
+
+/** A bin's or the ∅ bar's accessible name: "1 to 14, 14 rows, 5.6 %". */
+function accessibleName(index: number | 'empty') {
+  const described = describe(index)
+  return described && `${described.name}, ${described.rows}, ${described.share}`
+}
+
+/** The bin under the pointer, or the ∅ bar. */
+const hovered = ref<number | 'empty'>()
+const readout = computed(() => {
+  const described = hovered.value === undefined ? undefined : describe(hovered.value)
+  return described && `${described.name}: ${described.rows}, ${described.share}`
 })
+
+/** Enter or Space on the ∅ bar toggles its filter, as a click does. */
+function onEmptyKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' && event.key !== ' ')
+    return
+  event.preventDefault()
+  toggleEmpty()
+}
 
 /** Pick the empty rows, or drop that filter when they are picked: a brush goes. */
 function toggleEmpty() {
@@ -154,9 +171,97 @@ function brushedValues(from: number, to: number): [number, number] {
   return [valueAt(from), valueAt(to)]
 }
 
+/** Whether the "Filter range" inputs are open. */
+const rangeOpen = ref(false)
+const rangeId = useId()
+/** The range inputs' text: an empty one leaves its end of the range open. */
+const rangeText = histogram.rangeText
+
 function publish() {
   const range = brush.value
-  histogram.filter(range && range[1] > range[0] ? brushedValues(range[0], range[1]) : null)
+  const values = range && range[1] > range[0] ? brushedValues(range[0], range[1]) : null
+  histogram.filter(values)
+  // The range inputs follow the brush, then show what it keeps once it ends.
+  rangeText.value = values ? { from: inputText(values[0]), to: inputText(values[1]) } : { from: '', to: '' }
+}
+
+// A brush cleared, by a click, a control or the page, clears the inputs too.
+watch(brush, (range) => {
+  if (!range)
+    rangeText.value = { from: '', to: '' }
+})
+
+/** An extreme a brush keeps, as its input shows it: an infinite one is an open end, which keeps it too. */
+function keptText(value: number) {
+  return Number.isFinite(value) ? String(value) : ''
+}
+
+let keptReads = 0
+/**
+ * Show in the range inputs the lowest and highest values the brush keeps,
+ * so that typed back they keep the same rows. A brush over no value keeps
+ * the values it covers, which keep none either.
+ */
+async function showKept() {
+  const range = brush.value
+  if (!range || range[1] <= range[0])
+    return
+  const read = ++keptReads
+  const kept = await histogram.keptBy(brushedValues(range[0], range[1])).catch(() => undefined)
+  if (read !== keptReads || brush.value !== range || !kept)
+    return
+  rangeText.value = { from: keptText(kept[0]), to: keptText(kept[1]) }
+}
+
+/** The pixel `value` is drawn at, within the chart. */
+function pixelOf(value: number) {
+  const current = bins.value!
+  return Math.min(WIDTH, Math.max(0, (value - current.start) / (current.count * current.step) * WIDTH))
+}
+
+/** A brushed value as a range input shows it: to a tenth of a pixel's worth of values. */
+function inputText(value: number) {
+  const current = bins.value!
+  if (current.integers)
+    return String(value)
+  const perPixel = current.count * current.step / WIDTH
+  const digits = perPixel > 0 ? Math.min(10, Math.max(0, Math.ceil(-Math.log10(perPixel)) + 1)) : 10
+  return String(Number(value.toFixed(digits)))
+}
+
+function boundOf(text: string) {
+  if (text.trim() === '')
+    return undefined
+  const value = Number(text)
+  return Number.isNaN(value) ? undefined : value
+}
+
+/**
+ * Filter to the range typed, exactly, and draw the brush over the pixels it
+ * covers. An empty bound leaves its end open; both empty clear the filter.
+ */
+function onRangeInput(end: 'from' | 'to', text: string | number) {
+  rangeText.value = { ...rangeText.value, [end]: String(text) }
+  const current = bins.value
+  if (!current)
+    return
+  const low = boundOf(rangeText.value.from)
+  const high = boundOf(rangeText.value.to)
+  if (low === undefined && high === undefined) {
+    brush.value = undefined
+    histogram.filterBetween(undefined, undefined)
+    return
+  }
+  // Bounds typed in either order are one range. An open end is not sorted:
+  // a bound typed past every value keeps no row.
+  const [from, to] = low !== undefined && high !== undefined && low > high ? [high, low] : [low, high]
+  histogram.filterBetween(from, to)
+  const left = pixelOf(from ?? current.start)
+  // An integer v is drawn from v to v + 1: the brush covers it, and no more.
+  const right = to === undefined
+    ? WIDTH
+    : current.integers ? pixelOf(to + 1) - 0.01 : pixelOf(to)
+  brush.value = [left, Math.max(left, right)]
 }
 
 // A brush is likely next: have Mosaic pre-aggregate now, not on its first move.
@@ -221,6 +326,9 @@ function onPointerUp(event: PointerEvent) {
     brush.value = undefined
     publish()
   }
+  else if (drag?.moved) {
+    void showKept()
+  }
   drag = undefined
 }
 </script>
@@ -242,9 +350,18 @@ function onPointerUp(event: PointerEvent) {
         @pointerleave="hovered = undefined"
       >
         <g data-layer="total" class="fill-(--ui-border-accented)">
-          <rect v-for="(bar, index) in totalBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
+          <rect
+            v-for="(bar, index) in totalBars"
+            :key="index"
+            role="img"
+            :aria-label="accessibleName(index)"
+            :x="bar.x"
+            :y="HEIGHT - bar.height"
+            :width="bar.width"
+            :height="bar.height"
+          />
         </g>
-        <g data-layer="filtered" class="fill-primary">
+        <g data-layer="filtered" class="fill-primary" aria-hidden="true">
           <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
         </g>
         <rect
@@ -254,24 +371,32 @@ function onPointerUp(event: PointerEvent) {
           y="0"
           :height="HEIGHT"
           class="fill-primary/10 stroke-primary cursor-move"
+          aria-hidden="true"
         />
       </svg>
       <svg
         v-if="emptyTotal"
         data-segment="empty"
         :data-picked="emptyPicked || undefined"
+        role="button"
+        tabindex="0"
+        :aria-pressed="emptyPicked"
+        :aria-label="accessibleName('empty')"
         :width="EMPTY_WIDTH"
         :height="HEIGHT + 12"
         :viewBox="`0 0 ${EMPTY_WIDTH} ${HEIGHT + 12}`"
-        class="cursor-pointer select-none"
+        class="cursor-pointer select-none outline-none focus-visible:outline-2 focus-visible:outline-primary"
         @pointermove="hovered = 'empty'"
         @pointerleave="hovered = undefined"
         @click="toggleEmpty"
+        @keydown="onEmptyKeydown"
+        @focus="hovered = 'empty'"
+        @blur="hovered = undefined"
       >
-        <g data-layer="total" class="fill-(--ui-border-accented)">
+        <g data-layer="total" class="fill-(--ui-border-accented)" aria-hidden="true">
           <rect x="1" :y="HEIGHT - emptyHeights.total" :width="EMPTY_WIDTH - 2" :height="emptyHeights.total" />
         </g>
-        <g data-layer="filtered" class="fill-primary">
+        <g data-layer="filtered" class="fill-primary" aria-hidden="true">
           <rect x="1" :y="HEIGHT - emptyHeights.filtered" :width="EMPTY_WIDTH - 2" :height="emptyHeights.filtered" />
         </g>
         <rect
@@ -294,6 +419,17 @@ function onPointerUp(event: PointerEvent) {
     </p>
     <figcaption class="flex items-center gap-1 text-xs text-dimmed">
       <span>{{ caption }}</span>
+      <UButton
+        v-if="bins"
+        size="xs"
+        color="neutral"
+        variant="ghost"
+        icon="i-lucide-sliders-horizontal"
+        :aria-label="`Filter range of ${title ?? column}`"
+        :aria-expanded="rangeOpen"
+        :aria-controls="rangeId"
+        @click="rangeOpen = !rangeOpen"
+      />
       <template v-if="brush || emptyPicked">
         <span v-if="emptyPicked" class="text-highlighted">· Empty</span>
         <UButton
@@ -306,6 +442,29 @@ function onPointerUp(event: PointerEvent) {
         />
       </template>
     </figcaption>
+    <div v-if="bins && rangeOpen" :id="rangeId" class="flex items-center gap-1">
+      <UInput
+        type="number"
+        step="any"
+        size="xs"
+        class="w-24"
+        :model-value="rangeText.from"
+        :placeholder="format(bins.lowest)"
+        :aria-label="`From, the lowest ${title ?? column} kept`"
+        @update:model-value="onRangeInput('from', $event)"
+      />
+      <span class="text-xs text-dimmed" aria-hidden="true">–</span>
+      <UInput
+        type="number"
+        step="any"
+        size="xs"
+        class="w-24"
+        :model-value="rangeText.to"
+        :placeholder="format(bins.highest)"
+        :aria-label="`To, the highest ${title ?? column} kept`"
+        @update:model-value="onRangeInput('to', $event)"
+      />
+    </div>
     <p v-if="error" class="text-xs text-error">
       Not filtered: {{ error.message }}
     </p>

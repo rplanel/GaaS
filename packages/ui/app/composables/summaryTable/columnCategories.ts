@@ -67,6 +67,8 @@ export interface ColumnCategories {
   pick: (pick: CategoryPick | undefined) => void
   /** The tail's value holding the tail's row `offset` (from 0), its values ordered by count. */
   tailValueAt: (offset: number) => Promise<TailValue | undefined>
+  /** The tail's value of rank `rank` (from 0), its values ordered by count as they are drawn. */
+  tailValueRanked: (rank: number) => Promise<TailValue | undefined>
   /** Stop querying while the summary is not drawn; its filter stays. */
   pause: () => void
   /** Query again once the summary is drawn, reading what changed while it was not. */
@@ -260,6 +262,26 @@ export function connectColumnCategories(params: {
     return { source: client, clients: new Set([client]), meta: { type: 'point' }, fields: [value], value: pick ?? null, predicate }
   }
 
+  /** The first of the tail's values, ordered by count, that `where` keeps, past `skip` of them. */
+  async function readTailValue(where: string, skip = 0): Promise<TailValue | undefined> {
+    if (!derivedTable)
+      return undefined
+    const [row] = (await coordinator.query(`
+      SELECT value_text, row_count FROM ${derivedTable}
+      WHERE NOT labelled AND row_count > 1 AND ${where}
+      ORDER BY value_rank LIMIT 1 OFFSET ${skip}`) as FlechetteTable).toArray()
+    if (!row)
+      return undefined
+    const tailValue = String(row.value_text)
+    const left = await coordinator.query(
+      // `true`: the other columns' filters even when this column's own
+      // clause is the latest, which without it skips them all.
+      Query.from(table).select({ count: count() }).where(sql`${value} = ${literal(tailValue)}`, selection.predicate(client, true) ?? []),
+      { cache: false },
+    ) as FlechetteTable
+    return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }
+  }
+
   return {
     segments,
     distinct,
@@ -270,24 +292,8 @@ export function connectColumnCategories(params: {
       picked.value = pick
       selection.update(clauseOf(pick))
     },
-    tailValueAt: async (offset) => {
-      if (!derivedTable)
-        return undefined
-      const [row] = (await coordinator.query(`
-        SELECT value_text, row_count FROM ${derivedTable}
-        WHERE NOT labelled AND row_count > 1 AND rows_before_next > ${beforeTail + Math.max(0, Math.floor(offset))}
-        ORDER BY value_rank LIMIT 1`) as FlechetteTable).toArray()
-      if (!row)
-        return undefined
-      const tailValue = String(row.value_text)
-      const left = await coordinator.query(
-        // `true`: the other columns' filters even when this column's own
-        // clause is the latest, which without it skips them all.
-        Query.from(table).select({ count: count() }).where(sql`${value} = ${literal(tailValue)}`, selection.predicate(client, true) ?? []),
-        { cache: false },
-      ) as FlechetteTable
-      return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }
-    },
+    tailValueAt: offset => readTailValue(`rows_before_next > ${beforeTail + Math.max(0, Math.floor(offset))}`),
+    tailValueRanked: rank => readTailValue('TRUE', Math.max(0, Math.floor(rank))),
     // A disabled Mosaic client answers no filter change, and queries once
     // enabled again if one came meanwhile.
     pause: () => {

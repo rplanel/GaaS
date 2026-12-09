@@ -59,6 +59,11 @@ export interface ColumnHistogram {
    * here, with the filter it drew, so a histogram drawn again draws it.
    */
   brush: Ref<[number, number] | undefined>
+  /**
+   * The text of the range inputs, an empty one an open end: kept here, with
+   * the brush, so that a histogram drawn again shows it.
+   */
+  rangeText: Ref<{ from: string, to: string }>
   /** Whether the column summary has drawn: its total is read. */
   ready: Ref<boolean>
   error: Readonly<Ref<Error | undefined>>
@@ -67,6 +72,17 @@ export interface ColumnHistogram {
    * filter with null. A range replaces a filter on the empty rows.
    */
   filter: (range: [number, number] | null) => void
+  /**
+   * Filter the rows to values from `from` to `to`, both kept, exactly rather
+   * than by pixel; an undefined bound leaves its end open, and two clear the
+   * filter. Like `filter`, it replaces any other filter of the column.
+   */
+  filterBetween: (from: number | undefined, to: number | undefined) => void
+  /**
+   * The lowest and highest values a brush over `range` keeps, read from the
+   * rows by its own pixel predicate; undefined when it keeps none.
+   */
+  keptBy: (range: [number, number]) => Promise<[number, number] | undefined>
   /** Filter the rows to the empty ones, or clear that filter; it replaces a range. */
   pickEmpty: (picked: boolean) => void
   /**
@@ -158,6 +174,7 @@ export function connectColumnHistogram(params: {
   const emptyFiltered = ref(0)
   const emptyPicked = ref(false)
   const brush = ref<[number, number]>()
+  const rangeText = ref({ from: '', to: '' })
   const ready = ref(false)
   // A failed `prepare()` leaves no bins, so the queries after it succeed
   // with nothing to count: only a query's error is cleared by the next answer.
@@ -169,8 +186,11 @@ export function connectColumnHistogram(params: {
    * casts each value's pixel to an integer, which fails on NaN or infinity.
    */
   let pixelBinnable = true
-  /** Whether the interval clause is set, so that a filter on the empty rows clears it. */
-  let ranged = false
+  /**
+   * Which range clause is set, if one is: the brush's, by pixel, or the
+   * typed bounds', exact. Setting any filter of the column clears it first.
+   */
+  let rangedBy: 'brush' | 'bounds' | undefined
 
   function fail(into: Ref<Error | undefined>, cause: Error) {
     const message = errorText(cause)
@@ -260,8 +280,9 @@ export function connectColumnHistogram(params: {
 
     /** Called by `Selection.reset()`, which clears every filter of the page. */
     reset() {
-      ranged = false
+      rangedBy = undefined
       brush.value = undefined
+      rangeText.value = { from: '', to: '' }
     }
 
     override destroy() {
@@ -294,6 +315,53 @@ export function connectColumnHistogram(params: {
       fields: [empty],
       value: picked || null,
       predicate: picked ? empty : null,
+    }
+  }
+
+  /**
+   * The source of the typed bounds' clause. It is not the client, whose
+   * clauses Mosaic answers from tables pre-aggregated by pixel: an exact
+   * bound would be rounded to its pixel there, and the other summaries would
+   * count rows the table does not list. Another source drops those tables,
+   * and the bounds' clause, having no scale, is answered by plain queries.
+   */
+  const boundsSource = {
+    reset: () => {
+      rangedBy = undefined
+      brush.value = undefined
+      rangeText.value = { from: '', to: '' }
+    },
+  }
+
+  function boundsClause(bounds: [number | undefined, number | undefined] | null): SelectionClause {
+    const [from, to] = bounds ?? []
+    const kept: ExprValue[] = [valued]
+    if (from !== undefined)
+      kept.push(sql`${field} >= ${literal(from)}`)
+    if (to !== undefined)
+      kept.push(sql`${field} <= ${literal(to)}`)
+    return {
+      source: boundsSource,
+      clients: new Set([client]),
+      fields: [field],
+      value: bounds,
+      predicate: bounds ? and(...kept) : null,
+    }
+  }
+
+  /** Clear the column's range, brushed or typed, so that another filter can replace it. */
+  function clearRange() {
+    if (rangedBy === 'bounds')
+      selection.update(boundsClause(null))
+    else if (rangedBy === 'brush')
+      selection.update(intervalClause(null))
+    rangedBy = undefined
+  }
+
+  function clearEmpty() {
+    if (emptyPicked.value) {
+      emptyPicked.value = false
+      selection.update(emptyClause(false))
     }
   }
 
@@ -332,27 +400,52 @@ export function connectColumnHistogram(params: {
     emptyFiltered,
     emptyPicked,
     brush,
+    rangeText,
     ready,
     error,
+    keptBy: async (range) => {
+      const predicate = intervalClause(range).predicate
+      if (!predicate)
+        return undefined
+      const [row] = (await coordinator.query(
+        Query.from(table).select({ low: min(field), high: max(field) }).where(predicate),
+      ) as FlechetteTable).toArray()
+      if (row?.low === null || row?.low === undefined)
+        return undefined
+      return [Number(row.low), Number(row.high)]
+    },
+    // A clause is cleared before the next is set: Mosaic answers from the
+    // clause updated last, and a cleared brush read after the bounds would
+    // leave the other summaries unfiltered by this column.
     filter: (range) => {
-      if (range && emptyPicked.value) {
-        emptyPicked.value = false
-        selection.update(emptyClause(false))
-      }
-      ranged = !!range
+      if (!range)
+        return clearRange()
+      clearEmpty()
+      if (rangedBy === 'bounds')
+        clearRange()
+      rangedBy = 'brush'
       selection.update(intervalClause(range))
     },
+    filterBetween: (from, to) => {
+      if (from === undefined && to === undefined)
+        return clearRange()
+      clearEmpty()
+      if (rangedBy === 'brush')
+        clearRange()
+      rangedBy = 'bounds'
+      selection.update(boundsClause([from, to]))
+    },
     pickEmpty: (picked) => {
-      if (picked && ranged) {
-        ranged = false
-        selection.update(intervalClause(null))
-      }
+      if (picked)
+        clearRange()
       emptyPicked.value = picked
       selection.update(emptyClause(picked))
     },
+    // Not over typed bounds: tables pre-aggregated then would hold their
+    // filter, and be dropped when a brush replaces it.
     activate: () => {
       const current = bins.value
-      if (current)
+      if (current && rangedBy !== 'bounds')
         selection.activate(intervalClause([current.min, current.max]))
     },
     // A disabled Mosaic client answers no filter change, and queries once
@@ -365,10 +458,15 @@ export function connectColumnHistogram(params: {
         client.enabled = true
     },
     destroy: () => {
-      // Its clauses go with it, so no filter is left that nothing shows.
+      // Its clauses go with it, so no filter is left that nothing shows. The
+      // brush's is cleared even when unset, as before typed bounds: made
+      // conditional, four tests of SummaryTable.test.ts failed in the full
+      // suite, though not alone. Why is not traced.
+      if (rangedBy === 'bounds')
+        selection.update(boundsClause(null))
       selection.update(intervalClause(null))
-      if (emptyPicked.value)
-        selection.update(emptyClause(false))
+      rangedBy = undefined
+      clearEmpty()
       client.destroy()
     },
   }
