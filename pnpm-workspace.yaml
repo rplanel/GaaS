@@ -120,12 +120,10 @@ catalog:
   eslint-plugin-format: ^1.0.2
   evlog: 2.35.1
   h3: ^1.15.11
-  htl: ^0.3.1
   isomorphic-dompurify: ^3.4.0
   jiti: ^2.6.1
   jwt-decode: ^4.0.0
   lint-staged: ^16.2.7
-  meilisearch: ^0.53.0
   motion-v: ^2.2.0
   ofetch: ^1.5.1
   postgres: ^3.4.7
@@ -137,7 +135,6 @@ catalog:
   typescript: ^5.9.3
   ufo: ^1.6.1
   unbuild: ^3.6.1
-  uuid: ^13.0.0
   vue: ^3.5.44
   vue-router: ^5.4.0
   vue-tsc: ^3.1.5
@@ -151,7 +148,6 @@ catalogs:
     '@types/d3': ^7.4.3
     '@uwdata/mosaic-core': ^0.35.1
     '@uwdata/mosaic-sql': ^0.35.1
-    '@uwdata/vgplot': ^0.35.1
     d3: ^7.9.0
     d3-dsv: ^3.0.1
   nuxt:

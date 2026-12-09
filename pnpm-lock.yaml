@@ -21,9 +21,6 @@ catalogs:
     '@uwdata/mosaic-sql':
       specifier: ^0.35.1
       version: 0.35.1
-    '@uwdata/vgplot':
-      specifier: ^0.35.1
-      version: 0.35.1
     d3:
       specifier: ^7.9.0
       version: 7.9.0
@@ -160,9 +157,6 @@ catalogs:
     h3:
       specifier: ^1.15.11
       version: 1.15.11
-    htl:
-      specifier: ^0.3.1
-      version: 0.3.1
     isomorphic-dompurify:
       specifier: ^3.4.0
       version: 3.19.0
@@ -175,9 +169,6 @@ catalogs:
     lint-staged:
       specifier: ^16.2.7
       version: 16.4.0
-    meilisearch:
-      specifier: ^0.53.0
-      version: 0.53.0
     motion-v:
       specifier: ^2.2.0
       version: 2.3.0
@@ -211,9 +202,6 @@ catalogs:
     unbuild:
       specifier: ^3.6.1
       version: 3.6.1
-    uuid:
-      specifier: ^13.0.0
-      version: 13.0.2
     vue:
       specifier: ^3.5.44
       version: 3.5.44
@@ -708,9 +696,6 @@ importers:
       '@uwdata/mosaic-sql':
         specifier: catalog:dataviz
         version: 0.35.1
-      '@uwdata/vgplot':
-        specifier: catalog:dataviz
-        version: 0.35.1
       '@vue-flow/background':
         specifier: 'catalog:'
         version: 1.3.2(@vue-flow/core@1.48.2(vue@3.5.44(typescript@5.9.3)))(vue@3.5.44(typescript@5.9.3))
@@ -738,18 +723,12 @@ importers:
       evlog:
         specifier: 'catalog:'
         version: 2.35.1(ai@6.0.234(zod@4.4.3))(effect@4.1.2)(h3@1.15.11)(ofetch@1.5.1)(vite@8.3.5(@types/node@26.1.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(yaml@2.9.0))
-      htl:
-        specifier: 'catalog:'
-        version: 0.3.1
       isomorphic-dompurify:
         specifier: 'catalog:'
         version: 3.19.0(@noble/hashes@2.3.0)
       jwt-decode:
         specifier: 'catalog:'
         version: 4.0.0
-      meilisearch:
-        specifier: 'catalog:'
-        version: 0.53.0
       motion-v:
         specifier: 'catalog:'
         version: 2.3.0(@vueuse/core@14.3.0(vue@3.5.44(typescript@5.9.3)))(vue@3.5.44(typescript@5.9.3))
@@ -765,9 +744,6 @@ importers:
       shaders:
         specifier: 'catalog:'
         version: 2.5.135(vue@3.5.44(typescript@5.9.3))
-      uuid:
-        specifier: 'catalog:'
-        version: 13.0.2
       zod:
         specifier: 'catalog:'
         version: 4.4.3
@@ -5273,17 +5249,8 @@ packages:
       '@uwdata/mosaic-duckdb':
         optional: true
 
-  '@uwdata/mosaic-inputs@0.35.1':
-    resolution: {integrity: sha512-lh337mBpM9KBH3OyWa6dVrRNxHOrOmZFlVH1hRhIq3KN/rDznIFNhOXqjU9Ue2Zz3EOGKiUK3F+iAMLprid9Og==}
-
-  '@uwdata/mosaic-plot@0.35.1':
-    resolution: {integrity: sha512-Shi05W4xtI96COCusBFxfkIgM00HzgK/f8zQ7U1aW+RZ9fEOAquxyt3Y8hnE4vpJbJ6hljOSxUZRxPaKzdi3gg==}
-
   '@uwdata/mosaic-sql@0.35.1':
     resolution: {integrity: sha512-/0v4+yJnP3rLDNDmNlFOI+5fnURcrurD28GFhMt8zRD2sicSP18wn/KlRTitX6CwC1c0ImpaW5BcbqDnPCM8Zw==}
-
-  '@uwdata/vgplot@0.35.1':
-    resolution: {integrity: sha512-+sFzit4hbKJVwTXAOMI75udtY6f+pKNvALWxYjiav2MYrghnjf2Jngl4xrYkr7WIxMKsekYTkACdcX2P5uemFw==}
 
   '@uwdata/wk-geojson@0.0.1':
     resolution: {integrity: sha512-4RpnKbdrphwzP+BwgzuGRqA/s03oT1rzHAKdU43Ozn8J1BCTwS+2iAGQ7YQAnrCkCi213WtQ7VYaFjVtvZotPQ==}
@@ -8131,10 +8098,6 @@ packages:
     resolution: {integrity: sha512-kyCuEOWjJqZuDbRHzL8V93NzQhwIB71oFWSyzVo+KPZI+pnQPPxucdkrOZvkLRnrf5URsQM+IJ09Dw29cRALIA==}
     engines: {node: '>=10'}
 
-  htl@0.3.1:
-    resolution: {integrity: sha512-1LBtd+XhSc+++jpOOt0lCcEycXs/zTQSupOISnVAUmvGBpV7DH+C2M6hwV7zWYfpTMMg9ch4NO0lHiOTAMHdVA==}
-    engines: {node: '>=12'}
-
   html-encoding-sniffer@6.0.0:
     resolution: {integrity: sha512-CV9TW3Y3f8/wT0BRFc1/KAVQ3TUHiXmaAb6VW9vtiMFf7SLoMd1PdAc4W3KFOFETBJUb90KatHqlsZMWV+R9Gg==}
     engines: {node: ^20.19.0 || ^22.12.0 || >=24.0.0}
@@ -9066,9 +9029,6 @@ packages:
   media-typer@1.1.1:
     resolution: {integrity: sha512-yz3xRaG20c6/BOzvYoDaGtPmGscs7YivItZEEqe6GbwNfHuxu9YNmvnEkMzKldAGY4/80pRcQRZSEnhquk9XuQ==}
     engines: {node: '>= 0.8'}
-
-  meilisearch@0.53.0:
-    resolution: {integrity: sha512-nG4VXbEOSzUmtbfsgOo+t6yX1ECEgXaT4hC0ap9MBpQGK5xwT+NWYDENYsKWR75cVaWaAqva+ok4zHlgtdXlLw==}
 
   meow@8.1.2:
     resolution: {integrity: sha512-r85E3NdZ+mpYk1C6RjPFEMSE+s1iZMuHtsHAqY0DT3jZczl0diWUZ8g6oU7h0M9cD2EL+PzaYghhCLzR0ZNn5Q==}
@@ -11637,10 +11597,6 @@ packages:
 
   util-deprecate@1.0.2:
     resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
-
-  uuid@13.0.2:
-    resolution: {integrity: sha512-vzi9uRZ926x4XV73S/4qQaTwPXM2JBj6/6lI/byHH1jOpCzb0zDbfytgA9LcN/hzb2l7WQSQnxITOVx5un/wGw==}
-    hasBin: true
 
   valibot@1.4.2:
     resolution: {integrity: sha512-gjdCvJ6d3RyHAneqxMYMW9QMCwYMb3jpOO0IyHZV1bnRHFBHrX3VkIILt5XYR0WhwHiH7Mty8ovuPZ/O3gamrg==}
@@ -19782,27 +19738,7 @@ snapshots:
       '@uwdata/flechette': 2.8.1
       '@uwdata/mosaic-sql': 0.35.1
 
-  '@uwdata/mosaic-inputs@0.35.1':
-    dependencies:
-      '@uwdata/mosaic-core': 0.35.1
-      '@uwdata/mosaic-sql': 0.35.1
-
-  '@uwdata/mosaic-plot@0.35.1':
-    dependencies:
-      '@observablehq/plot': 0.6.17
-      '@uwdata/flechette': 2.8.1
-      '@uwdata/mosaic-core': 0.35.1
-      '@uwdata/mosaic-sql': 0.35.1
-      d3: 7.9.0
-
   '@uwdata/mosaic-sql@0.35.1': {}
-
-  '@uwdata/vgplot@0.35.1':
-    dependencies:
-      '@uwdata/mosaic-core': 0.35.1
-      '@uwdata/mosaic-inputs': 0.35.1
-      '@uwdata/mosaic-plot': 0.35.1
-      '@uwdata/mosaic-sql': 0.35.1
 
   '@uwdata/wk-geojson@0.0.1': {}
 
@@ -23152,8 +23088,6 @@ snapshots:
     dependencies:
       lru-cache: 6.0.0
 
-  htl@0.3.1: {}
-
   html-encoding-sniffer@6.0.0(@noble/hashes@2.3.0):
     dependencies:
       '@exodus/bytes': 1.15.1(@noble/hashes@2.3.0)
@@ -24245,8 +24179,6 @@ snapshots:
   mdurl@2.1.0: {}
 
   media-typer@1.1.1: {}
-
-  meilisearch@0.53.0: {}
 
   meow@8.1.2:
     dependencies:
@@ -29059,8 +28991,6 @@ snapshots:
       requires-port: 1.0.0
 
   util-deprecate@1.0.2: {}
-
-  uuid@13.0.2: {}
 
   valibot@1.4.2(typescript@5.9.3):
     optionalDependencies:

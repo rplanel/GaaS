@@ -89,7 +89,7 @@ Use an explicit import when the symbol is not in an auto-import context:
 ```typescript
 import { log } from 'evlog/client'
 
-log.warn({ action: 'search:failed', tag: 'useMeiliSearch', index, error: getErrorMessage(e) })
+log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(e) })
 log.error({ action: 'upload:failed', tag: 'useUploadFileToStorage', error: String(e) })
 ```
 

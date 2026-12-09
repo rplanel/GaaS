@@ -1,22 +1,6 @@
 <script setup lang="ts">
 const cards = [
   {
-    title: 'Mosaic table',
-    description: 'the data table is powered by Mosaic',
-    to: '/test/mosaic',
-  },
-  {
-    title: 'Meili table',
-    description: 'the data table is powered by Meili',
-    to: '/test/meili',
-  },
-
-  {
-    title: 'Meili with Mosaic table',
-    description: 'the data table is powered by Meili with Mosaic',
-    to: '/test/meili-with-mosaic',
-  },
-  {
     title: 'Summary table',
     description: 'a summary table over a file in Storage, on Mosaic and DuckDB-WASM',
     to: '/test/summary-table',

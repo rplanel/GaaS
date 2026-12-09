@@ -166,24 +166,14 @@ SPDX-FileCopyrightText = [
 SPDX-License-Identifier = "MIT"
 SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
 
-# Code copied from other projects, then changed by GaaS: the star field of
-# nuxt/ui's documentation site, and nuxt-meilisearch's search composable.
+# Code copied from another project, then changed by GaaS: the star field of
+# nuxt/ui's documentation site.
 
 [[annotations]]
 path = "packages/ui/app/components/SkyBg.vue"
 precedence = "override"
 SPDX-FileCopyrightText = [
   "2023 Nuxt",
-  "2025 Institut Pasteur",
-]
-SPDX-License-Identifier = "MIT"
-SPDX-FileContributor = "Rémi Planel <rplanel@gmail.com>"
-
-[[annotations]]
-path = "packages/ui/app/composables/meili/useMeiliSearch.ts"
-precedence = "override"
-SPDX-FileCopyrightText = [
-  "2022-present xlanex6 (Alex Duval)",
   "2025 Institut Pasteur",
 ]
 SPDX-License-Identifier = "MIT"
