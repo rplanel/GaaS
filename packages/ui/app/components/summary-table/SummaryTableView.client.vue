@@ -35,6 +35,15 @@ const props = withDefaults(defineProps<{
   selection?: Selection
 }>(), { ceiling: SUMMARY_TABLE_CEILING })
 
+const emit = defineEmits<{
+  /**
+   * The name of the table loaded in the page engine, once its rows are
+   * connected, and `undefined` just before it is dropped, when the source
+   * changes or the table unmounts. Sibling plots query it by that name.
+   */
+  tableName: [name: string | undefined]
+}>()
+
 /** How long a signed URL lives: a Parquet source is read through it for as long as the table is open. */
 const SIGNED_URL_SECONDS = 60 * 60
 
@@ -377,7 +386,6 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
     // developer is told the metadata are wrong (#295).
     for (const { field, given, read } of loaded.mismatches)
       log.warn({ action: 'summary_table:metadata_mismatch', tag: 'SummaryTableView', bucket: source.bucket, path: source.path, field, given, read })
-    tableName.value = name
     searchColumn = loaded.searchColumn
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
@@ -386,6 +394,9 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
       rowColumn: loaded.rowColumn,
       selection,
     })
+    // Set with the emit: the page is told of a drop only for a name it got.
+    tableName.value = name
+    emit('tableName', name)
   }
   catch (cause) {
     if (!isCurrent())
@@ -430,6 +441,10 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
   const name = engine.newTableName()
   onCleanup(() => {
     current = false
+    // The page is told first, so that its sibling plots let go of the table
+    // before it is dropped.
+    if (tableName.value)
+      emit('tableName', undefined)
     // The rows and the column summaries first, so that dropping the search
     // sends no query to the table being dropped.
     tableRows.value?.destroy()

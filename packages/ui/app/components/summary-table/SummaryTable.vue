@@ -23,11 +23,20 @@ defineProps<{
    */
   selection?: Selection
 }>()
+
+const emit = defineEmits<{
+  /**
+   * The name of the table loaded in the page engine (`usePageEngine`), once
+   * it is loaded and its rows are connected, and `undefined` just before it is dropped, when the
+   * source changes or the table unmounts. Sibling plots query it by that name.
+   */
+  tableName: [name: string | undefined]
+}>()
 </script>
 
 <template>
   <ClientOnly>
-    <SummaryTableView :source="source" :ceiling="ceiling" :columns="columns" :selection="selection">
+    <SummaryTableView :source="source" :ceiling="ceiling" :columns="columns" :selection="selection" @table-name="name => emit('tableName', name)">
       <template v-for="(_, name) in $slots" #[name]="slotProps">
         <slot :name="name" v-bind="slotProps ?? {}" />
       </template>
