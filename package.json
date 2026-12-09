@@ -10,6 +10,7 @@
   "scripts": {
     "postinstall": "node scripts/repos/postinstall.mjs",
     "repos": "node scripts/repos/download.mts",
+    "benchmark:summary-table": "node scripts/benchmark-summary-table.mts",
     "test": "pnpm --filter './packages/**' --filter @gaas/docs test && pnpm run test:scripts",
     "test:scripts": "node --test 'scripts/*/*.test.mts'",
     "dev": "pnpm run supabase:start && pnpm --filter ./playground dev",
