@@ -229,6 +229,12 @@ function onBlur() {
   readout.value = undefined
 }
 
+/** Whether a segment is pressed: the tail, while the keyboard has reached one of its values, says whether that value is picked. */
+function isPressed(segment: CategorySegment) {
+  const reached = segment.segment === 'tail' ? tailStep.value?.value : undefined
+  return reached ? samePick(picked.value, { segment: 'value', value: reached.value }) : isPicked(segment)
+}
+
 function samePick(a: CategoryPick | undefined, b: CategoryPick) {
   return a?.segment === b.segment && (a.segment !== 'value' || a.value === (b as { value: string }).value)
 }
@@ -313,7 +319,7 @@ function onKeydown(event: KeyboardEvent, segment: CategorySegment) {
           :data-picked="isPicked(segment) || undefined"
           role="button"
           tabindex="0"
-          :aria-pressed="isPicked(segment)"
+          :aria-pressed="isPressed(segment)"
           :aria-label="accessibleName(segment)"
           :aria-keyshortcuts="segment.segment === 'tail' ? 'ArrowLeft ArrowRight' : undefined"
           :x="segment.x"

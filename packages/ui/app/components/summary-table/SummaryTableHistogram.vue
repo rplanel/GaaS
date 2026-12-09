@@ -171,54 +171,47 @@ function brushedValues(from: number, to: number): [number, number] {
   return [valueAt(from), valueAt(to)]
 }
 
-/**
- * The lowest and highest values a brush over `values` keeps. Its clause keeps
- * every value in the pixels it covers, as the clause computes them, so a
- * pixel holding more than one integer keeps them all.
- */
-function keptValues(values: [number, number]): [number, number] {
-  const current = bins.value!
-  const scale = WIDTH / (current.count * current.step)
-  const pixel = (value: number) => Math.floor(scale * (value - current.start))
-  const [first, last] = values.map(pixel) as [number, number]
-  if (current.min === current.max)
-    return values
-  if (!current.integers)
-    return [Math.max(current.min, valueAt(first)), Math.min(current.max, valueAt(last + 1))]
-  let low = Math.ceil(valueAt(first))
-  while (pixel(low) < first) low++
-  while (pixel(low - 1) >= first) low--
-  let high = Math.floor(valueAt(last + 1))
-  while (pixel(high) > last) high--
-  while (pixel(high + 1) <= last) high++
-  return [Math.max(low, current.min), Math.min(high, current.max)]
-}
-
 /** Whether the "Filter range" inputs are open. */
 const rangeOpen = ref(false)
 const rangeId = useId()
 /** The range inputs' text: an empty one leaves its end of the range open. */
-const fromText = ref('')
-const toText = ref('')
+const rangeText = histogram.rangeText
 
 function publish() {
   const range = brush.value
   const values = range && range[1] > range[0] ? brushedValues(range[0], range[1]) : null
   histogram.filter(values)
-  // The range inputs show what the brush keeps, so that typed they keep the
-  // same rows: exactly for integers, to the inputs' rounding for decimals.
-  const kept = values && keptValues(values)
-  fromText.value = kept ? inputText(kept[0]) : ''
-  toText.value = kept ? inputText(kept[1]) : ''
+  // The range inputs follow the brush, then show what it keeps once it ends.
+  rangeText.value = values ? { from: inputText(values[0]), to: inputText(values[1]) } : { from: '', to: '' }
 }
 
 // A brush cleared, by a click, a control or the page, clears the inputs too.
 watch(brush, (range) => {
-  if (!range) {
-    fromText.value = ''
-    toText.value = ''
-  }
+  if (!range)
+    rangeText.value = { from: '', to: '' }
 })
+
+/** An extreme a brush keeps, as its input shows it: an infinite one is an open end, which keeps it too. */
+function keptText(value: number) {
+  return Number.isFinite(value) ? String(value) : ''
+}
+
+let keptReads = 0
+/**
+ * Show in the range inputs the lowest and highest values the brush keeps,
+ * so that typed back they keep the same rows. A brush over no value keeps
+ * the values it covers, which keep none either.
+ */
+async function showKept() {
+  const range = brush.value
+  if (!range || range[1] <= range[0])
+    return
+  const read = ++keptReads
+  const kept = await histogram.keptBy(brushedValues(range[0], range[1])).catch(() => undefined)
+  if (read !== keptReads || brush.value !== range || !kept)
+    return
+  rangeText.value = { from: keptText(kept[0]), to: keptText(kept[1]) }
+}
 
 /** The pixel `value` is drawn at, within the chart. */
 function pixelOf(value: number) {
@@ -248,12 +241,12 @@ function boundOf(text: string) {
  * covers. An empty bound leaves its end open; both empty clear the filter.
  */
 function onRangeInput(end: 'from' | 'to', text: string | number) {
-  ;(end === 'from' ? fromText : toText).value = String(text)
+  rangeText.value = { ...rangeText.value, [end]: String(text) }
   const current = bins.value
   if (!current)
     return
-  const low = boundOf(fromText.value)
-  const high = boundOf(toText.value)
+  const low = boundOf(rangeText.value.from)
+  const high = boundOf(rangeText.value.to)
   if (low === undefined && high === undefined) {
     brush.value = undefined
     histogram.filterBetween(undefined, undefined)
@@ -332,6 +325,9 @@ function onPointerUp(event: PointerEvent) {
   if (range && ((drag && !drag.moved && drag.mode === 'new') || range[1] <= range[0])) {
     brush.value = undefined
     publish()
+  }
+  else if (drag?.moved) {
+    void showKept()
   }
   drag = undefined
 }
@@ -429,7 +425,7 @@ function onPointerUp(event: PointerEvent) {
         color="neutral"
         variant="ghost"
         icon="i-lucide-sliders-horizontal"
-        :aria-label="`Filter range of ${column}`"
+        :aria-label="`Filter range of ${title ?? column}`"
         :aria-expanded="rangeOpen"
         :aria-controls="rangeId"
         @click="rangeOpen = !rangeOpen"
@@ -452,9 +448,9 @@ function onPointerUp(event: PointerEvent) {
         step="any"
         size="xs"
         class="w-24"
-        :model-value="fromText"
+        :model-value="rangeText.from"
         :placeholder="format(bins.lowest)"
-        :aria-label="`From, the lowest ${column} kept`"
+        :aria-label="`From, the lowest ${title ?? column} kept`"
         @update:model-value="onRangeInput('from', $event)"
       />
       <span class="text-xs text-dimmed" aria-hidden="true">–</span>
@@ -463,9 +459,9 @@ function onPointerUp(event: PointerEvent) {
         step="any"
         size="xs"
         class="w-24"
-        :model-value="toText"
+        :model-value="rangeText.to"
         :placeholder="format(bins.highest)"
-        :aria-label="`To, the highest ${column} kept`"
+        :aria-label="`To, the highest ${title ?? column} kept`"
         @update:model-value="onRangeInput('to', $event)"
       />
     </div>

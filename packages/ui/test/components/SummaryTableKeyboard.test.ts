@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { Selection } from '@uwdata/mosaic-core'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
@@ -84,9 +85,9 @@ afterEach(() => {
   wrapper = undefined
 })
 
-async function mountTable(path: string, source: Partial<SummaryTableSource> = {}) {
+async function mountTable(path: string, source: Partial<SummaryTableSource> = {}, props: Record<string, unknown> = {}) {
   wrapper = await mountSuspended(SummaryTable, {
-    props: { source: { bucket: 'analysis_files', path, ...source } },
+    props: { source: { bucket: 'analysis_files', path, ...source }, ...props },
   })
   return wrapper
 }
@@ -258,10 +259,49 @@ describe('category segments from the keyboard', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
     expect(tail().attributes('aria-pressed')).toBe('false')
   })
+
+  it('says whether the tail value reached is the one picked, and releases it with Enter', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    const tail = () => segmentButton(w, 'family', 'tail')
+
+    await press(tail(), 'ArrowRight')
+    await press(tail(), 'ArrowRight')
+    await vi.waitFor(() => expect(tail().attributes('aria-label')).toMatch(/^Detocs, /), { timeout: 10_000 })
+    await press(tail(), 'Enter')
+    await untilLoaded(w, '2 of 100 rows')
+    expect(tail().attributes('aria-pressed')).toBe('true')
+
+    // Bunzi, reached, is not the value picked.
+    await press(tail(), 'ArrowLeft')
+    await vi.waitFor(() => expect(tail().attributes('aria-label')).toMatch(/^Bunzi, /), { timeout: 10_000 })
+    expect(tail().attributes('aria-pressed')).toBe('false')
+    await press(tail(), 'ArrowRight')
+    await vi.waitFor(() => expect(tail().attributes('aria-label')).toMatch(/^Detocs, /), { timeout: 10_000 })
+    expect(tail().attributes('aria-pressed')).toBe('true')
+
+    // Enter on the pressed value releases it.
+    await press(tail(), 'Enter')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
+    expect(tail().attributes('aria-pressed')).toBe('false')
+  })
+
+  it('shows a segment\'s readout when it is focused, and hides it on blur', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    const readout = () => summaryOf(w, 'family').find('[role="tooltip"]')
+
+    await segmentButton(w, 'family', 'Thoeris').trigger('focus')
+    await vi.waitFor(() => expect(readout().text()).toBe('Thoeris: 30 rows, 30 %'), { timeout: 10_000 })
+    await segmentButton(w, 'family', 'Thoeris').trigger('blur')
+    await vi.waitFor(() => expect(readout().exists() ? readout().text() : '').toBe(''), { timeout: 10_000 })
+  })
 })
 
 /** Send a pointer event to the histogram of `column`, `x` px from its left edge. */
-async function point(w: VueWrapper, column: string, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number) {
+async function point(w: VueWrapper, column: string, type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointerenter', x: number) {
   summaryOf(w, column).find('svg').element.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
   await nextTick()
 }
@@ -353,16 +393,126 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
 
     // A brush elsewhere replaces typed bounds: left with it, they keep no row.
     await drag(w, 'id', 20, 60)
-    await vi.waitFor(() => expect(from.element.value).not.toBe('127'), { timeout: 10_000 })
-    const brushed = Number(to.element.value) - Number(from.element.value) + 1
-    await untilLoaded(w, `${brushed} of 250 rows`)
-    await vi.waitFor(() => expect(keptByBins(w, 'score')).toBe(brushed), { timeout: 10_000 })
+    // Once the brush ends, its inputs show the ids it keeps, every one of them.
+    await vi.waitFor(() => {
+      const brushed = Number(to.element.value) - Number(from.element.value) + 1
+      expect(from.element.value).not.toBe('127')
+      expect(w.text()).toContain(`${brushed} of 250 rows`)
+      expect(keptByBins(w, 'score')).toBe(brushed)
+    }, { timeout: 10_000 })
 
     // Clearing the inputs clears the brush and the filter.
     await from.setValue('')
     await to.setValue('')
     await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
     expect(brushOf(w, 'id')).toBeUndefined()
+  })
+
+  it('names the range controls by the column\'s title', async () => {
+    const w = await mountTable('systems.csv', {}, { columns: { score: { title: 'Defence score' } } })
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'Defence score')
+    expect(summaryOf(w, 'Defence score').find('button[aria-label^="Filter range"]').attributes('aria-label')).toBe('Filter range of Defence score')
+    await openRange(w, 'Defence score')
+    const { from, to } = rangeInputs(w, 'Defence score')
+    expect(from.attributes('aria-label')).toBe('From, the lowest Defence score kept')
+    expect(to.attributes('aria-label')).toBe('To, the highest Defence score kept')
+  })
+
+  it.each([
+    [0, 199.5, 249, '0.1', '99.3'],
+    [0, 143, 179, '0.1', '70.9'],
+  ])('shows the decimals a brush over %d to %d px keeps, which typed back keep its rows', async (left, right, kept, low, high) => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'score')
+    await openRange(w, 'score')
+    const { from, to } = rangeInputs(w, 'score')
+
+    await drag(w, 'score', left, right)
+    await untilLoaded(w, `${kept} of 250 rows`)
+    await vi.waitFor(() => {
+      expect(from.element.value).toBe(low)
+      expect(to.element.value).toBe(high)
+    }, { timeout: 10_000 })
+
+    // Clear the brush, then type its bounds back.
+    await summaryOf(w, 'score').find('button[aria-label="Clear the filter on score"]').trigger('click')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    await from.setValue(low)
+    await to.setValue(high)
+    await untilLoaded(w, `${kept} of 250 rows`)
+  })
+
+  it('keeps a typed range and its text when its column is hidden and shown again', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    await rangeInputs(w, 'id').from.setValue('127')
+    await rangeInputs(w, 'id').to.setValue('190')
+    await untilLoaded(w, '64 of 250 rows')
+
+    await w.setProps({ columns: { id: { hidden: true } } })
+    await vi.waitFor(() => expect(columnTitles(w)).not.toContain('id'), { timeout: 10_000 })
+    await w.setProps({ columns: {} })
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    expect(rangeInputs(w, 'id').from.element.value).toBe('127')
+    expect(rangeInputs(w, 'id').to.element.value).toBe('190')
+
+    // Typing one bound keeps the other.
+    await rangeInputs(w, 'id').from.setValue('130')
+    await untilLoaded(w, '61 of 250 rows')
+  })
+
+  it('replaces typed bounds with the empty rows when ∅ is picked', async () => {
+    const w = await mountTable('empties.tsv', { layout: { headerRow: 'first', types: ['integer', 'text', 'decimal'] } })
+    await untilLoaded(w, '5 rows')
+    await untilHistogram(w, 'score')
+    await openRange(w, 'score')
+    await rangeInputs(w, 'score').to.setValue('100')
+    await untilLoaded(w, '2 of 5 rows')
+
+    await press(summaryOf(w, 'score').find('svg[data-segment="empty"]'), 'Enter')
+
+    await untilLoaded(w, '3 of 5 rows')
+  })
+
+  it('leaves no clause in a shared selection once a histogram with typed bounds is gone', async () => {
+    const selection = Selection.crossfilter()
+    const w = await mountTable('systems.csv', {}, { selection })
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+    await rangeInputs(w, 'id').to.setValue('14')
+    await untilLoaded(w, '14 of 250 rows')
+    expect(selection.clauses.filter(clause => clause.predicate)).toHaveLength(1)
+
+    w.unmount()
+    wrapper = undefined
+
+    expect(selection.clauses.filter(clause => clause.predicate)).toHaveLength(0)
+  })
+
+  it('does not pre-aggregate over typed bounds when the pointer enters the histogram', async () => {
+    const selection = Selection.crossfilter()
+    const activate = vi.spyOn(selection, 'activate')
+    const w = await mountTable('systems.csv', {}, { selection })
+    await untilLoaded(w, '250 rows')
+    await untilHistogram(w, 'id')
+    await openRange(w, 'id')
+
+    await rangeInputs(w, 'id').to.setValue('14')
+    await untilLoaded(w, '14 of 250 rows')
+    await point(w, 'id', 'pointerenter', 50)
+    expect(activate).not.toHaveBeenCalled()
+
+    // With no typed bounds, it does.
+    await rangeInputs(w, 'id').to.setValue('')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    await point(w, 'id', 'pointerenter', 50)
+    expect(activate).toHaveBeenCalled()
   })
 
   it('leaves an end open when its bound is empty, and takes the bounds in either order', async () => {

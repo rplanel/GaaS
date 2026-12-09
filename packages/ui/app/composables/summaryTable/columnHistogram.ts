@@ -59,6 +59,11 @@ export interface ColumnHistogram {
    * here, with the filter it drew, so a histogram drawn again draws it.
    */
   brush: Ref<[number, number] | undefined>
+  /**
+   * The text of the range inputs, an empty one an open end: kept here, with
+   * the brush, so that a histogram drawn again shows it.
+   */
+  rangeText: Ref<{ from: string, to: string }>
   /** Whether the column summary has drawn: its total is read. */
   ready: Ref<boolean>
   error: Readonly<Ref<Error | undefined>>
@@ -73,6 +78,11 @@ export interface ColumnHistogram {
    * filter. Like `filter`, it replaces any other filter of the column.
    */
   filterBetween: (from: number | undefined, to: number | undefined) => void
+  /**
+   * The lowest and highest values a brush over `range` keeps, read from the
+   * rows by its own pixel predicate; undefined when it keeps none.
+   */
+  keptBy: (range: [number, number]) => Promise<[number, number] | undefined>
   /** Filter the rows to the empty ones, or clear that filter; it replaces a range. */
   pickEmpty: (picked: boolean) => void
   /**
@@ -164,6 +174,7 @@ export function connectColumnHistogram(params: {
   const emptyFiltered = ref(0)
   const emptyPicked = ref(false)
   const brush = ref<[number, number]>()
+  const rangeText = ref({ from: '', to: '' })
   const ready = ref(false)
   // A failed `prepare()` leaves no bins, so the queries after it succeed
   // with nothing to count: only a query's error is cleared by the next answer.
@@ -271,6 +282,7 @@ export function connectColumnHistogram(params: {
     reset() {
       rangedBy = undefined
       brush.value = undefined
+      rangeText.value = { from: '', to: '' }
     }
 
     override destroy() {
@@ -317,6 +329,7 @@ export function connectColumnHistogram(params: {
     reset: () => {
       rangedBy = undefined
       brush.value = undefined
+      rangeText.value = { from: '', to: '' }
     },
   }
 
@@ -387,8 +400,20 @@ export function connectColumnHistogram(params: {
     emptyFiltered,
     emptyPicked,
     brush,
+    rangeText,
     ready,
     error,
+    keptBy: async (range) => {
+      const predicate = intervalClause(range).predicate
+      if (!predicate)
+        return undefined
+      const [row] = (await coordinator.query(
+        Query.from(table).select({ low: min(field), high: max(field) }).where(predicate),
+      ) as FlechetteTable).toArray()
+      if (row?.low === null || row?.low === undefined)
+        return undefined
+      return [Number(row.low), Number(row.high)]
+    },
     // A clause is cleared before the next is set: Mosaic answers from the
     // clause updated last, and a cleared brush read after the bounds would
     // leave the other summaries unfiltered by this column.
@@ -434,9 +459,9 @@ export function connectColumnHistogram(params: {
     },
     destroy: () => {
       // Its clauses go with it, so no filter is left that nothing shows. The
-      // brush's is cleared even when unset: without that update, the other
-      // summaries of a table dropped as its source changes go on reading it
-      // (SummaryTable.test.ts, "logs nothing when the source changes").
+      // brush's is cleared even when unset, as before typed bounds: made
+      // conditional, four tests of SummaryTable.test.ts failed in the full
+      // suite, though not alone. Why is not traced.
       if (rangedBy === 'bounds')
         selection.update(boundsClause(null))
       selection.update(intervalClause(null))
