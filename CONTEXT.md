@@ -97,12 +97,16 @@ The form a user fills to start an analysis of one workflow: a dataset for each i
 _Avoid_: Invoke form, run form, launch form
 
 **Sync**:
-The server bringing an analysis up to date with Galaxy: reading its invocation and jobs, bringing the datasets its inputs were given up to date, and copying its output datasets into GaaS, so that what a user reads comes from GaaS and never from Galaxy directly. It runs on a schedule and when the analysis page asks for one.
+The server bringing an analysis up to date with Galaxy: reading its invocation and jobs, bringing the datasets its inputs were given up to date, and copying its output datasets into GaaS, so that what a user reads comes from GaaS and never from Galaxy directly. It runs on a schedule, when the analysis page asks for one, and when Galaxy announces a change to the analysis (a **Galaxy event**). The schedule stays when events flow, only slower: an event can be lost, so it wakes the sync but never replaces it (ADR 0012).
 _Avoid_: Poll, refresh, update, import
 
 **Sync request**:
-A sync the analysis page asked for, stored on the analysis row as `sync_requested_at` so it outlives a dropped wake-up and a restart. A request is not sync state: the next run of the task takes the analysis up whatever its row says, and the request is spent when the attempt it asked for finishes. A request made while the analysis is syncing survives that sync for the run after.
+A sync the analysis page or a **Galaxy event** asked for, stored on the analysis row as `sync_requested_at` so it outlives a dropped wake-up and a restart. The page's request is made for any analysis, and takes it up even while a failing sync is backing off; a Galaxy event's request is made only for an analysis whose last sync succeeded, so a failing one keeps its backoff. A request is not sync state: the next run of the task takes the analysis up whatever its row says, and the request is spent when the attempt it asked for finishes. A request made while the analysis is syncing survives that sync for the run after.
 _Avoid_: Sync state, queued sync, pending sync
+
+**Galaxy event**:
+A message Galaxy pushes to GaaS when something of an analysis changed in Galaxy, such as a job starting or finishing or a dataset being written. It names what changed, not how, so GaaS answers it with a **Sync request** for that analysis and reads the change through the sync. Galaxy sends them only when its admin has turned them on, and does not resend one GaaS missed while disconnected; Galaxy 26.1 does not announce an invocation finishing, so the sync checks again on its own shortly after the last job ends.
+_Avoid_: Notification (a Galaxy notification is a message for a user), SSE, push, webhook
 
 **Parameter**:
 A value a step takes, as against an input, which is a dataset it takes. A workflow's author fixes a parameter when they save the workflow, and an analysis may submit its own value for any of them; for a parameter nobody supplies, Galaxy uses the tool's own default. A tool may declare a parameter *optional*, and the form says so beside its label. Being optional only excuses an empty string from the tool's own checks, so a parameter not declared optional is not marked required: whether an empty one is refused is up to those checks.
