@@ -498,10 +498,13 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       return table
     }),
     dropDerived: (name, table) => inTurn(name, async () => {
-      // Queued behind every query already sent: one that reads `table` has
-      // run by the time it is dropped.
-      if (derived.get(name)?.delete(table))
-        await coordinator.exec(`DROP TABLE IF EXISTS ${table}`)
+      if (!derived.get(name)?.delete(table))
+        return
+      // Mosaic holds a query for a frame to consolidate it, but queues an
+      // exec at once: a query of its own, answered in turn after every query
+      // sent before it, lets a query that reads `table` run before the drop.
+      await coordinator.query('SELECT 1', { cache: false })
+      await coordinator.exec(`DROP TABLE IF EXISTS ${table}`)
     }),
     newTableName: () => `summary_table_${++names}`,
   }

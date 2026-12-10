@@ -77,13 +77,14 @@ const SEARCH_DEBOUNCE_MS = 250
 
 /** The search box's text, and the last text it asked to filter by. */
 const searchInput = ref('')
-let searchPublished = ''
+let searchAsked = ''
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 /**
- * Counts the texts asked for: a text whose hits are read once a later text,
- * or none, was asked for is not published.
+ * Counts the texts asked for, and the searches cancelled: a text whose hits
+ * are read once a later text was asked for, or the search cancelled, is not
+ * published.
  */
-let searchRun = 0
+let searchGeneration = 0
 
 /** What the search reads: the loaded table, its search column and its row column. */
 interface SearchTarget {
@@ -94,29 +95,47 @@ interface SearchTarget {
 
 /** The loaded table's search target, while it has a search column. */
 let searchTarget: SearchTarget | undefined
-/** The hits (`searchHitsQuery`) the published search filters by, if any. */
-let searchHits: string | undefined
 
-/** Drop the hits a published search filtered by, once its clause is replaced. */
-function dropHits(target: SearchTarget, hits: string | undefined) {
+/**
+ * The search the selection filters by: its text, empty for none, and its hits
+ * (`searchHitsQuery`), which a table with no row column has none of.
+ */
+interface AppliedSearch {
+  text: string
+  hits?: string
+}
+let searchApplied: AppliedSearch = { text: '' }
+
+/** Drop hits of the loaded table `table` that no clause filters by any more. */
+function dropHits(table: string, hits: string | undefined) {
   if (!hits)
     return
-  engine.dropDerived(target.table, hits).catch((cause) => {
-    log.warn({ action: 'summary_table:search_drop_failed', tag: 'SummaryTableView', table: target.table, error: errorText(cause) })
+  engine.dropDerived(table, hits).catch((cause) => {
+    log.warn({ action: 'summary_table:search_drop_failed', tag: 'SummaryTableView', table, error: errorText(cause) })
   })
+}
+
+/**
+ * Empty the search box and stop any search on its way, and answer the search
+ * the selection filtered by, which the caller takes out of it.
+ */
+function cancelSearch(): AppliedSearch {
+  clearTimeout(searchTimer)
+  searchGeneration++
+  searchAsked = ''
+  searchInput.value = ''
+  const applied = searchApplied
+  searchApplied = { text: '' }
+  return applied
 }
 
 /** The source of the search clause; `Selection.reset()` empties the box through it. */
 const searchSource = {
   reset() {
-    clearTimeout(searchTimer)
-    searchRun++
-    searchPublished = ''
-    searchInput.value = ''
     // The reset takes the clause out of the selection: its hits go with it.
+    const applied = cancelSearch()
     if (searchTarget)
-      dropHits(searchTarget, searchHits)
-    searchHits = undefined
+      dropHits(searchTarget.table, applied.hits)
   },
 }
 
@@ -125,46 +144,51 @@ const searchSource = {
  * the rows among its hits `hits`. A table with no row column has none, and
  * is filtered by its search column, which was lower-cased once, at load.
  */
-function searchClause(target: SearchTarget, text: string, hits?: string): SelectionClause {
-  const predicate = !text
-    ? null
-    : hits && target.rowColumn ? hitsPredicate(target.rowColumn, hits) : searchPredicate(target.searchColumn, text)
+function searchClause(target: SearchTarget, { text, hits }: AppliedSearch): SelectionClause {
+  let predicate = null
+  if (text && hits && target.rowColumn)
+    predicate = hitsPredicate(target.rowColumn, hits)
+  else if (text)
+    predicate = searchPredicate(target.searchColumn, text)
   return { ...clauseMatch(target.searchColumn, text, { source: searchSource }), predicate }
 }
 
 /**
- * Filter by `text`: its hits are read once (#303), then the clause is
- * published, unless another text, or none, was asked for meanwhile.
+ * Filter by `text`: its hits are read once (#303), then its clause replaces
+ * the applied one, unless another text was asked for, or the search
+ * cancelled, meanwhile. When its hits cannot be read, the applied search
+ * stays, and asking for it again, or for none, works as ever.
  */
 async function publishSearch(text: string) {
   const target = searchTarget
-  if (text === searchPublished || !target)
+  if (text === searchAsked || !target)
     return
-  searchPublished = text
-  const run = ++searchRun
+  searchAsked = text
+  const generation = ++searchGeneration
+  const isCurrent = () => generation === searchGeneration && target === searchTarget
   let hits: string | undefined
   if (text && target.rowColumn) {
     try {
       hits = await engine.derive(target.table, searchHitsQuery(target.table, target.searchColumn, target.rowColumn, text))
     }
     catch (cause) {
-      if (run === searchRun && target === searchTarget) {
-        searchPublished = ''
+      if (isCurrent()) {
+        searchAsked = searchApplied.text
         log.error({ action: 'summary_table:search_failed', tag: 'SummaryTableView', table: target.table, error: errorText(cause) })
       }
       return
     }
-    if (run !== searchRun || target !== searchTarget) {
-      dropHits(target, hits)
+    if (!isCurrent()) {
+      dropHits(target.table, hits)
       return
     }
   }
-  const replaced = searchHits
-  searchHits = hits
-  selection.update(searchClause(target, text, hits))
-  // After the update: every query that reads the replaced hits was sent
-  // before their drop, which the engine runs after them.
-  dropHits(target, replaced)
+  const replaced = searchApplied
+  searchApplied = { text, hits }
+  selection.update(searchClause(target, searchApplied))
+  // After the update: no query sent from here on reads the replaced hits,
+  // and the engine drops them after every query sent before.
+  dropHits(target.table, replaced.hits)
 }
 
 watch(searchInput, (text) => {
@@ -177,16 +201,11 @@ watch(searchInput, (text) => {
  * hits go with the table (`PageEngine.drop`).
  */
 function dropSearch() {
-  const published = searchPublished
+  const applied = cancelSearch()
   const target = searchTarget
-  clearTimeout(searchTimer)
-  searchRun++
-  searchPublished = ''
-  searchInput.value = ''
-  searchHits = undefined
   searchTarget = undefined
-  if (published && target)
-    selection.update(searchClause(target, ''))
+  if (applied.text && target)
+    selection.update(searchClause(target, { text: '' }))
 }
 
 /** The cell slots given (`<column>-cell`), passed through to `UTable`. */

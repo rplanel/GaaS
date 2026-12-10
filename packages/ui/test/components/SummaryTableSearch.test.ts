@@ -450,6 +450,23 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
   })
 
+  it('drops a search\'s hits with the table when the table loads again', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    expect(await hitTables()).toHaveLength(1)
+
+    // A new source loads the table again, under a new name.
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.parquet' } })
+
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('250 rows')
+      expect(w.text()).not.toContain('of 250 rows')
+    }, { timeout: 15_000 })
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
   it('drops a search\'s hits when its text is replaced or cleared, and when the table is dropped', async () => {
     const w = await mountTable('search.csv')
     await untilLoaded(w, '8 rows')
@@ -536,6 +553,28 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     logged.mockRestore()
   })
 
+  it('keeps the search it filters by when another text\'s hits cannot be read, and an emptied box clears it', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => undefined as never)
+    const { coordinator } = usePageEngine()
+    const exec = coordinator.exec.bind(coordinator)
+    const spied = vi.spyOn(coordinator, 'exec').mockImplementation(((query: Parameters<typeof coordinator.exec>[0], options?: Parameters<typeof coordinator.exec>[1]) =>
+      String(query).includes('zor') ? Promise.reject(new Error('out of memory')) : exec(query, options)) as typeof coordinator.exec)
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:search_failed', error: 'out of memory' })), { timeout: 15_000 })
+    expect(ids(w)).toEqual(['1', '2'])
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ['1', '2', '3', '4', '5', '6', '7', '8'])
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+    spied.mockRestore()
+    logged.mockRestore()
+  })
+
   it('searches the search column itself over a Parquet file that has no row column', async () => {
     const w = await mountTable('row_number_clash.parquet')
     await untilLoaded(w, '4 rows')
@@ -550,15 +589,32 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
   })
 
   it('searches a Parquet file read in place by its hits', async () => {
-    const queries = recordQueries()
     const w = await mountTable('systems.parquet')
     await untilLoaded(w, '250 rows')
+    await vi.waitFor(() => expect(filteredValues(w, 'system').length).toBeGreaterThan(1), { timeout: 15_000 })
+    const queries = recordQueries()
 
     await search(w, 'gab')
 
-    await vi.waitFor(() => expect(w.text()).toContain('50 of 250 rows'), { timeout: 15_000 })
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('50 of 250 rows')
+      expect(filteredValues(w, 'system')).toEqual(['Gabija'])
+    }, { timeout: 15_000 })
     queries.stop()
-    expect(await hitTables()).toHaveLength(1)
+    const [hits] = await hitTables()
+    expect(hits).toBeDefined()
+    const filtered = queries.sent.filter(sql => /\bWHERE\b/i.test(sql))
+    expect(filtered.length).toBeGreaterThan(0)
+    expect(filtered.filter(sql => !sql.includes(hits!))).toEqual([])
     expect(queries.sent.filter(sql => sql.includes('contains('))).toEqual([])
+
+    await search(w, 'nothing matches this')
+    await vi.waitFor(() => expect(w.text()).toContain('0 of 250 rows'), { timeout: 15_000 })
+    await search(w, '')
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('250 rows')
+      expect(w.text()).not.toContain('of 250 rows')
+    }, { timeout: 15_000 })
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
   })
 })
