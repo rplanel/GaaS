@@ -250,6 +250,9 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     }
 
     await untilRows(w, '1 of 8 rows', ['2'])
+    // Read once more: when the last count lands with both timers overdue,
+    // the wait's can run first and end the test before the sampler's.
+    counts.add(count.textContent!.trim())
     clearInterval(sampling)
     // A gap past the debounce would filter on a prefix rightly: say so.
     expect(counts, `longest gap between keystrokes: ${Math.round(longestGap)} ms`).toEqual(new Set(['8 rows', '1 of 8 rows']))
