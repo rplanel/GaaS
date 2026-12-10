@@ -60,7 +60,7 @@ Booleans were left out. These are not Mosaic's exact SQL, so compare the ratios 
 | The same search as one `CREATE TEMP TABLE hits AS SELECT row …` | 0.20 s | — | 0.034 s |
 | The 43 summaries filtered by `row IN (SELECT row FROM hits)`, 31 hits | 0.09 s | — | 0.09 s |
 | `contains(search, 'pseudomonas')` (108,222 rows): 43 summaries, `contains` each time | 11.75 s | — | 1.81 s |
-| The same, hit set once (0.29 s / 0.03 s) plus 43 semi-join queries | 0.58 s | — | 0.44 s |
+| The same, after the hit set is built once (0.29 s / 0.03 s): the 43 semi-join queries alone, so 0.87 s in total on 1 thread | 0.58 s | — | 0.44 s |
 | DuckDB `fts` index over the 19 text columns (`PRAGMA create_fts_index`) | 45.0 s | — | 7.1 s |
 | One `match_bm25` query over that index | 0.105 s | — | — |
 
