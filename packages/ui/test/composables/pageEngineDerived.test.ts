@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
 
@@ -22,11 +22,19 @@ beforeAll(async () => {
   usePageEngine({ duckdb: await createNodeDuckDB({}) })
 }, 30_000)
 
+// happy-dom's frame is one immediate tick, shorter than DuckDB takes to
+// answer a query, so a drop that no longer waited a frame would still pass.
+// A browser's frame is about 16 ms.
+beforeEach(() => {
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 16))
+})
+
 const loadedNames: string[] = []
 
 afterEach(async () => {
   for (const name of loadedNames.splice(0))
     await usePageEngine().drop(name)
+  vi.unstubAllGlobals()
 })
 
 async function loadTable() {
