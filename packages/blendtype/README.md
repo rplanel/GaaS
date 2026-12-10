@@ -321,6 +321,7 @@ const result = await Effect.runPromise(analysisPipeline)
 | `tools` | `getTool` | Tool discovery and metadata |
 | `jobs` | `getJob` | Job status monitoring |
 | `invocations` | `getInvocation` | Workflow invocation tracking |
+| `events` | `streamGalaxyEvents` | Galaxy's event stream (Galaxy 26.1+): one connection, no retry, no reconnect |
 | `errors` | `WorkflowError`, `HistoryError`, `GalaxyApiError`, etc. | Error types and utilities |
 | `types` | Galaxy-specific type definitions | All REST API TypeScript types |
 
@@ -350,6 +351,7 @@ src/
 ├── tools.ts          # Tool operations
 ├── jobs.ts           # Job monitoring
 ├── invocations.ts    # Invocation tracking
+├── events.ts         # Galaxy's event stream
 ├── errors.ts         # Error types and utilities
 ├── helpers.ts        # Utility functions
 └── types/            # All Galaxy API TypeScript types

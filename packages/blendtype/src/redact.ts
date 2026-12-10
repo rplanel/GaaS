@@ -90,7 +90,19 @@ export function redactUrl(text: string, url: string): string {
  * and a caller tells a timed-out call by its type.
  */
 export function withoutUrl(error: unknown, url: string): Error {
-  return copyWithout(error, url, new Set(), 0)
+  return copyWithout(error, text => redactUrl(text, url), new Set(), 0)
+}
+
+/**
+ * `error` rebuilt as a plain `Error` that keeps what a log renders — its name,
+ * its message, its stack, its cause chain and its status, as
+ * {@link withoutUrl} keeps them — and leaves the request it sent behind. A
+ * fetch error keeps that request's options, and their headers carry the
+ * `x-api-key` Galaxy was called with; a call with nothing to redact from a
+ * URL still has those to drop.
+ */
+export function withoutRequest(error: unknown): Error {
+  return copyWithout(error, text => text, new Set(), 0)
 }
 
 /**
@@ -110,22 +122,22 @@ function textOf(value: unknown): string {
   }
 }
 
-function copyWithout(error: unknown, url: string, seen: Set<unknown>, depth: number): Error {
+function copyWithout(error: unknown, redact: (text: string) => string, seen: Set<unknown>, depth: number): Error {
   if (Cause.isTimeoutError(error))
     return error
   if (!(error instanceof Error))
-    return new Error(redactUrl(textOf(error), url))
+    return new Error(redact(textOf(error)))
 
   seen.add(error)
-  const copy = new Error(redactUrl(textOf(error.message), url))
-  copy.name = typeof error.name === 'string' ? redactUrl(error.name, url) : 'Error'
-  copy.stack = typeof error.stack === 'string' ? redactUrl(error.stack, url) : undefined
+  const copy = new Error(redact(textOf(error.message)))
+  copy.name = typeof error.name === 'string' ? redact(error.name) : 'Error'
+  copy.stack = typeof error.stack === 'string' ? redact(error.stack) : undefined
   const { statusCode, status } = error as { statusCode?: unknown, status?: unknown }
   if (typeof statusCode === 'number')
     Object.assign(copy, { statusCode })
   if (typeof status === 'number')
     Object.assign(copy, { status })
   if (error.cause !== undefined && !seen.has(error.cause) && depth < MAX_CAUSE_DEPTH)
-    copy.cause = copyWithout(error.cause, url, seen, depth + 1)
+    copy.cause = copyWithout(error.cause, redact, seen, depth + 1)
   return copy
 }
