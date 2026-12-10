@@ -405,6 +405,19 @@ async function hitTables() {
   return result.toArray().map(row => String(row.name)).sort()
 }
 
+/**
+ * Wait until every column summary has drawn, then until DuckDB has answered
+ * every query sent before: a summary's first query, which is no search's,
+ * is not recorded after it (R8).
+ */
+async function untilEverySummaryDrawn(w: VueWrapper) {
+  await vi.waitFor(() => {
+    for (const column of columnTitles(w))
+      expect(summaryOf(w, column).findAll('[data-layer="total"] rect').length, column).toBeGreaterThan(0)
+  }, { timeout: 15_000 })
+  await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+}
+
 /** Record the SQL of every query the coordinator is sent, until `stop()`. */
 function recordQueries() {
   const sent: string[] = []
@@ -488,6 +501,7 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     const w = await mountTable('search.csv')
     await untilLoaded(w, '8 rows')
     await vi.waitFor(() => expect(filteredValues(w, 'system')).toHaveLength(8), { timeout: 15_000 })
+    await untilEverySummaryDrawn(w)
     const queries = recordQueries()
 
     await search(w, 'thoer')
@@ -838,6 +852,7 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.parquet')
     await untilLoaded(w, '250 rows')
     await vi.waitFor(() => expect(filteredValues(w, 'system').length).toBeGreaterThan(1), { timeout: 15_000 })
+    await untilEverySummaryDrawn(w)
     const queries = recordQueries()
 
     await search(w, 'gab')
