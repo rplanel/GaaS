@@ -4,8 +4,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import { clausePoint, Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import SummaryTable from '../../app/components/summary-table/SummaryTable.vue'
 import { usePageEngine } from '../../app/composables/usePageEngine'
 import { createNodeDuckDB } from '../nodeDuckDB'
@@ -29,6 +30,11 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  *
  * `search_separator.csv`: 2 rows of `id` and `name`. Row 1's name is `Wad`,
  * U+001F (the search column's separator), then `jet`; row 2's is Kiwa.
+ *
+ * `row_number_clash.parquet`: 4 rows of `id`, `name` (Thoeris, Gabija,
+ * THOERIS II, Zorya) and a column of the file's own named `file_row_number`
+ * (10 to 40), which hides the row number DuckDB reads Parquet rows by, so
+ * the table has no row column.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -83,6 +89,7 @@ beforeAll(async () => {
   usePageEngine({
     duckdb: await createNodeDuckDB({
       [signedUrl('systems.parquet')]: fixture('systems.parquet'),
+      [signedUrl('row_number_clash.parquet')]: fixture('row_number_clash.parquet'),
     }),
   })
 }, 30_000)
@@ -94,9 +101,9 @@ afterEach(() => {
   wrapper = undefined
 })
 
-async function mountTable(path: string, source: Partial<SummaryTableSource> = {}) {
+async function mountTable(path: string, source: Partial<SummaryTableSource> = {}, selection?: Selection) {
   wrapper = await mountSuspended(SummaryTable, {
-    props: { source: { bucket: 'analysis_files', path, ...source } },
+    props: { source: { bucket: 'analysis_files', path, ...source }, selection },
   })
   return wrapper
 }
@@ -382,5 +389,493 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     await untilLoaded(w, '8 rows')
 
     expect(searchBox(w).exists()).toBe(false)
+  })
+})
+
+/**
+ * The tables of a search's hits (`PageEngine.derive`): one column, the
+ * table's row column. Read uncached, as Mosaic caches an answer by its SQL.
+ */
+async function hitTables() {
+  const result = await usePageEngine().coordinator.query(`
+    SELECT table_name AS name FROM information_schema.columns
+    WHERE table_name LIKE 'derived_table_%'
+    GROUP BY table_name
+    HAVING count(*) = 1 AND bool_and(column_name LIKE '__gaas_row%')`, { cache: false })
+  return result.toArray().map(row => String(row.name)).sort()
+}
+
+/**
+ * Wait until every column summary has drawn, then until DuckDB has answered
+ * every query sent before: a summary's first query, which is no search's,
+ * is not recorded after it (R8).
+ */
+async function untilEverySummaryDrawn(w: VueWrapper) {
+  await vi.waitFor(() => {
+    for (const column of columnTitles(w))
+      expect(summaryOf(w, column).findAll('[data-layer="total"] rect').length, column).toBeGreaterThan(0)
+  }, { timeout: 15_000 })
+  await usePageEngine().coordinator.query('SELECT 1', { cache: false })
+}
+
+/** Record the SQL of every query the coordinator is sent, until `stop()`. */
+function recordQueries() {
+  const sent: string[] = []
+  const { coordinator } = usePageEngine()
+  const query = coordinator.query.bind(coordinator)
+  const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sql: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+    sent.push(String(sql))
+    return query(sql as never, options)
+  }) as typeof coordinator.query)
+  return { sent, stop: () => spied.mockRestore() }
+}
+
+/** Why a read of hits fails in `spyHitsReads`: it names a signed URL, token included. */
+const READ_FAILURE = `IO Error: Could not read ${signedUrl('search.csv').replace('token=t', 'token=secret')}`
+/** `READ_FAILURE` as the reader is shown it and the log has it. */
+const READ_FAILURE_SHOWN = `IO Error: Could not read ${STORAGE}/search.csv?[redacted]`
+
+/**
+ * Spy on the reads of hits (`coordinator.exec`) until the test ends: a read
+ * of a text in `fail` is rejected with `READ_FAILURE`, the first read only of
+ * a text in `failOnce`, and one of a text in `hold` waits in `held` until
+ * released, then fails if its text is in `fail` too. `release` answers once
+ * the read is done. A read is told by its search (`searchPredicate`), not by
+ * the text alone: a pre-aggregate's SQL can hold a cell such as `gab%A`.
+ */
+function spyHitsReads({ fail = [], failOnce = [], hold = [] }: { fail?: string[], failOnce?: string[], hold?: string[] }) {
+  const { coordinator } = usePageEngine()
+  const exec = coordinator.exec.bind(coordinator)
+  const held: { release: () => Promise<void> }[] = []
+  const failedOnce = new Set<string>()
+  const spied = vi.spyOn(coordinator, 'exec').mockImplementation(((query: Parameters<typeof coordinator.exec>[0], options?: Parameters<typeof coordinator.exec>[1]) => {
+    const sql = String(query)
+    const reads = (text: string) => sql.includes(`lower('${text}')`)
+    const failing = fail.some(reads)
+    const once = failOnce.find(text => reads(text) && !failedOnce.has(text))
+    if (once !== undefined) {
+      failedOnce.add(once)
+      return Promise.reject(new Error(READ_FAILURE))
+    }
+    if (hold.some(reads)) {
+      let release!: () => void
+      const done = new Promise<void>((resolve) => {
+        release = resolve
+      }).then(() => failing ? Promise.reject(new Error(READ_FAILURE)) : exec(query, options))
+      held.push({ release: () => {
+        release()
+        return done.then(() => undefined, () => undefined)
+      } })
+      return done
+    }
+    if (failing)
+      return Promise.reject(new Error(READ_FAILURE))
+    return exec(query, options)
+  }) as typeof coordinator.exec)
+  // Restored even when the test fails: a spy left on would wrap itself next.
+  onTestFinished(() => spied.mockRestore())
+  return { held }
+}
+
+/** Silence and record `log.error` until the test ends. */
+function spyErrorLog() {
+  const logged = vi.spyOn(log, 'error').mockImplementation(() => undefined as never)
+  onTestFinished(() => logged.mockRestore())
+  return logged
+}
+
+/** What the table says of a search that did not filter, if it says anything. */
+function searchFailure(w: VueWrapper) {
+  const said = w.find('p[role="alert"]')
+  return said.exists() ? said.text() : undefined
+}
+
+async function clearFilters(w: VueWrapper) {
+  await w.findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+}
+
+const ALL_ROWS = ['1', '2', '3', '4', '5', '6', '7', '8']
+
+describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
+  it('filters the rows and every column summary by the hits, not by the search column', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await vi.waitFor(() => expect(filteredValues(w, 'system')).toHaveLength(8), { timeout: 15_000 })
+    await untilEverySummaryDrawn(w)
+    const queries = recordQueries()
+
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await vi.waitFor(() => expect(filteredValues(w, 'system').sort()).toEqual(['THOERIS II', 'Thoeris']), { timeout: 15_000 })
+    queries.stop()
+    const [hits] = await hitTables()
+    expect(hits).toBeDefined()
+    // Every query the search sent reads its hits, and none scans the text.
+    const filtered = queries.sent.filter(sql => /\bWHERE\b/i.test(sql))
+    expect(filtered.length).toBeGreaterThan(0)
+    expect(filtered.filter(sql => !sql.includes(hits!))).toEqual([])
+    expect(queries.sent.filter(sql => sql.includes('contains('))).toEqual([])
+  })
+
+  it('drops a search\'s hits when "Clear filters" empties the box', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    expect(await hitTables()).toHaveLength(1)
+
+    await w.findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+
+    await untilRows(w, '8 rows', ['1', '2', '3', '4', '5', '6', '7', '8'])
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
+  it('drops a search\'s hits with the table when the table loads again', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    expect(await hitTables()).toHaveLength(1)
+
+    // A new source loads the table again, under a new name.
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.parquet' } })
+
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('250 rows')
+      expect(w.text()).not.toContain('of 250 rows')
+    }, { timeout: 15_000 })
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
+  it('drops a search\'s hits when its text is replaced or cleared, and when the table is dropped', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    expect(await hitTables()).toEqual([])
+
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    const first = await hitTables()
+    expect(first).toHaveLength(1)
+
+    await search(w, 'zor')
+    await untilRows(w, '1 of 8 rows', ['4'])
+    await vi.waitFor(async () => {
+      const second = await hitTables()
+      expect(second).toHaveLength(1)
+      expect(second).not.toEqual(first)
+    }, { timeout: 15_000 })
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ['1', '2', '3', '4', '5', '6', '7', '8'])
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+
+    await search(w, 'kiwa')
+    await untilRows(w, '1 of 8 rows', ['7'])
+    expect(await hitTables()).toHaveLength(1)
+    w.unmount()
+    wrapper = undefined
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
+  it('shows a text\'s own rows each time it comes back, never another text\'s', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'zor')
+    await untilRows(w, '1 of 8 rows', ['4'])
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'nothing matches this')
+    await vi.waitFor(() => expect(w.text()).toContain('0 of 8 rows'), { timeout: 15_000 })
+    await search(w, 'zor')
+    await untilRows(w, '1 of 8 rows', ['4'])
+  })
+
+  it('never shows a text replaced while its hits are still read, nor keeps its hits', async () => {
+    const logged = vi.spyOn(log, 'error')
+    const { coordinator } = usePageEngine()
+    const exec = coordinator.exec.bind(coordinator)
+    // Hold the reading of the first text's hits until the second is typed.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let holding = false
+    const spied = vi.spyOn(coordinator, 'exec').mockImplementation(((query: Parameters<typeof coordinator.exec>[0], options?: Parameters<typeof coordinator.exec>[1]) => {
+      if (String(query).includes('thoer')) {
+        holding = true
+        return held.then(() => exec(query, options))
+      }
+      return exec(query, options)
+    }) as typeof coordinator.exec)
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    const counts = new Set<string>()
+    const count = w.find('p[aria-live="polite"]').element
+    const sampling = setInterval(() => counts.add(count.textContent!.trim()), 5)
+
+    await search(w, 'thoer')
+    await vi.waitFor(() => expect(holding).toBe(true), { timeout: 15_000 })
+    await search(w, 'zor')
+    // Past the debounce: the second text is published once the first's
+    // hits are read, which the engine does in turn.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    release()
+
+    await untilRows(w, '1 of 8 rows', ['4'])
+    await vi.waitFor(async () => expect(await hitTables()).toHaveLength(1), { timeout: 15_000 })
+    clearInterval(sampling)
+    spied.mockRestore()
+    expect(counts).toEqual(new Set(['8 rows', '1 of 8 rows']))
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+
+  it('keeps the search it filters by when another text\'s hits cannot be read, and an emptied box clears it', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => undefined as never)
+    const { coordinator } = usePageEngine()
+    const exec = coordinator.exec.bind(coordinator)
+    const spied = vi.spyOn(coordinator, 'exec').mockImplementation(((query: Parameters<typeof coordinator.exec>[0], options?: Parameters<typeof coordinator.exec>[1]) =>
+      String(query).includes('zor') ? Promise.reject(new Error('out of memory')) : exec(query, options)) as typeof coordinator.exec)
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:search_failed', error: 'out of memory' })), { timeout: 15_000 })
+    expect(ids(w)).toEqual(['1', '2'])
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ['1', '2', '3', '4', '5', '6', '7', '8'])
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+    spied.mockRestore()
+    logged.mockRestore()
+  })
+
+  it('tells the reader a text did not filter and why, never with a signed URL\'s token, and which search still does', async () => {
+    const logged = spyErrorLog()
+    spyHitsReads({ fail: ['zor'] })
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+
+    // No search filters yet.
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(searchFailure(w)).toBe(`Not filtered: searching for “zor” failed (${READ_FAILURE_SHOWN}).`), { timeout: 15_000 })
+    expect(ids(w)).toEqual(ALL_ROWS)
+    expect(w.text()).not.toContain('of 8 rows')
+    // The box points at what it says.
+    expect(searchBox(w).attributes('aria-describedby')).toBe(w.find('p[role="alert"]').attributes('id'))
+
+    // A later search that filters takes it away.
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    expect(searchFailure(w)).toBeUndefined()
+    expect(searchBox(w).attributes('aria-describedby')).toBeUndefined()
+
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(searchFailure(w)).toBe(`Not filtered: searching for “zor” failed (${READ_FAILURE_SHOWN}). Still filtered by “thoer”.`), { timeout: 15_000 })
+    expect(ids(w)).toEqual(['1', '2'])
+
+    // The box back on the search that filters: nothing is left to say.
+    await search(w, 'thoer')
+    await vi.waitFor(() => expect(searchFailure(w)).toBeUndefined(), { timeout: 15_000 })
+    expect(ids(w)).toEqual(['1', '2'])
+
+    expect(logged).toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:search_failed', error: READ_FAILURE_SHOWN }))
+    expect([w.html(), JSON.stringify(logged.mock.calls)].join('\n')).not.toContain('secret')
+  })
+
+  it('stops saying a text did not filter once the box is emptied, the filters are cleared or the table loads again', async () => {
+    spyErrorLog()
+    spyHitsReads({ fail: ['zor'] })
+    const selection = Selection.crossfilter()
+    const w = await mountTable('search.csv', {}, selection)
+    await untilLoaded(w, '8 rows')
+    const failed = () => vi.waitFor(() => expect(searchFailure(w)).toMatch(/^Not filtered: searching for “zor” failed/), { timeout: 15_000 })
+
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'zor')
+    await failed()
+    await search(w, '')
+    await untilRows(w, '8 rows', ALL_ROWS)
+    expect(searchFailure(w)).toBeUndefined()
+
+    // "Clear filters", which the search that still filters offers.
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'zor')
+    await failed()
+    await clearFilters(w)
+    await untilRows(w, '8 rows', ALL_ROWS)
+    expect(searchFailure(w)).toBeUndefined()
+    expect((searchBox(w).element as HTMLInputElement).value).toBe('')
+
+    // The page clearing the filters it shares, when no search filters.
+    await search(w, 'zor')
+    await failed()
+    selection.reset()
+    await vi.waitFor(() => expect(searchFailure(w)).toBeUndefined(), { timeout: 15_000 })
+    expect((searchBox(w).element as HTMLInputElement).value).toBe('')
+
+    await search(w, 'zor')
+    await failed()
+    await w.setProps({ source: { bucket: 'analysis_files', path: 'systems.parquet' } })
+    await untilLoaded(w, '250 rows')
+    expect(searchFailure(w)).toBeUndefined()
+    // Drawn before the table is dropped, so that no summary queries it after
+    // (#306).
+    await vi.waitFor(() => expect(filteredValues(w, 'system').length).toBeGreaterThan(1), { timeout: 15_000 })
+  })
+
+  it('cancels a search not filtering yet when the filters are cleared, while typing settles or its hits are read, and only then', async () => {
+    const reads = spyHitsReads({ hold: ['thoer', 'gab'] })
+    const selection = Selection.crossfilter()
+    const w = await mountTable('search.csv', {}, selection)
+    await untilLoaded(w, '8 rows')
+    const boxText = () => (searchBox(w).element as HTMLInputElement).value
+    const counts = new Set<string>()
+    const count = w.find('p[aria-live="polite"]').element
+    const sampling = setInterval(() => counts.add(count.textContent!.trim()), 5)
+    // Another filter, which "Clear filters" is offered for: row 1 is Thoeris.
+    const sibling = {}
+    selection.update(clausePoint('system', 'Thoeris', { source: sibling }))
+    await untilRows(w, '1 of 8 rows', ['1'])
+
+    // "Clear filters" while the first text's hits are read.
+    await search(w, 'thoer')
+    await vi.waitFor(() => expect(reads.held).toHaveLength(1), { timeout: 15_000 })
+    await clearFilters(w)
+    await reads.held[0]!.release()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(boxText()).toBe('')
+    expect(selection.clauses).toEqual([])
+    await untilRows(w, '8 rows', ALL_ROWS)
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+
+    // The page clearing every filter while typing settles, before any read.
+    await search(w, 'zor')
+    selection.reset()
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(boxText()).toBe('')
+    expect(selection.clauses).toEqual([])
+    clearInterval(sampling)
+    // Neither search ever filtered the rows.
+    expect(counts).toEqual(new Set(['8 rows', '1 of 8 rows']))
+    expect(ids(w)).toEqual(ALL_ROWS)
+    expect(await hitTables()).toEqual([])
+
+    // Taking out another filter alone leaves the search on its way.
+    selection.update(clausePoint('system', 'Thoeris', { source: sibling }))
+    await untilRows(w, '1 of 8 rows', ['1'])
+    await search(w, 'thoer')
+    await vi.waitFor(() => expect(reads.held).toHaveLength(2), { timeout: 15_000 })
+    selection.reset(selection.clauses.filter(clause => clause.source === sibling))
+    await reads.held[1]!.release()
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    expect(boxText()).toBe('thoer')
+
+    // Clearing the filters while a later text's hits are read, one search
+    // filtering already.
+    await search(w, 'gab')
+    await vi.waitFor(() => expect(reads.held).toHaveLength(3), { timeout: 15_000 })
+    selection.reset()
+    await reads.held[2]!.release()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(boxText()).toBe('')
+    expect(selection.clauses).toEqual([])
+    await untilRows(w, '8 rows', ALL_ROWS)
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+
+    // The page's filter state outlives the table, which stops listening.
+    w.unmount()
+    wrapper = undefined
+    expect(selection._relay.size).toBe(0)
+  })
+
+  it('reads a text\'s hits again when the box asks for it again after they could not be read (R4)', async () => {
+    spyErrorLog()
+    spyHitsReads({ failOnce: ['zor'] })
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(searchFailure(w)).toContain('searching for “zor” failed'), { timeout: 15_000 })
+
+    // Retyped within the debounce: the box asks for the same text again.
+    await search(w, 'zo')
+    await search(w, 'zor')
+
+    await untilRows(w, '1 of 8 rows', ['4'])
+    expect(searchFailure(w)).toBeUndefined()
+  })
+
+  it('leaves the next text to filter, and an emptied box to clear it, when a replaced text\'s hits fail (R5)', async () => {
+    spyErrorLog()
+    const reads = spyHitsReads({ fail: ['zor'], hold: ['zor'] })
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(reads.held).toHaveLength(1), { timeout: 15_000 })
+    await search(w, 'kiwa')
+    // Past the debounce: Kiwa's hits are read once Zorya's have failed.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    await reads.held[0]!.release()
+    await untilRows(w, '1 of 8 rows', ['7'])
+    // The failed text was replaced before it failed: nothing to tell.
+    expect(searchFailure(w)).toBeUndefined()
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ALL_ROWS)
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
+  it('searches the search column itself over a Parquet file that has no row column', async () => {
+    const w = await mountTable('row_number_clash.parquet')
+    await untilLoaded(w, '4 rows')
+    expect(columnTitles(w)).toEqual(['id', 'name', 'file_row_number'])
+
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 4 rows', ['1', '3'])
+    expect(await hitTables()).toEqual([])
+    await search(w, '')
+    await untilRows(w, '4 rows', ['1', '2', '3', '4'])
+  })
+
+  it('searches a Parquet file read in place by its hits', async () => {
+    const w = await mountTable('systems.parquet')
+    await untilLoaded(w, '250 rows')
+    await vi.waitFor(() => expect(filteredValues(w, 'system').length).toBeGreaterThan(1), { timeout: 15_000 })
+    await untilEverySummaryDrawn(w)
+    const queries = recordQueries()
+
+    await search(w, 'gab')
+
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('50 of 250 rows')
+      expect(filteredValues(w, 'system')).toEqual(['Gabija'])
+    }, { timeout: 15_000 })
+    queries.stop()
+    const [hits] = await hitTables()
+    expect(hits).toBeDefined()
+    const filtered = queries.sent.filter(sql => /\bWHERE\b/i.test(sql))
+    expect(filtered.length).toBeGreaterThan(0)
+    expect(filtered.filter(sql => !sql.includes(hits!))).toEqual([])
+    expect(queries.sent.filter(sql => sql.includes('contains('))).toEqual([])
+
+    await search(w, 'nothing matches this')
+    await vi.waitFor(() => expect(w.text()).toContain('0 of 250 rows'), { timeout: 15_000 })
+    await search(w, '')
+    await vi.waitFor(() => {
+      expect(w.text()).toContain('250 rows')
+      expect(w.text()).not.toContain('of 250 rows')
+    }, { timeout: 15_000 })
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
   })
 })
