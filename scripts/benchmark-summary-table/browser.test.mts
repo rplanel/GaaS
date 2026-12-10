@@ -2,7 +2,7 @@ import type { Probe } from './browser.mts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import vm from 'node:vm'
-import { expectQuery, pageError, probeScript, settledAt, StepFailed, stepRunner } from './browser.mts'
+import { expectQuery, pageError, probeScript, runOnce, settledAt, StepFailed, stepRunner } from './browser.mts'
 
 describe('settledAt', () => {
   const idle = { error: undefined, pending: 0, lastActivity: 1000, now: 1500, quiet: 500 }
@@ -159,6 +159,9 @@ describe('probeScript', () => {
    */
   function loadProbe(panel?: { alert?: string, texts: string[] }, readyState = 'loading') {
     const clock = { now: 0 }
+    /** What the page draws: whether a column summary is on it yet. */
+    const drawn = { summary: false }
+    const observers: (() => void)[] = []
     const element = panel && {
       querySelector: (selector: string) =>
         selector === '[data-slot="root"][data-orientation]' && panel.alert !== undefined ? { textContent: panel.alert } : null,
@@ -167,12 +170,18 @@ describe('probeScript', () => {
     const page = vm.createContext({
       Worker: FakeWorker,
       performance: { now: () => clock.now },
-      MutationObserver: class { observe() {} },
+      MutationObserver: class {
+        constructor(callback: () => void) {
+          observers.push(callback)
+        }
+
+        observe() {}
+      },
       NodeFilter: { SHOW_TEXT: 4 },
       document: {
         readyState,
         getElementById: (id: string) => id === 'panel' ? element ?? null : null,
-        querySelector: () => null,
+        querySelector: (selector: string) => selector === 'figure[data-summary]' && drawn.summary ? {} : null,
         createTreeWalker: (root: { texts: string[] }) => {
           let index = -1
           return {
@@ -188,6 +197,9 @@ describe('probeScript', () => {
     vm.runInContext(probeScript('panel'), page)
     return {
       clock,
+      drawn,
+      /** The page changes: the probe's observer hears of it. */
+      change: () => observers.forEach(callback => callback()),
       probe: page.__benchmark as Probe,
       worker: () => new page.Worker('duckdb.worker.js') as FakeWorker,
     }
@@ -206,6 +218,30 @@ describe('probeScript', () => {
     assert.equal(probe.settledAt(500), 5000)
   })
 
+  it('waits for the page to stay unchanged for the quiet time after it last changed', () => {
+    const { clock, probe, change } = loadProbe()
+    clock.now = 1000
+    change()
+    clock.now = 1400
+    assert.equal(probe.settledAt(500), undefined)
+    clock.now = 1500
+    assert.equal(probe.settledAt(500), 1000)
+  })
+
+  it('stamps the first column summary at the change that draws it, and keeps that stamp', () => {
+    const { clock, probe, drawn, change } = loadProbe()
+    clock.now = 300
+    change()
+    assert.equal(probe.firstSummary, undefined)
+    clock.now = 900
+    drawn.summary = true
+    change()
+    assert.equal(probe.firstSummary, 900)
+    clock.now = 1200
+    change()
+    assert.equal(probe.firstSummary, 900)
+  })
+
   it('says DuckDB\'s worker stopped, once it has', () => {
     const { probe, worker } = loadProbe()
     worker().emit('error', { message: 'Out of memory' })
@@ -222,5 +258,236 @@ describe('probeScript', () => {
     assert.equal(loadProbe(undefined, 'interactive').probe.error(), undefined)
     assert.equal(loadProbe(undefined, 'complete').probe.error(), 'error: the page loaded without the summary table')
     assert.equal(loadProbe({ texts: ['Genomes'] }, 'complete').probe.error(), undefined)
+  })
+})
+
+describe('runOnce', () => {
+  type Browser = Parameters<typeof runOnce>[0]['browser']
+  const url = 'http://localhost:3000/test/summary-table?file=genomes.tsv'
+  const timeoutMs = 200
+  /** How long, in page time, the page stays still after it changes: far over the quiet time a step waits for. */
+  const STILL = 10_000
+
+  interface Scenario {
+    /** The status the page answers its load with; outside 2xx, it is an error page. */
+    status?: number
+    statusText?: string
+    /** How many requests the probe sees the page post DuckDB as it loads. */
+    loadQueries?: number
+    /** How many requests a brush posts DuckDB; with none, the brush misses and nothing changes. */
+    brushQueries?: number
+    /** How many requests a pick posts DuckDB; with none, the pick misses and nothing changes. */
+    pickQueries?: number
+  }
+
+  /**
+   * A browser that opens one page of the summary table, its probe scripted
+   * rather than installed. The page's clock moves only as the page works,
+   * and the page stays still for `STILL` after each change, so each wait for
+   * it to settle ends on its first poll. `evaluate` runs what it is handed
+   * from its source, in the page's own context, as Playwright does: a
+   * function the page runs can use none of this module's names.
+   */
+  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2 }: Scenario = {}) {
+    const ok = status >= 200 && status < 300
+    const clock = { now: 0 }
+    const inPage = vm.createContext({ performance: { now: () => clock.now } })
+    inPage.window = inPage
+    const probe: Probe = {
+      pending: new Set(),
+      posted: 0,
+      lastActivity: 0,
+      armed: false,
+      error: () => ok ? undefined : 'error: the page loaded without the summary table',
+      settledAt: quiet => settledAt({ error: probe.error(), pending: probe.pending.size, lastActivity: probe.lastActivity, now: clock.now, quiet }),
+    }
+    /** The page posts DuckDB `queries` requests now, and is redrawn `ms` later. */
+    function work(queries: number, ms: number) {
+      if (queries > 0) {
+        probe.posted += queries
+        if (probe.armed && probe.firstPost === undefined)
+          probe.firstPost = clock.now
+      }
+      clock.now += ms
+      probe.lastActivity = clock.now
+      clock.now += STILL
+    }
+
+    const histogram = { x: 100, y: 200, width: 400, height: 80 }
+    const inHistogram = ({ x, y }: { x: number, y: number }) =>
+      x >= histogram.x && x <= histogram.x + histogram.width && y >= histogram.y && y <= histogram.y + histogram.height
+    const pointer = { x: 0, y: 0 }
+    let pressedAt: { x: number, y: number } | undefined
+    let hovered = false
+    let filtered = false
+    let probed = false
+    const seen = { searched: undefined as string | undefined, closed: false }
+
+    function element(selector: string) {
+      if (selector.includes('figure[data-summary="histogram"]')) {
+        return {
+          count: async () => 1,
+          scrollIntoViewIfNeeded: async () => {},
+          boundingBox: async () => ({ ...histogram }),
+        }
+      }
+      if (selector.includes('figure[data-summary="categories"]')) {
+        return {
+          count: async () => 1,
+          getAttribute: async (name: string) => name === 'data-value' ? 'CAS_Class1' : null,
+          focus: async () => {},
+          press: async (key: string) => {
+            if (key === 'Enter' && pickQueries > 0) {
+              filtered = true
+              work(pickQueries, 450)
+            }
+          },
+        }
+      }
+      throw new Error(`the page has no ${selector}`)
+    }
+
+    const page = {
+      addInitScript: async ({ content }: { content: string }) => {
+        probed = content.length > 0
+      },
+      on: () => {},
+      goto: async () => {
+        // An init script runs before any of the page's own, error page or not.
+        if (probed)
+          inPage.__benchmark = probe
+        if (ok) {
+          probe.firstSummary = 900
+          work(loadQueries, 1800)
+        }
+        return { ok: () => ok, status: () => status, statusText: () => statusText }
+      },
+      evaluate: async (check: (arg: unknown) => unknown, arg?: unknown) =>
+        (vm.runInContext(`(${check.toString()})`, inPage) as (arg: unknown) => unknown)(arg),
+      locator: (selector: string) => ({ first: () => element(selector) }),
+      getByRole: (role: string, { name }: { name: string }) => {
+        if (role === 'button' && name === 'Clear filters') {
+          return {
+            count: async () => 1,
+            isEnabled: async () => filtered,
+            click: async () => {
+              if (filtered) {
+                filtered = false
+                work(1, 200)
+              }
+            },
+          }
+        }
+        if (role === 'textbox' && name === 'Search the rows') {
+          return {
+            count: async () => 1,
+            isDisabled: async () => false,
+            fill: async (text: string) => {
+              seen.searched = text
+              // The search box's pause for typing.
+              clock.now += 250
+              work(1, 700)
+            },
+          }
+        }
+        throw new Error(`the page has no ${role} named ${name}`)
+      },
+      mouse: {
+        move: async (x: number, y: number) => {
+          Object.assign(pointer, { x, y })
+          // Mosaic pre-aggregates for a brush once the pointer first enters the histogram.
+          if (!pressedAt && !hovered && inHistogram(pointer)) {
+            hovered = true
+            work(1, 300)
+          }
+        },
+        down: async () => {
+          pressedAt = { ...pointer }
+        },
+        up: async () => {
+          const from = pressedAt
+          pressedAt = undefined
+          if (from && inHistogram(from) && pointer.x !== from.x && brushQueries > 0) {
+            filtered = true
+            work(brushQueries, 640)
+          }
+        },
+      },
+    }
+    const browser = {
+      newContext: async () => ({
+        newPage: async () => page,
+        close: async () => {
+          seen.closed = true
+        },
+      }),
+    }
+    return { browser: browser as unknown as Browser, seen }
+  }
+
+  it('times each step, each from its own start, and searches the value it picked', async () => {
+    const { browser, seen } = fakeBrowser()
+    assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
+      firstSummary: { ms: 900 },
+      ready: { ms: 1800 },
+      brushReady: { ms: 300 },
+      brush: { ms: 640 },
+      pick: { ms: 450 },
+      search: { ms: 700 },
+    })
+    assert.equal(seen.searched, 'CAS_Class1')
+    assert.ok(seen.closed)
+  })
+
+  it('fails the first step when the page answers an error status, and runs no other', async () => {
+    const { browser, seen } = fakeBrowser({ status: 500, statusText: 'Internal Server Error' })
+    const stopped = { failed: 'not run: firstSummary the page answered 500 Internal Server Error' }
+    assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
+      firstSummary: { failed: 'the page answered 500 Internal Server Error' },
+      ready: stopped,
+      brushReady: stopped,
+      brush: stopped,
+      pick: stopped,
+      search: stopped,
+    })
+    assert.ok(seen.closed)
+  })
+
+  it('fails the table ready when the probe saw no DuckDB query, which would time the DOM alone', async () => {
+    const { browser } = fakeBrowser({ loadQueries: 0 })
+    const stopped = { failed: 'not run: ready the probe saw no DuckDB query' }
+    assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
+      firstSummary: { ms: 900 },
+      ready: { failed: 'the probe saw no DuckDB query' },
+      brushReady: stopped,
+      brush: stopped,
+      pick: stopped,
+      search: stopped,
+    })
+  })
+
+  it('fails the brush when it sent DuckDB no query, rather than time a redraw that never came', async () => {
+    const { browser } = fakeBrowser({ brushQueries: 0 })
+    const stopped = { failed: 'not run: brush the brush sent no query' }
+    assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
+      firstSummary: { ms: 900 },
+      ready: { ms: 1800 },
+      brushReady: { ms: 300 },
+      brush: { failed: 'the brush sent no query' },
+      pick: stopped,
+      search: stopped,
+    })
+  })
+
+  it('fails the pick when it sent DuckDB no query, rather than time a redraw that never came', async () => {
+    const { browser } = fakeBrowser({ pickQueries: 0 })
+    assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
+      firstSummary: { ms: 900 },
+      ready: { ms: 1800 },
+      brushReady: { ms: 300 },
+      brush: { ms: 640 },
+      pick: { failed: 'the pick sent no query' },
+      search: { failed: 'not run: pick the pick sent no query' },
+    })
   })
 })
