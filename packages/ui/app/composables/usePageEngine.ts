@@ -3,7 +3,7 @@ import type { ArrowQueryRequest, Connector, ConnectorQueryRequest } from '@uwdat
 import type { SummaryTableColumnType, SummaryTableFormat, SummaryTableLayout } from '../types/summaryTable'
 import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
 import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
-import { column, contains, isTableRef, literal, loadCSV, lower, walk } from '@uwdata/mosaic-sql'
+import { column, contains, isTableRef, literal, loadCSV, lower, Query, sql, walk } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { isNumbersType, isTextType } from './summaryTable/columnTypes'
 import { errorText } from './summaryTable/errorText'
@@ -65,6 +65,22 @@ export function searchPredicate(searchColumn: string, text: string) {
   return contains(column(searchColumn), lower(literal(text.replaceAll(SEARCH_SEPARATOR, ''))))
 }
 
+/**
+ * The hits of a search for `text` in the loaded table `table`: the row
+ * column `rowColumn` of each row whose search column `searchColumn` holds it
+ * (`searchPredicate`). Derived once per text (`PageEngine.derive`), they are
+ * what every query filtered by the search reads (`hitsPredicate`), so the
+ * search column is scanned once, not once per query (#303).
+ */
+export function searchHitsQuery(table: string, searchColumn: string, rowColumn: string, text: string) {
+  return Query.from(table).select(rowColumn).where(searchPredicate(searchColumn, text)).toString()
+}
+
+/** Whether a row's row column `rowColumn` is among the hits `hits` (`searchHitsQuery`). */
+export function hitsPredicate(rowColumn: string, hits: string) {
+  return sql`${column(rowColumn)} IN (SELECT ${column(rowColumn)} FROM ${hits})`
+}
+
 /** The columns a search column holds beyond, or short of, every text column. */
 export interface SearchedColumns {
   include?: string[]
@@ -121,6 +137,12 @@ export interface PageEngine {
    * loaded again. Fails when `name` is not loaded.
    */
   derive: (name: string, select: string) => Promise<string>
+  /**
+   * Drop `table`, a table derived from the loaded table `name` (`derive`),
+   * before `name` itself is dropped. Does nothing when `table` is not one of
+   * `name`'s, or is gone already.
+   */
+  dropDerived: (name: string, table: string) => Promise<void>
   /**
    * A table name no other table of the page has had. Load each file under a
    * new one: Mosaic keeps what it pre-aggregated, and the answers it cached,
@@ -474,6 +496,12 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       derived.set(name, (derived.get(name) ?? new Set()).add(table))
       await coordinator.exec(`CREATE TABLE ${table} AS ${select}`)
       return table
+    }),
+    dropDerived: (name, table) => inTurn(name, async () => {
+      // Queued behind every query already sent: one that reads `table` has
+      // run by the time it is dropped.
+      if (derived.get(name)?.delete(table))
+        await coordinator.exec(`DROP TABLE IF EXISTS ${table}`)
     }),
     newTableName: () => `summary_table_${++names}`,
   }

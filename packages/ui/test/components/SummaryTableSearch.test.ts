@@ -29,6 +29,11 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  *
  * `search_separator.csv`: 2 rows of `id` and `name`. Row 1's name is `Wad`,
  * U+001F (the search column's separator), then `jet`; row 2's is Kiwa.
+ *
+ * `row_number_clash.parquet`: 4 rows of `id`, `name` (Thoeris, Gabija,
+ * THOERIS II, Zorya) and a column of the file's own named `file_row_number`
+ * (10 to 40), which hides the row number DuckDB reads Parquet rows by, so
+ * the table has no row column.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -83,6 +88,7 @@ beforeAll(async () => {
   usePageEngine({
     duckdb: await createNodeDuckDB({
       [signedUrl('systems.parquet')]: fixture('systems.parquet'),
+      [signedUrl('row_number_clash.parquet')]: fixture('row_number_clash.parquet'),
     }),
   })
 }, 30_000)
@@ -382,5 +388,177 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     await untilLoaded(w, '8 rows')
 
     expect(searchBox(w).exists()).toBe(false)
+  })
+})
+
+/**
+ * The tables of a search's hits (`PageEngine.derive`): one column, the
+ * table's row column. Read uncached, as Mosaic caches an answer by its SQL.
+ */
+async function hitTables() {
+  const result = await usePageEngine().coordinator.query(`
+    SELECT table_name AS name FROM information_schema.columns
+    WHERE table_name LIKE 'derived_table_%'
+    GROUP BY table_name
+    HAVING count(*) = 1 AND bool_and(column_name LIKE '__gaas_row%')`, { cache: false })
+  return result.toArray().map(row => String(row.name)).sort()
+}
+
+/** Record the SQL of every query the coordinator is sent, until `stop()`. */
+function recordQueries() {
+  const sent: string[] = []
+  const { coordinator } = usePageEngine()
+  const query = coordinator.query.bind(coordinator)
+  const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sql: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+    sent.push(String(sql))
+    return query(sql as never, options)
+  }) as typeof coordinator.query)
+  return { sent, stop: () => spied.mockRestore() }
+}
+
+describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
+  it('filters the rows and every column summary by the hits, not by the search column', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await vi.waitFor(() => expect(filteredValues(w, 'system')).toHaveLength(8), { timeout: 15_000 })
+    const queries = recordQueries()
+
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await vi.waitFor(() => expect(filteredValues(w, 'system').sort()).toEqual(['THOERIS II', 'Thoeris']), { timeout: 15_000 })
+    queries.stop()
+    const [hits] = await hitTables()
+    expect(hits).toBeDefined()
+    // Every query the search sent reads its hits, and none scans the text.
+    const filtered = queries.sent.filter(sql => /\bWHERE\b/i.test(sql))
+    expect(filtered.length).toBeGreaterThan(0)
+    expect(filtered.filter(sql => !sql.includes(hits!))).toEqual([])
+    expect(queries.sent.filter(sql => sql.includes('contains('))).toEqual([])
+  })
+
+  it('drops a search\'s hits when "Clear filters" empties the box', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    expect(await hitTables()).toHaveLength(1)
+
+    await w.findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+
+    await untilRows(w, '8 rows', ['1', '2', '3', '4', '5', '6', '7', '8'])
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
+  it('drops a search\'s hits when its text is replaced or cleared, and when the table is dropped', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    expect(await hitTables()).toEqual([])
+
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    const first = await hitTables()
+    expect(first).toHaveLength(1)
+
+    await search(w, 'zor')
+    await untilRows(w, '1 of 8 rows', ['4'])
+    await vi.waitFor(async () => {
+      const second = await hitTables()
+      expect(second).toHaveLength(1)
+      expect(second).not.toEqual(first)
+    }, { timeout: 15_000 })
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ['1', '2', '3', '4', '5', '6', '7', '8'])
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+
+    await search(w, 'kiwa')
+    await untilRows(w, '1 of 8 rows', ['7'])
+    expect(await hitTables()).toHaveLength(1)
+    w.unmount()
+    wrapper = undefined
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+
+  it('shows a text\'s own rows each time it comes back, never another text\'s', async () => {
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'zor')
+    await untilRows(w, '1 of 8 rows', ['4'])
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'nothing matches this')
+    await vi.waitFor(() => expect(w.text()).toContain('0 of 8 rows'), { timeout: 15_000 })
+    await search(w, 'zor')
+    await untilRows(w, '1 of 8 rows', ['4'])
+  })
+
+  it('never shows a text replaced while its hits are still read, nor keeps its hits', async () => {
+    const logged = vi.spyOn(log, 'error')
+    const { coordinator } = usePageEngine()
+    const exec = coordinator.exec.bind(coordinator)
+    // Hold the reading of the first text's hits until the second is typed.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let holding = false
+    const spied = vi.spyOn(coordinator, 'exec').mockImplementation(((query: Parameters<typeof coordinator.exec>[0], options?: Parameters<typeof coordinator.exec>[1]) => {
+      if (String(query).includes('thoer')) {
+        holding = true
+        return held.then(() => exec(query, options))
+      }
+      return exec(query, options)
+    }) as typeof coordinator.exec)
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    const counts = new Set<string>()
+    const count = w.find('p[aria-live="polite"]').element
+    const sampling = setInterval(() => counts.add(count.textContent!.trim()), 5)
+
+    await search(w, 'thoer')
+    await vi.waitFor(() => expect(holding).toBe(true), { timeout: 15_000 })
+    await search(w, 'zor')
+    // Past the debounce: the second text is published once the first's
+    // hits are read, which the engine does in turn.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    release()
+
+    await untilRows(w, '1 of 8 rows', ['4'])
+    await vi.waitFor(async () => expect(await hitTables()).toHaveLength(1), { timeout: 15_000 })
+    clearInterval(sampling)
+    spied.mockRestore()
+    expect(counts).toEqual(new Set(['8 rows', '1 of 8 rows']))
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+
+  it('searches the search column itself over a Parquet file that has no row column', async () => {
+    const w = await mountTable('row_number_clash.parquet')
+    await untilLoaded(w, '4 rows')
+    expect(columnTitles(w)).toEqual(['id', 'name', 'file_row_number'])
+
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 4 rows', ['1', '3'])
+    expect(await hitTables()).toEqual([])
+    await search(w, '')
+    await untilRows(w, '4 rows', ['1', '2', '3', '4'])
+  })
+
+  it('searches a Parquet file read in place by its hits', async () => {
+    const queries = recordQueries()
+    const w = await mountTable('systems.parquet')
+    await untilLoaded(w, '250 rows')
+
+    await search(w, 'gab')
+
+    await vi.waitFor(() => expect(w.text()).toContain('50 of 250 rows'), { timeout: 15_000 })
+    queries.stop()
+    expect(await hitTables()).toHaveLength(1)
+    expect(queries.sent.filter(sql => sql.includes('contains('))).toEqual([])
   })
 })

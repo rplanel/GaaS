@@ -13,7 +13,7 @@ import { connectColumnHistogram } from '../../composables/summaryTable/columnHis
 import { isNumbersType } from '../../composables/summaryTable/columnTypes'
 import { errorText } from '../../composables/summaryTable/errorText'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
-import { searchPredicate, usePageEngine } from '../../composables/usePageEngine'
+import { hitsPredicate, searchHitsQuery, searchPredicate, usePageEngine } from '../../composables/usePageEngine'
 import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
 import SummaryTableCategories from './SummaryTableCategories.vue'
 import SummaryTableHistogram from './SummaryTableHistogram.vue'
@@ -75,54 +75,118 @@ function clearFilters() {
 /** How long typing must pause before the search box filters the rows, in ms. */
 const SEARCH_DEBOUNCE_MS = 250
 
-/** The search box's text, and the search last published into the selection. */
+/** The search box's text, and the last text it asked to filter by. */
 const searchInput = ref('')
 let searchPublished = ''
 let searchTimer: ReturnType<typeof setTimeout> | undefined
+/**
+ * Counts the texts asked for: a text whose hits are read once a later text,
+ * or none, was asked for is not published.
+ */
+let searchRun = 0
+
+/** What the search reads: the loaded table, its search column and its row column. */
+interface SearchTarget {
+  table: string
+  searchColumn: string
+  rowColumn?: string
+}
+
+/** The loaded table's search target, while it has a search column. */
+let searchTarget: SearchTarget | undefined
+/** The hits (`searchHitsQuery`) the published search filters by, if any. */
+let searchHits: string | undefined
+
+/** Drop the hits a published search filtered by, once its clause is replaced. */
+function dropHits(target: SearchTarget, hits: string | undefined) {
+  if (!hits)
+    return
+  engine.dropDerived(target.table, hits).catch((cause) => {
+    log.warn({ action: 'summary_table:search_drop_failed', tag: 'SummaryTableView', table: target.table, error: errorText(cause) })
+  })
+}
 
 /** The source of the search clause; `Selection.reset()` empties the box through it. */
 const searchSource = {
   reset() {
     clearTimeout(searchTimer)
+    searchRun++
     searchPublished = ''
     searchInput.value = ''
+    // The reset takes the clause out of the selection: its hits go with it.
+    if (searchTarget)
+      dropHits(searchTarget, searchHits)
+    searchHits = undefined
   },
 }
 
-/** The loaded table's search column (`PageEngine.load`), while it has one. */
-let searchColumn: string | undefined
-
 /**
- * The search box's filter over the column `column`, as Mosaic's
- * `clauseMatch` builds one, except that only the text is lower-cased: the
- * column was lower-cased once, at load.
+ * The search box's filter of `text`, with Mosaic's `clauseMatch` metadata:
+ * the rows among its hits `hits`. A table with no row column has none, and
+ * is filtered by its search column, which was lower-cased once, at load.
  */
-function searchClause(column: string, text: string): SelectionClause {
-  return {
-    ...clauseMatch(column, text, { source: searchSource }),
-    predicate: text ? searchPredicate(column, text) : null,
-  }
+function searchClause(target: SearchTarget, text: string, hits?: string): SelectionClause {
+  const predicate = !text
+    ? null
+    : hits && target.rowColumn ? hitsPredicate(target.rowColumn, hits) : searchPredicate(target.searchColumn, text)
+  return { ...clauseMatch(target.searchColumn, text, { source: searchSource }), predicate }
 }
 
-function publishSearch(text: string) {
-  if (text === searchPublished || !searchColumn)
+/**
+ * Filter by `text`: its hits are read once (#303), then the clause is
+ * published, unless another text, or none, was asked for meanwhile.
+ */
+async function publishSearch(text: string) {
+  const target = searchTarget
+  if (text === searchPublished || !target)
     return
   searchPublished = text
-  selection.update(searchClause(searchColumn, text))
+  const run = ++searchRun
+  let hits: string | undefined
+  if (text && target.rowColumn) {
+    try {
+      hits = await engine.derive(target.table, searchHitsQuery(target.table, target.searchColumn, target.rowColumn, text))
+    }
+    catch (cause) {
+      if (run === searchRun && target === searchTarget) {
+        searchPublished = ''
+        log.error({ action: 'summary_table:search_failed', tag: 'SummaryTableView', table: target.table, error: errorText(cause) })
+      }
+      return
+    }
+    if (run !== searchRun || target !== searchTarget) {
+      dropHits(target, hits)
+      return
+    }
+  }
+  const replaced = searchHits
+  searchHits = hits
+  selection.update(searchClause(target, text, hits))
+  // After the update: every query that reads the replaced hits was sent
+  // before their drop, which the engine runs after them.
+  dropHits(target, replaced)
 }
 
 watch(searchInput, (text) => {
   clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => publishSearch(text), SEARCH_DEBOUNCE_MS)
+  searchTimer = setTimeout(() => void publishSearch(text), SEARCH_DEBOUNCE_MS)
 })
 
-/** Empty the search box, and drop its filter with the table it searched. */
+/**
+ * Empty the search box, and drop its filter with the table it searched. The
+ * hits go with the table (`PageEngine.drop`).
+ */
 function dropSearch() {
   const published = searchPublished
-  const column = searchColumn
-  searchSource.reset()
-  if (published && column)
-    selection.update(searchClause(column, ''))
+  const target = searchTarget
+  clearTimeout(searchTimer)
+  searchRun++
+  searchPublished = ''
+  searchInput.value = ''
+  searchHits = undefined
+  searchTarget = undefined
+  if (published && target)
+    selection.update(searchClause(target, ''))
 }
 
 /** The cell slots given (`<column>-cell`), passed through to `UTable`. */
@@ -388,11 +452,11 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
     // developer is told the metadata are wrong (#295).
     for (const { field, given, read } of loaded.mismatches)
       log.warn({ action: 'summary_table:metadata_mismatch', tag: 'SummaryTableView', bucket: source.bucket, path: source.path, field, given, read })
-    searchColumn = loaded.searchColumn
+    searchTarget = loaded.searchColumn ? { table: name, searchColumn: loaded.searchColumn, rowColumn: loaded.rowColumn } : undefined
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
       table: name,
-      searchColumn,
+      searchColumn: loaded.searchColumn,
       rowColumn: loaded.rowColumn,
       selection,
     })
@@ -452,7 +516,6 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
     tableRows.value?.destroy()
     dropSummaries()
     dropSearch()
-    searchColumn = undefined
     tableRows.value = undefined
     tableName.value = undefined
     headers.clear()
