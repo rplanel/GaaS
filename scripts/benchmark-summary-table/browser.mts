@@ -372,13 +372,10 @@ async function settled(page: Page, since: number, timeoutMs: number): Promise<nu
   catch (error) {
     if (!(error instanceof StepFailed))
       throw error
-    const busy = await Promise.race([
-      page.evaluate(() => {
-        const probe = (window as unknown as { __benchmark: Probe }).__benchmark
-        return `${probe.pending.size} DuckDB requests in flight, the last activity ${((performance.now() - probe.lastActivity) / 1000).toFixed(1)} s before`
-      }),
-      new Promise<string>(resolve => setTimeout(resolve, 5000, 'the page answering nothing')),
-    ]).catch(() => 'the page answering nothing')
+    const busy = await orLate(page.evaluate(() => {
+      const probe = (window as unknown as { __benchmark: Probe }).__benchmark
+      return `${probe.pending.size} DuckDB requests in flight, the last activity ${((performance.now() - probe.lastActivity) / 1000).toFixed(1)} s before`
+    }), 5000, 'the page answering nothing').catch(() => 'the page answering nothing')
     throw new StepFailed(`${error.message}, with ${busy}`)
   }
   if (typeof answer === 'string')
@@ -395,15 +392,28 @@ async function until<T>(page: Page, timeoutMs: number, what: string, check: (qui
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const left = deadline - Date.now()
-    const answer = await Promise.race([
-      page.evaluate(check, quiet),
-      new Promise<'late'>(resolve => setTimeout(resolve, left, 'late')),
-    ])
+    const answer = await orLate(page.evaluate(check, quiet), left, 'late' as const)
     if (answer !== 'late' && answer !== undefined)
       return answer as T
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new StepFailed(`froze: ${what} after ${Math.round(timeoutMs / 1000)} s`)
+}
+
+/**
+ * What `promise` answers, or `late` once `ms` have passed, whichever comes
+ * first. The timer is cleared either way, so none keeps the process alive.
+ */
+async function orLate<T, L>(promise: Promise<T>, ms: number, late: L): Promise<T | L> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([promise, new Promise<L>((resolve) => {
+      timer = setTimeout(resolve, ms, late)
+    })])
+  }
+  finally {
+    clearTimeout(timer)
+  }
 }
 
 function firstLine(error: unknown) {

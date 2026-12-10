@@ -161,7 +161,7 @@ describe('probeScript', () => {
     const clock = { now: 0 }
     /** What the page draws: whether a column summary is on it yet. */
     const drawn = { summary: false }
-    const observers: (() => void)[] = []
+    const observers: { callback: () => void, options: MutationObserverInit }[] = []
     const element = panel && {
       querySelector: (selector: string) =>
         selector === '[data-slot="root"][data-orientation]' && panel.alert !== undefined ? { textContent: panel.alert } : null,
@@ -171,11 +171,14 @@ describe('probeScript', () => {
       Worker: FakeWorker,
       performance: { now: () => clock.now },
       MutationObserver: class {
+        callback: () => void
         constructor(callback: () => void) {
-          observers.push(callback)
+          this.callback = callback
         }
 
-        observe() {}
+        observe(_target: unknown, options: MutationObserverInit) {
+          observers.push({ callback: this.callback, options })
+        }
       },
       NodeFilter: { SHOW_TEXT: 4 },
       document: {
@@ -198,8 +201,16 @@ describe('probeScript', () => {
     return {
       clock,
       drawn,
-      /** The page changes: the probe's observer hears of it. */
-      change: () => observers.forEach(callback => callback()),
+      /**
+       * The page changes, by default a node added deep inside it: each
+       * observer whose options cover that change hears of it.
+       */
+      change: (type: 'childList' | 'attributes' | 'characterData' = 'childList', deep = true) => {
+        for (const { callback, options } of observers) {
+          if (options[type] && (!deep || options.subtree))
+            callback()
+        }
+      },
       probe: page.__benchmark as Probe,
       worker: () => new page.Worker('duckdb.worker.js') as FakeWorker,
     }
@@ -226,6 +237,18 @@ describe('probeScript', () => {
     assert.equal(probe.settledAt(500), undefined)
     clock.now = 1500
     assert.equal(probe.settledAt(500), 1000)
+  })
+
+  it('hears a change of an attribute or a text deep in the page, as a redraw that only patches bars makes', () => {
+    for (const type of ['attributes', 'characterData'] as const) {
+      const { clock, probe, change } = loadProbe()
+      clock.now = 2000
+      change(type)
+      clock.now = 2400
+      assert.equal(probe.settledAt(500), undefined, type)
+      clock.now = 2500
+      assert.equal(probe.settledAt(500), 2000, type)
+    }
   })
 
   it('stamps the first column summary at the change that draws it, and keeps that stamp', () => {
@@ -278,6 +301,12 @@ describe('runOnce', () => {
     brushQueries?: number
     /** How many requests a pick posts DuckDB; with none, the pick misses and nothing changes. */
     pickQueries?: number
+    /** How many requests the search leaves in flight for good, if any: it freezes. */
+    stuckSearch?: number
+    /** Whether the page's main thread is blocked: it answers no `evaluate`. */
+    blocked?: boolean
+    /** Whether the tab crashes when the pick is made. */
+    crashOnPick?: boolean
   }
 
   /**
@@ -288,18 +317,32 @@ describe('runOnce', () => {
    * from its source, in the page's own context, as Playwright does: a
    * function the page runs can use none of this module's names.
    */
-  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2 }: Scenario = {}) {
+  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
     const ok = status >= 200 && status < 300
     const clock = { now: 0 }
     const inPage = vm.createContext({ performance: { now: () => clock.now } })
     inPage.window = inPage
+    /** The request Clear filters posts, in flight until the redraw. */
+    const CLEARING = -1
+    let clearing = false
+    let onCrash: (() => void) | undefined
     const probe: Probe = {
       pending: new Set(),
       posted: 0,
       lastActivity: 0,
       armed: false,
       error: () => ok ? undefined : 'error: the page loaded without the summary table',
-      settledAt: quiet => settledAt({ error: probe.error(), pending: probe.pending.size, lastActivity: probe.lastActivity, now: clock.now, quiet }),
+      settledAt: (quiet) => {
+        // Clearing the filters redraws the page only for whoever waits for it.
+        if (clearing) {
+          clearing = false
+          probe.pending.delete(CLEARING)
+          clock.now += 200
+          probe.lastActivity = clock.now
+          clock.now += STILL
+        }
+        return settledAt({ error: probe.error(), pending: probe.pending.size, lastActivity: probe.lastActivity, now: clock.now, quiet })
+      },
     }
     /** The page posts DuckDB `queries` requests now, and is redrawn `ms` later. */
     function work(queries: number, ms: number) {
@@ -321,7 +364,9 @@ describe('runOnce', () => {
     let hovered = false
     let filtered = false
     let probed = false
-    const seen = { searched: undefined as string | undefined, closed: false }
+    /** What the page was showing when the pick and the search were made. */
+    interface State { filtered: boolean, clearing: boolean }
+    const seen = { searched: undefined as string | undefined, closed: false, atPick: undefined as State | undefined, atSearch: undefined as State | undefined }
 
     function element(selector: string) {
       if (selector.includes('figure[data-summary="histogram"]')) {
@@ -337,6 +382,11 @@ describe('runOnce', () => {
           getAttribute: async (name: string) => name === 'data-value' ? 'CAS_Class1' : null,
           focus: async () => {},
           press: async (key: string) => {
+            seen.atPick = { filtered, clearing }
+            if (crashOnPick) {
+              onCrash?.()
+              throw new Error('Target crashed')
+            }
             if (key === 'Enter' && pickQueries > 0) {
               filtered = true
               work(pickQueries, 450)
@@ -351,7 +401,10 @@ describe('runOnce', () => {
       addInitScript: async ({ content }: { content: string }) => {
         probed = content.length > 0
       },
-      on: () => {},
+      on: (event: string, handler: () => void) => {
+        if (event === 'crash')
+          onCrash = handler
+      },
       goto: async () => {
         // An init script runs before any of the page's own, error page or not.
         if (probed)
@@ -362,8 +415,9 @@ describe('runOnce', () => {
         }
         return { ok: () => ok, status: () => status, statusText: () => statusText }
       },
-      evaluate: async (check: (arg: unknown) => unknown, arg?: unknown) =>
-        (vm.runInContext(`(${check.toString()})`, inPage) as (arg: unknown) => unknown)(arg),
+      evaluate: async (check: (arg: unknown) => unknown, arg?: unknown) => blocked
+        ? new Promise<never>(() => {})
+        : (vm.runInContext(`(${check.toString()})`, inPage) as (arg: unknown) => unknown)(arg),
       locator: (selector: string) => ({ first: () => element(selector) }),
       getByRole: (role: string, { name }: { name: string }) => {
         if (role === 'button' && name === 'Clear filters') {
@@ -373,7 +427,9 @@ describe('runOnce', () => {
             click: async () => {
               if (filtered) {
                 filtered = false
-                work(1, 200)
+                clearing = true
+                probe.posted++
+                probe.pending.add(CLEARING)
               }
             },
           }
@@ -384,8 +440,18 @@ describe('runOnce', () => {
             isDisabled: async () => false,
             fill: async (text: string) => {
               seen.searched = text
+              seen.atSearch = { filtered, clearing }
               // The search box's pause for typing.
               clock.now += 250
+              if (stuckSearch > 0) {
+                probe.posted += stuckSearch
+                if (probe.armed && probe.firstPost === undefined)
+                  probe.firstPost = clock.now
+                for (let id = 1; id <= stuckSearch; id++)
+                  probe.pending.add(id)
+                probe.lastActivity = clock.now
+                return
+              }
               work(1, 700)
             },
           }
@@ -436,7 +502,34 @@ describe('runOnce', () => {
       search: { ms: 700 },
     })
     assert.equal(seen.searched, 'CAS_Class1')
+    // Each from a page with no filter set, its redraw done.
+    assert.deepEqual(seen.atPick, { filtered: false, clearing: false })
+    assert.deepEqual(seen.atSearch, { filtered: false, clearing: false })
     assert.ok(seen.closed)
+  })
+
+  // A broken timeout would hang here: the test fails at its own limit instead.
+  it('reports a step still busy at the timeout as frozen, saying what is in flight', { timeout: 5000 }, async () => {
+    const { browser } = fakeBrowser({ stuckSearch: 3 })
+    const outcomes = await runOnce({ browser, url, timeoutMs })
+    assert.deepEqual(outcomes.search, { failed: 'froze: still busy after 0 s, with 3 DuckDB requests in flight, the last activity 0.0 s before' })
+    assert.deepEqual(outcomes.pick, { ms: 450 })
+  })
+
+  // A broken timeout would hang here: the test fails at its own limit instead.
+  it('fails at the timeout when the page answers nothing, rather than wait for it for good', { timeout: 5000 }, async () => {
+    const { browser, seen } = fakeBrowser({ blocked: true })
+    const outcomes = await runOnce({ browser, url, timeoutMs })
+    assert.deepEqual(outcomes.firstSummary, { failed: 'froze: no column summary after 0 s' })
+    assert.deepEqual(outcomes.search, { failed: 'not run: firstSummary froze: no column summary after 0 s' })
+    assert.ok(seen.closed)
+  })
+
+  it('says the tab crashed when it did, and runs no step after', async () => {
+    const { browser } = fakeBrowser({ crashOnPick: true })
+    const outcomes = await runOnce({ browser, url, timeoutMs })
+    assert.deepEqual(outcomes.pick, { failed: 'tab crashed' })
+    assert.deepEqual(outcomes.search, { failed: 'not run: pick tab crashed' })
   })
 
   it('fails the first step when the page answers an error status, and runs no other', async () => {
