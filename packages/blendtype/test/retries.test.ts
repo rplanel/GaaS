@@ -1,7 +1,8 @@
 import type { GalaxyFetch } from '../src/galaxy'
-import { Effect, Layer } from 'effect'
+import { Effect, Layer, Stream } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { getDatasetEffect } from '../src/datasets'
+import { streamGalaxyEventsEffect } from '../src/events'
 import { GalaxyFetch as GalaxyFetchTag, getVersionEffect } from '../src/galaxy'
 import { createHistoryEffect, deleteHistoryEffect, downloadDatasetEffect, downloadDatasetStreamEffect, getHistoriesEffect, getHistoryEffect, uploadFileToHistoryFromUrlEffect } from '../src/histories'
 import { getInvocationEffect, getInvocationJobsSummaryEffect } from '../src/invocations'
@@ -25,6 +26,10 @@ import { mockGalaxyDataset } from './fixtures'
  * four times means the default policy's three retries. Only repeats of that
  * request count, because a failed URL upload then deletes its history, a
  * second request that is not a retry.
+ *
+ * Galaxy's event stream is neither: it is opened once and never retried,
+ * a refused connection included, since reconnecting is its caller's
+ * (ADR 0012).
  *
  * Left out:
  * - `uploadFileToHistoryFromBufferEffect`: its upload goes through
@@ -55,6 +60,10 @@ const writes: ReadonlyArray<readonly [string, Operation]> = [
   ['deleteHistoryEffect', deleteHistoryEffect('history-id')],
   ['uploadFileToHistoryFromUrlEffect', uploadFileToHistoryFromUrlEffect({ historyId: 'history-id', name: 'file.txt', srcUrl: 'https://example.org/file.txt' })],
   ['invokeWorkflowEffect', invokeWorkflowEffect('history-id', 'workflow-id', {}, {})],
+]
+
+const streams: ReadonlyArray<readonly [string, Operation]> = [
+  ['streamGalaxyEventsEffect', Stream.runDrain(streamGalaxyEventsEffect())],
 ]
 
 const downloads: ReadonlyArray<readonly [string, Operation]> = [
@@ -91,6 +100,12 @@ describe('a read retries a 503 three times', () => {
 
 describe('a write is sent once, even on a 503', () => {
   it.concurrent.each(writes)('%s', async (_name, operation) => {
+    expect(await requestsSentFor(operation)).toBe(1)
+  })
+})
+
+describe('a stream is opened once, even on a 503', () => {
+  it.concurrent.each(streams)('%s', async (_name, operation) => {
     expect(await requestsSentFor(operation)).toBe(1)
   })
 })

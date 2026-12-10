@@ -224,7 +224,7 @@ its own `api/tools/fetch` call is under `galaxy.calls` beside them:
 
 | Field | Meaning |
 |---|---|
-| `galaxy.calls.count` | The Galaxy calls, one per attempt: a call that retried is two. A call an interruption cuts short — a shutdown, not a timeout — records nothing: its recording never ran; a timeout counts in `timeouts` instead. |
+| `galaxy.calls.count` | The Galaxy calls, one per attempt: a call that retried is two. A call an interruption cuts short — a shutdown, not a timeout — records nothing: its recording never ran; a timeout counts in `timeouts` instead. Opening Galaxy's event stream (`streamGalaxyEventsEffect`, #307) is not a call here: a connection meant to stay open has no duration to sum, so it is recorded nowhere in `galaxy.calls`, a refused open included, and its status is in no `statuses`. The caller holding the stream reports on it. |
 | `galaxy.calls.retries` | The retries `withRetry` granted between attempts, by its own schedule and only for a 429 or a 503. |
 | `galaxy.calls.timeouts` | The calls the config's `callTimeoutMs` cut short: a call whose answer never came, which answers with no status at all; one that had already received a response, which keeps that response's status in `statuses`; and a streamed body that stopped sending for the limit — a stall adds to `timeouts` only, its attempt having been counted when its headers settled, so its response is already in `statuses`. |
 | `galaxy.calls.totalMs` | The sum of every attempt's time to settle, timed-out ones included. |

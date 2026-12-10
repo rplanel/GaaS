@@ -2,7 +2,7 @@ import { inspect } from 'node:util'
 import { Cause } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { extractStatusCode } from '../src/errors'
-import { redactUrl, withoutUrl } from '../src/redact'
+import { redactUrl, withoutRequest, withoutUrl } from '../src/redact'
 
 const token = 'eyJhbGciOiJIUzI1NiJ9.c2lnbmVkLXVybC10b2tlbg.abcdef0123456789'
 const signedUrl = `https://project.supabase.co/storage/v1/object/sign/analysis_files/user/reads.fastq?token=${token}`
@@ -169,5 +169,26 @@ describe('withoutUrl', () => {
     const timeout = new Cause.TimeoutError('Galaxy did not answer within 30 s')
 
     expect(withoutUrl(timeout, signedUrl)).toBe(timeout)
+  })
+})
+
+describe('withoutRequest', () => {
+  it('leaves behind the request a fetch error keeps, headers and API key with it, and keeps what a log renders', () => {
+    const apiKey = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
+    const network = new Error('other side closed')
+    const fetchError = Object.assign(new Error('[GET] "https://galaxy.test/api/events/stream": 403 Forbidden', { cause: network }), {
+      name: 'FetchError',
+      statusCode: 403,
+    })
+    // ofetch keeps the request's options on a field `inspect` does not show
+    Object.defineProperty(fetchError, 'options', { value: { headers: new Headers({ 'x-api-key': apiKey }) }, enumerable: false })
+
+    const copy = withoutRequest(fetchError)
+
+    expect(inspect(copy, { depth: 10, showHidden: true, getters: true })).not.toContain(apiKey)
+    expect(copy.name).toBe('FetchError')
+    expect(copy.message).toBe('[GET] "https://galaxy.test/api/events/stream": 403 Forbidden')
+    expect(extractStatusCode(copy)).toBe(403)
+    expect((copy.cause as Error).message).toBe('other side closed')
   })
 })

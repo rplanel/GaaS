@@ -73,6 +73,19 @@ export class InvocationError extends Data.TaggedError('InvocationError')<{
 }> {}
 
 /**
+ * Error of Galaxy's event stream: the connection refused or dropped, or an
+ * answer that is not an event stream (a 200 whose content type is not
+ * `text/event-stream`, one with none, or one with no body). Its
+ * `cause` is the caught error without the request that sent it, which
+ * carried the API key in a header.
+ */
+export class GalaxyEventStreamError extends Data.TaggedError('GalaxyEventStreamError')<{
+  readonly message: string
+  readonly statusCode?: number
+  readonly cause?: unknown
+}> {}
+
+/**
  * Configuration error
  */
 export class ConfigError extends Data.TaggedError('ConfigError')<{
@@ -109,6 +122,10 @@ export function isJobError(error: unknown): error is JobError {
 
 export function isInvocationError(error: unknown): error is InvocationError {
   return error instanceof InvocationError
+}
+
+export function isGalaxyEventStreamError(error: unknown): error is GalaxyEventStreamError {
+  return error instanceof GalaxyEventStreamError
 }
 
 export function isConfigError(error: unknown): error is ConfigError {

@@ -100,22 +100,25 @@ export class HttpError extends Data.TaggedError('HttpError')<{
   readonly message: string
 }> {}
 
+/**
+ * `GalaxyServiceUnavailable` for an error that says Galaxy answered 503, the
+ * error itself otherwise: what a Promise wrapper's caller is handed.
+ */
+export function serviceUnavailableOr<E>(error: E): E | GalaxyServiceUnavailable {
+  // Prefer status code check (more reliable) over message string matching
+  if (extractStatusCode(error) === 503) {
+    return new GalaxyServiceUnavailable({ message: 'Galaxy service is unavailable' })
+  }
+  // Fallback: check message string for client errors without statusCode (e.g., network-level)
+  const errObj = error as { message?: string }
+  if (errObj?.message && typeof errObj.message === 'string' && errObj.message.includes('Service Unavailable')) {
+    return new GalaxyServiceUnavailable({ message: 'Galaxy service is unavailable' })
+  }
+  return error
+}
+
 export function toGalaxyServiceUnavailable<A, E, C>(effect: Effect.Effect<A, E, C>) {
-  return Effect.mapError(
-    effect,
-    (error) => {
-      // Prefer status code check (more reliable) over message string matching
-      if (extractStatusCode(error) === 503) {
-        return new GalaxyServiceUnavailable({ message: 'Galaxy service is unavailable' })
-      }
-      // Fallback: check message string for client errors without statusCode (e.g., network-level)
-      const errObj = error as { message?: string }
-      if (errObj?.message && typeof errObj.message === 'string' && errObj.message.includes('Service Unavailable')) {
-        return new GalaxyServiceUnavailable({ message: 'Galaxy service is unavailable' })
-      }
-      return error
-    },
-  )
+  return Effect.mapError(effect, serviceUnavailableOr)
 }
 
 // Retry policy: exponential backoff starting at 100ms, max 3 retries.
