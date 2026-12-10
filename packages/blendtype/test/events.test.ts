@@ -4,7 +4,7 @@ import type { GalaxyEventStreamItem } from '../src/events'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { inspect } from 'node:util'
-import { Effect, Layer, Stream } from 'effect'
+import { Effect, Fiber, Layer, Stream } from 'effect'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GalaxyEventStreamError } from '../src/errors'
 import { streamGalaxyEvents, streamGalaxyEventsEffect } from '../src/events'
@@ -30,18 +30,23 @@ const encoder = new TextEncoder()
 
 /**
  * A Galaxy stand-in whose event stream sends `chunks`, each as one read of
- * the body, then ends, as Galaxy ends a stream when it shuts down.
+ * the body, then ends, as Galaxy ends a stream when it shuts down. It answers
+ * with an event stream's content type, through the request's `onResponse`
+ * hook, as ofetch does.
  */
 function galaxySending(...chunks: Array<string | Uint8Array>) {
   return Layer.succeed(
     GalaxyFetch,
-    (async () => new ReadableStream<Uint8Array>({
-      start(controller) {
-        for (const chunk of chunks)
-          controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk)
-        controller.close()
-      },
-    })) as unknown as GalaxyFetch['Service'],
+    (async (_request: string, options?: { onResponse?: (context: { response: Response }) => unknown }) => {
+      await options?.onResponse?.({ response: new Response(null, { headers: { 'content-type': 'text/event-stream' } }) })
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks)
+            controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk)
+          controller.close()
+        },
+      })
+    }) as unknown as GalaxyFetch['Service'],
   )
 }
 
@@ -127,6 +132,18 @@ describe('streamGalaxyEventsEffect, on Galaxy\'s bytes', () => {
     expect(await itemsOf(galaxySending(READY.replaceAll('\n', '\r\n'), HISTORY_UPDATE.replaceAll('\n', '\r')))).toEqual([
       { _tag: 'Ready' },
       { _tag: 'HistoryUpdate', historyIds: ['f2db41e1fa331b3e'] },
+    ])
+  })
+
+  it('joins a frame\'s data lines with newlines', async () => {
+    expect(await itemsOf(galaxySending('event: invocation_update\ndata: first\ndata: second\n\n'))).toEqual([
+      { _tag: 'OtherEvent', event: 'invocation_update', data: 'first\nsecond' },
+    ])
+  })
+
+  it('names a frame with no event line message, as an EventSource does', async () => {
+    expect(await itemsOf(galaxySending('data: hello\n\n'))).toEqual([
+      { _tag: 'OtherEvent', event: 'message', data: 'hello' },
     ])
   })
 
@@ -263,6 +280,49 @@ describe('streamGalaxyEventsEffect, against a real HTTP server', () => {
     expect(everythingIn(error)).not.toContain(API_KEY)
   })
 
+  it('fails on opening when Galaxy answers 200 with a page rather than an event stream, and closes the connection', async () => {
+    // a front end's maintenance page, sent with the connection held open, so
+    // only blendtype can close it
+    const galaxy = await galaxyServing((response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.write('<html><body>Galaxy is down for maintenance</body></html>\n\n')
+    })
+
+    const { items, error } = await failureOf(galaxy.layer)
+
+    expect(items).toEqual([])
+    expect(error).toBeInstanceOf(GalaxyEventStreamError)
+    expect(error.message).toBe('Error opening event stream: Galaxy answered text/html; charset=utf-8, not an event stream')
+    expect(everythingIn(error)).not.toContain(API_KEY)
+    await galaxy.received[0]!.closed
+  })
+
+  it('fails on opening when Galaxy answers 200 with no content type', async () => {
+    const galaxy = await galaxyServing((response) => {
+      response.writeHead(200)
+      response.write(READY)
+    })
+
+    const { items, error } = await failureOf(galaxy.layer)
+
+    expect(items).toEqual([])
+    expect(error).toBeInstanceOf(GalaxyEventStreamError)
+    expect(error.message).toBe('Error opening event stream: Galaxy answered with no content type, not an event stream')
+  })
+
+  it('reads an event stream whatever case and parameters its content type is written with', async () => {
+    const galaxy = await galaxyServing((response) => {
+      response.writeHead(200, { 'content-type': 'Text/Event-Stream ; charset=UTF-8' })
+      response.end(READY + HISTORY_UPDATE)
+    })
+
+    const items: GalaxyEventStreamItem[] = []
+    for await (const item of streamGalaxyEvents(galaxy.layer))
+      items.push(item)
+
+    expect(items).toEqual([{ _tag: 'Ready' }, { _tag: 'HistoryUpdate', historyIds: ['f2db41e1fa331b3e'] }])
+  })
+
   it('ends when Galaxy closes the stream', async () => {
     const galaxy = await galaxyServing((response) => {
       openWith(READY, HISTORY_UPDATE)(response)
@@ -312,6 +372,38 @@ describe('streamGalaxyEventsEffect, against a real HTTP server', () => {
 
     expect(galaxy.received).toHaveLength(1)
   })
+  it.each([408, 429, 500, 502, 503, 504])('sends one request when Galaxy refuses with %i, which ofetch would retry', async (status) => {
+    const galaxy = await galaxyServing((response) => {
+      response.writeHead(status)
+      response.end()
+    })
+
+    await failureOf(galaxy.layer)
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    expect(galaxy.received).toHaveLength(1)
+  })
+
+  it('sends one request when the connection drops before Galaxy answers', async () => {
+    const galaxy = await galaxyServing(response => response.socket?.destroy())
+
+    await failureOf(galaxy.layer)
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    expect(galaxy.received).toHaveLength(1)
+  })
+
+  it('closes the connection when the run is interrupted before Galaxy answers', async () => {
+    const galaxy = await galaxyServing(() => {
+      // Galaxy, or a proxy, holds back its headers
+    })
+
+    const fiber = Effect.runFork(streamGalaxyEventsEffect().pipe(Stream.runDrain, Effect.provide(galaxy.layer)))
+    await expect.poll(() => galaxy.received).toHaveLength(1)
+    await Effect.runPromise(Fiber.interrupt(fiber))
+
+    await galaxy.received[0]!.closed
+  })
 })
 
 describe('streamGalaxyEvents, the Promise twin', () => {
@@ -337,6 +429,22 @@ describe('streamGalaxyEvents, the Promise twin', () => {
 
     await expect(loop).rejects.toBeInstanceOf(GalaxyEventStreamError)
     expect(items).toEqual([{ _tag: 'Ready' }])
+  })
+
+  it('throws GalaxyEventStreamError from the loop when Galaxy answers 200 with a page rather than an event stream', async () => {
+    const galaxy = await galaxyServing((response) => {
+      response.writeHead(200, { 'content-type': 'text/html' })
+      response.end('<html></html>')
+    })
+
+    const items: GalaxyEventStreamItem[] = []
+    const loop = (async () => {
+      for await (const item of streamGalaxyEvents(galaxy.layer))
+        items.push(item)
+    })()
+
+    await expect(loop).rejects.toBeInstanceOf(GalaxyEventStreamError)
+    expect(items).toEqual([])
   })
 
   it('throws GalaxyServiceUnavailable when Galaxy answers 503', async () => {

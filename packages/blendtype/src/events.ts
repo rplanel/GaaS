@@ -117,6 +117,16 @@ function parseJson(text: string): unknown {
   }
 }
 
+/**
+ * Whether a `content-type` header names an event stream: its media type,
+ * before any parameter (`; charset=utf-8`), read case-insensitively. A
+ * missing header is not one: Galaxy always sends it, so an answer without it
+ * comes from something in front of Galaxy.
+ */
+function isEventStream(contentType: string | null | undefined): boolean {
+  return contentType?.split(';')[0]?.trim().toLowerCase() === 'text/event-stream'
+}
+
 function toEventStreamError(action: string) {
   return (caught: unknown) => new GalaxyEventStreamError({
     message: formatErrorMessage('event stream', undefined, action, caught),
@@ -134,8 +144,12 @@ function toEventStreamError(action: string) {
  *
  * One run of the stream is one connection, sent with the API key in the
  * `x-api-key` header, never in the URL. It ends when Galaxy closes the
- * stream, and fails with a `GalaxyEventStreamError` when Galaxy refuses it or
- * the connection drops. It does not retry, has no per-call timeout and never
+ * stream, and fails with a `GalaxyEventStreamError` when Galaxy refuses it,
+ * the connection drops, or Galaxy answers with something other than an event
+ * stream: a `content-type` that is not `text/event-stream` (parameters and
+ * case aside), or none, fails it on opening, before any item, with the
+ * content type in the message, so a maintenance page served with a 200 is
+ * never read as a stream that ended. It does not retry, has no per-call timeout and never
  * reconnects. Galaxy does not replay what it sent while nobody was
  * connected, so reconnecting, and knowing what a gap means, are the
  * caller's. Closing the stream's scope, or interrupting whatever runs it,
@@ -156,17 +170,37 @@ function toEventStreamError(action: string) {
 export function streamGalaxyEventsEffect(): Stream.Stream<GalaxyEventStreamItem, GalaxyEventStreamError, GalaxyFetch> {
   return Stream.unwrap(Effect.gen(function* () {
     const fetchApi = yield* GalaxyFetch
-    const body = yield* galaxyOpenStream(
-      signal => fetchApi<ReadableStream<Uint8Array>, 'stream'>('api/events/stream', {
-        method: 'GET',
-        responseType: 'stream',
-        headers: { accept: 'text/event-stream' },
-        signal,
-      }),
+    const { body, contentType } = yield* galaxyOpenStream(
+      async (signal) => {
+        // `undefined` until the hook sees the response, `null` when it
+        // carries no content type
+        const answered: { contentType?: string | null } = {}
+        const body = await fetchApi<ReadableStream<Uint8Array>, 'stream'>('api/events/stream', {
+          method: 'GET',
+          responseType: 'stream',
+          headers: { accept: 'text/event-stream' },
+          // ofetch retries a GET once by default, at once, on a 408, 409,
+          // 425, 429 or 5xx or a network error: one run is one request.
+          retry: false,
+          signal,
+          onResponse({ response }) {
+            answered.contentType = response.headers.get('content-type')
+          },
+        })
+        return { body, contentType: answered.contentType }
+      },
       toEventStreamError('Error opening'),
     )
     if (body == null)
       return yield* toEventStreamError('Error opening')(new Error('Galaxy answered with no body'))
+    // A 200 that is not an event stream (a front end's maintenance page)
+    // would otherwise be read as a stream that ends with nothing in it, which
+    // a caller cannot tell from Galaxy closing the stream. Failing here, in
+    // the scope, also closes the connection with the unread body.
+    if (!isEventStream(contentType)) {
+      const answer = contentType == null ? 'with no content type' : contentType
+      return yield* toEventStreamError('Error opening')(new Error(`Galaxy answered ${answer}, not an event stream`))
+    }
     return Stream.fromReadableStream({ evaluate: () => body, onError: toEventStreamError('Error reading') })
   })).pipe(
     Stream.decodeText,
@@ -182,7 +216,8 @@ export function streamGalaxyEventsEffect(): Stream.Stream<GalaxyEventStreamItem,
  * connection as an async iterable. Each `for await` over it opens one
  * connection, when it starts; leaving the loop (`break`, `return`, a throw)
  * closes it, as does calling `return()` on its iterator. A refused or dropped
- * connection throws the `GalaxyEventStreamError` from the loop, or
+ * connection, or an answer that is not an event stream, throws the
+ * `GalaxyEventStreamError` from the loop, or
  * `GalaxyServiceUnavailable` when Galaxy answered 503; a layer that fails to
  * build, such as `makeGalaxyLayer`'s with no URL or key, throws its own error.
  *

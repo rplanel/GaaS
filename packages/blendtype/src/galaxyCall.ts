@@ -262,7 +262,12 @@ export function galaxyStreamCall<E>(
 
 /**
  * A Galaxy call that opens a stream meant to stay open, Galaxy's event stream
- * (#307), and answers its body.
+ * (#307), and answers what `request` resolves to once Galaxy has sent its
+ * headers: the body, with whatever of the response the caller needs to judge
+ * it (the event stream reads its content type through ofetch's `onResponse`
+ * hook). Judging the answer is the caller's; this function checks nothing of
+ * it, and a caller that fails on it does so inside the scope, so the body it
+ * leaves unread goes with the request when the scope closes.
  *
  * As in `galaxyStreamCall`, the scope owns the request: it is sent with a
  * signal of its own, aborted when the scope closes, and until the headers
@@ -272,10 +277,10 @@ export function galaxyStreamCall<E>(
  * it recorded under `galaxy.calls`, whose duration and count describe a
  * request that ends; the caller holding the stream reports on it.
  */
-export function galaxyOpenStream<E>(
-  request: (signal: AbortSignal) => Promise<ReadableStream<Uint8Array> | null | undefined>,
+export function galaxyOpenStream<T, E>(
+  request: (signal: AbortSignal) => Promise<T>,
   toError: (caught: unknown) => E,
-): Effect.Effect<ReadableStream<Uint8Array> | null | undefined, E, Scope.Scope> {
+): Effect.Effect<T, E, Scope.Scope> {
   return Effect.gen(function* () {
     const transfer = yield* Effect.acquireRelease(
       Effect.sync(() => new AbortController()),
