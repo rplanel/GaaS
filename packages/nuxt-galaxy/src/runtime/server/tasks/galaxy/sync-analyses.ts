@@ -3,13 +3,13 @@ import type { Layer } from 'effect'
 import { useRuntimeConfig } from '#imports'
 import { Effect } from 'effect'
 import { createRequestLogger } from 'evlog'
-import { defineTask } from 'nitropack/runtime/task'
+import { defineTask, runTask } from 'nitropack/runtime/task'
 import { runTaskEffect } from '../../utils/evlog-effect'
 import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
 import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
-import { registerTaskRun } from '../../utils/taskRunRegistry'
+import { registerTaskRun, scheduleTaskWake } from '../../utils/taskRunRegistry'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
 
@@ -93,6 +93,10 @@ export default defineTask({
     // The run's counters, hoisted out of the effect so an interrupted run
     // can still emit the counts so far (#238).
     const counts: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [] }
+    // The latest completion follow-up this run's syncs scheduled (#308),
+    // in epoch milliseconds: the run wakes the task once, when it is due,
+    // so every follow-up of the run is due by then.
+    let lastFollowUpAt: number | null = null
 
     // The run registers with the shutdown holder, so the Nitro close can
     // interrupt it (#238). One that registers once the server is closing
@@ -148,7 +152,12 @@ export default defineTask({
               error instanceof SyncLockHeld
                 ? { status: 'skipped', message: null }
                 : { status: 'failed', message: error?.message ?? String(error) },
-            onSuccess: () => ({ status: 'synced' as const, message: null }),
+            onSuccess: ({ followUpAt }) => {
+              if (followUpAt !== null && (lastFollowUpAt === null || followUpAt > lastFollowUpAt)) {
+                lastFollowUpAt = followUpAt
+              }
+              return { status: 'synced' as const, message: null }
+            },
           }),
           // A crash in one analysis — a defect, not a typed failure — is
           // that analysis's failure, not the run's (R2 of the !255 first
@@ -294,6 +303,18 @@ export default defineTask({
       throw error
     }
     finally {
+      // The follow-ups this run scheduled are written to their rows'
+      // `next_sync_at`, so the next tick takes them up whatever happens to
+      // the wake-up: it only brings them forward (#308). It wakes a batch
+      // run, which takes them up as due; the wake-up waits for the runs in
+      // flight first, since Nitro would fold it into one.
+      if (lastFollowUpAt !== null) {
+        scheduleTaskWake(Math.max(0, lastFollowUpAt - Date.now()), () => {
+          // A woken run that crashes or is interrupted rejects here, and has
+          // already emitted its own event saying so.
+          runTask('galaxy:sync-analyses').catch(() => {})
+        })
+      }
       // What the shutdown holder waited on (#238): settled in every exit,
       // so `interruptTaskRuns` never waits out its cap for this run.
       resolveCompletion()

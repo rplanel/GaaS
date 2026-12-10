@@ -147,7 +147,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: On-demand sync path'
   },
   'schedule': {
-    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says.',
+    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says. A sync that found every job finished while Galaxy was still scheduling the invocation wakes the task again about 5 s later.',
     to: `${SYNC}#paging-rules`,
     linkText: 'Sync contract: Paging rules'
   },
@@ -184,7 +184,7 @@ export const lifeOfAnAnalysisExplanations = {
     ...SYNC_TERMINAL
   },
   'release-lock': {
-    text: 'It releases the lock, whether the sync succeeded or not. The attempt\'s finish has spent the request it was holding, if the page had asked for this sync: cleared from the analysis row when it is no later than the moment the attempt took the lock. The schedule takes the analysis up again until its row is synced and its state has ended — and sooner whenever a new request is stored.',
+    text: 'It releases the lock, whether the sync succeeded or not. The attempt\'s finish has spent the request it was holding, if the page had asked for this sync: cleared from the analysis row when it is no later than the moment the attempt took the lock. The schedule takes the analysis up again until its row is synced and its state has ended — and sooner whenever a new request is stored, or about 5 s later when this attempt found every job finished and the invocation not.',
     ...SYNC_LOCK
   }
 } satisfies Record<string, StepExplanation>

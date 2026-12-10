@@ -156,6 +156,27 @@ export function deriveInvocationOutcomeFromJobsSummary(
   return undefined
 }
 
+/**
+ * Whether Galaxy has made at least one job for the invocation and every one
+ * of them has finished, whatever the summary's `populated_state` says
+ * (#308). An invocation still scheduling steps can be there: its outcome is
+ * not settled, yet nothing it runs now will change before Galaxy moves on.
+ * An unknown or malformed state reads as not finished.
+ */
+export function hasEveryJobFinished(summary: InvocationJobsSummary): boolean {
+  let jobs = 0
+  for (const [state, count] of Object.entries(summary.states ?? {})) {
+    if (count === undefined || count === 0) {
+      continue
+    }
+    if (!Number.isInteger(count) || count < 0 || !isKnownJobState(state) || !terminalJobStates.has(state)) {
+      return false
+    }
+    jobs += count
+  }
+  return jobs > 0
+}
+
 export class InsertAnalysisMonitoringError extends Data.TaggedError('InsertAnalysisMonitoringError')<{
   readonly message: string
 }> {}

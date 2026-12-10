@@ -3,7 +3,7 @@ import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
 import { Cause, Data, Duration, Effect } from 'effect'
-import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, isInvocationTerminalState } from '../analysisMonitoring'
+import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, hasEveryJobFinished, isInvocationTerminalState } from '../analysisMonitoring'
 import { syncInputDatasetsEffect } from './input'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
 import { acquireSyncLock, releaseSyncLock, SyncLockHeld } from './lock'
@@ -22,6 +22,26 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
  * backoff shorter than the tick delays nothing.
  */
 export const SYNC_BACKOFF_BASE_MS = 30_000
+
+/**
+ * How long after a sync its completion follow-up is due (#308, ADR 0012).
+ * Galaxy 26.1 announces no event when an invocation ends, and measured on
+ * galaxy-dev it ends about 3 s after its last job, so a sync that finds every
+ * job finished and the invocation not asks for its own next sync this much
+ * later instead of waiting for the next tick. Fixed, not a module option:
+ * revisit at Galaxy 27.0, whose `invocation_update` announces the end.
+ */
+export const SYNC_FOLLOW_UP_DELAY_MS = 5_000
+
+/** What a successful attempt answers the task. */
+export interface SyncAttemptResult {
+  /**
+   * When the completion follow-up this attempt scheduled is due, in epoch
+   * milliseconds — the instant written to `next_sync_at` — or `null` when it
+   * scheduled none (#308). The task wakes itself then.
+   */
+  followUpAt: number | null
+}
 
 export interface SyncConfig {
   lockTtlSeconds: number
@@ -513,6 +533,7 @@ export function syncAnalysisEffect(
     yield* Effect.logDebug('invocation state', { state: invocation.state, steps: invocation.steps?.length ?? 0 })
     let effectiveState = invocation.state
     let isTerminal = isInvocationTerminalState(invocation.state)
+    let followUpAt: number | null = null
 
     if (!isTerminal) {
       const jobsSummary = yield* bt
@@ -534,6 +555,16 @@ export function syncAnalysisEffect(
         effectiveState = derivedOutcome === 'success' ? 'completed' : derivedOutcome === 'error' ? 'failed' : 'cancelled'
         isTerminal = true
       }
+      // Galaxy is still scheduling the invocation, so the summary cannot
+      // settle its outcome, yet every job it has made has finished: what
+      // Galaxy does next — schedule a step, end the invocation — touches no
+      // job the next event would name, and 26.1 announces no end (#308).
+      else if (hasEveryJobFinished(jobsSummary)) {
+        followUpAt = Date.now() + SYNC_FOLLOW_UP_DELAY_MS
+        yield* Effect.logDebug('every job finished, invocation not: follow-up scheduled', {
+          state: invocation.state,
+        })
+      }
     }
 
     const stderr
@@ -553,7 +584,9 @@ export function syncAnalysisEffect(
             stderr,
             sync_attempts: 0,
             last_sync_error_at: null,
-            next_sync_at: null,
+            // A failure later in this attempt overwrites it with the
+            // backoff, which a follow-up never shortens.
+            next_sync_at: followUpAt === null ? null : new Date(followUpAt).toISOString(),
           })
           .eq('id', analysisId),
       catch: error =>
@@ -728,6 +761,9 @@ export function syncAnalysisEffect(
       }
       yield* Effect.logInfo('marked synced')
     }
+
+    const result: SyncAttemptResult = { followUpAt }
+    return result
   }).pipe(
     Effect.annotateLogs({
       analysisId: String(analysisId),

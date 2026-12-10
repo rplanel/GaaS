@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // `interruptTaskRuns` closes the holder for good, so every test needs a
 // fresh copy of the module: a static import would pin the first one.
@@ -35,6 +35,70 @@ describe('taskRunRegistry', () => {
 
     const controller = new AbortController()
     expect(registerTaskRun(controller, Promise.resolve())).toBeNull()
+  })
+
+  describe('a scheduled wake-up (#308)', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('wakes once its delay has passed', async () => {
+      vi.useFakeTimers()
+      const { scheduleTaskWake } = await loadRegistry()
+      const wake = vi.fn()
+
+      expect(scheduleTaskWake(5000, wake)).toBe(true)
+      vi.advanceTimersByTime(4999)
+      expect(wake).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(wake).toHaveBeenCalledOnce()
+    })
+
+    it('waits for the runs in flight when it is due, so it is not folded into one', async () => {
+      // Nitro hands a wake-up landing mid-run the run in flight, whose page
+      // query was read before the follow-up was due.
+      vi.useFakeTimers()
+      const { registerTaskRun, scheduleTaskWake } = await loadRegistry()
+      let settle!: () => void
+      const completion = new Promise<void>((resolve) => {
+        settle = resolve
+      })
+      const unregister = registerTaskRun(new AbortController(), completion)!
+      const wake = vi.fn()
+
+      scheduleTaskWake(5000, wake)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(wake).not.toHaveBeenCalled()
+
+      settle()
+      unregister()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wake).toHaveBeenCalledOnce()
+    })
+
+    it('is cancelled when the server closes before it is due', async () => {
+      vi.useFakeTimers()
+      const { scheduleTaskWake, interruptTaskRuns } = await loadRegistry()
+      const wake = vi.fn()
+      scheduleTaskWake(5000, wake)
+
+      await interruptTaskRuns(1000)
+      vi.advanceTimersByTime(10_000)
+
+      // A run woken after the close would only be refused.
+      expect(wake).not.toHaveBeenCalled()
+    })
+
+    it('is refused once the server is closing', async () => {
+      vi.useFakeTimers()
+      const { scheduleTaskWake, interruptTaskRuns } = await loadRegistry()
+      await interruptTaskRuns(1000)
+      const wake = vi.fn()
+
+      expect(scheduleTaskWake(5000, wake)).toBe(false)
+      vi.advanceTimersByTime(10_000)
+      expect(wake).not.toHaveBeenCalled()
+    })
   })
 
   it('does not wait for a run that never settles, only up to its cap', async () => {

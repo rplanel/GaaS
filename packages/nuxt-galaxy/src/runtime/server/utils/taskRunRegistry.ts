@@ -20,7 +20,41 @@ interface RegisteredRun {
 }
 
 const runs = new Map<symbol, RegisteredRun>()
+/** The wake-ups still to come, which the close cancels (#308). */
+const wakes = new Set<ReturnType<typeof setTimeout>>()
 let closing = false
+
+/**
+ * Calls `wake` once `delayMs` has passed and no run is in flight, unless the
+ * server closes first (#308): a run woken after the close would only be
+ * refused. Nitro hands a wake-up that lands mid-run the run in flight, whose
+ * page query may predate what the wake-up was for, so it waits for the runs
+ * in flight to settle. Answers false, scheduling nothing, once the server is
+ * closing. The timer holds no process open.
+ */
+export function scheduleTaskWake(delayMs: number, wake: () => void): boolean {
+  if (closing) {
+    return false
+  }
+  const wakeWhenIdle = (): void => {
+    if (closing) {
+      return
+    }
+    const live = [...runs.values()].map(run => run.completion)
+    if (live.length === 0) {
+      wake()
+      return
+    }
+    void Promise.allSettled(live).then(wakeWhenIdle)
+  }
+  const timer = setTimeout(() => {
+    wakes.delete(timer)
+    wakeWhenIdle()
+  }, delayMs)
+  ;(timer as unknown as { unref?: () => void }).unref?.()
+  wakes.add(timer)
+  return true
+}
 
 /**
  * Registers a starting run, answering the function that unregisters it
@@ -48,6 +82,10 @@ export function registerTaskRun(
  */
 export async function interruptTaskRuns(capMs: number): Promise<void> {
   closing = true
+  for (const timer of wakes) {
+    clearTimeout(timer)
+  }
+  wakes.clear()
   const live = [...runs.values()]
   for (const run of live) {
     run.controller.abort()

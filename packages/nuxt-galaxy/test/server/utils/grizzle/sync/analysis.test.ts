@@ -1988,6 +1988,151 @@ describe('syncAnalysisEffect', () => {
     })
   })
 
+  describe('the completion follow-up (#308)', () => {
+    // Galaxy 26.1 announces no event when an invocation ends (ADR 0012).
+    // While it is still scheduling steps — `ready`, populated `new` — the
+    // jobs summary cannot settle the outcome, so a sync that finds every
+    // job it has finished asks for its own next sync about 5 s later.
+    const readyInvocation: bt.GalaxyInvocation = { ...scheduledInvocation, state: 'ready' }
+
+    function summary(states: Record<string, number>, populatedState = 'new'): bt.InvocationJobsSummary {
+      return {
+        model: 'WorkflowInvocation',
+        id: galaxyInvocationId,
+        states,
+        populated_state: populatedState,
+      } as bt.InvocationJobsSummary
+    }
+
+    function layerFor(invocation: bt.GalaxyInvocation, jobsSummary: bt.InvocationJobsSummary) {
+      return createRoutedGalaxyLayer({
+        [`api/invocations/${galaxyInvocationId}/jobs_summary`]: jobsSummary,
+        [`api/invocations/${galaxyInvocationId}`]: invocation,
+      })
+    }
+
+    /** The attempt's state write: the one update that carries `invocation`. */
+    function stateWrite(calls: RecordedCalls): Record<string, unknown> {
+      const write = callsTo(calls, 'update').find(call =>
+        Object.prototype.hasOwnProperty.call(call[0] as object, 'invocation'),
+      )
+      if (!write)
+        throw new Error('the attempt wrote no state')
+      return write[0] as Record<string, unknown>
+    }
+
+    it('schedules the analysis about 5 s later when every job has finished and the invocation has not', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const before = Date.now()
+
+      const result = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layerFor(readyInvocation, summary({ ok: 2, skipped: 1 })),
+        defaultSyncConfig,
+      ))
+      const after = Date.now()
+
+      const write = stateWrite(supabase.__calls)
+      expect(write).toMatchObject({ state: 'ready', is_sync: false, sync_attempts: 0, last_sync_error_at: null })
+      const nextSyncAt = new Date(write.next_sync_at as string).getTime()
+      expect(nextSyncAt).toBeGreaterThanOrEqual(before + 5000)
+      expect(nextSyncAt).toBeLessThanOrEqual(after + 5000)
+      // The task arms its wake-up from what the attempt answers.
+      expect(result).toEqual({ followUpAt: nextSyncAt })
+    })
+
+    it('schedules nothing extra while a job is still running', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+
+      const result = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layerFor(readyInvocation, summary({ ok: 2, running: 1 })),
+        defaultSyncConfig,
+      ))
+
+      expect(stateWrite(supabase.__calls).next_sync_at).toBeNull()
+      expect(result).toEqual({ followUpAt: null })
+    })
+
+    it('schedules nothing extra before Galaxy has made any job', async () => {
+      // An invocation Galaxy has not started scheduling has no job to have
+      // finished: following it up every 5 s would poll a busy scheduler.
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: { ...baseAnalysisRow, state: 'new' }, error: null },
+      })
+
+      const result = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layerFor({ ...scheduledInvocation, state: 'new' }, summary({})),
+        defaultSyncConfig,
+      ))
+
+      expect(stateWrite(supabase.__calls).next_sync_at).toBeNull()
+      expect(result).toEqual({ followUpAt: null })
+    })
+
+    it('schedules nothing extra once the jobs summary has settled the outcome', async () => {
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+
+      const result = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layerFor(scheduledInvocation, summary({ ok: 1 }, 'ok')),
+        defaultSyncConfig,
+      ))
+
+      expect(stateWrite(supabase.__calls)).toMatchObject({ state: 'completed', next_sync_at: null })
+      expect(result).toEqual({ followUpAt: null })
+    })
+
+    it('leaves a failing analysis its backoff', async () => {
+      // The attempt reaches the state write, then fails on an output: the
+      // failure's backoff, not the follow-up, is the row's last word.
+      vi.mocked(syncOutputDatasetEffect).mockReturnValue(
+        Effect.fail(new SyncAnalysisError({ message: 'storage refused the output' })) as never,
+      )
+      const rowWithAttempts = { ...baseAnalysisRow, sync_attempts: 2 }
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: rowWithAttempts, error: null },
+      })
+      const withOutput: bt.GalaxyInvocation = {
+        ...readyInvocation,
+        steps: [step({ jobs: [job('galaxy-job-1')] })],
+        outputs: { out: { id: 'galaxy-dataset-1', src: 'hda', label: 'out', workflow_step_id: 'ws-1' } },
+      }
+      const before = Date.now()
+
+      const exit = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layerFor(withOutput, summary({ ok: 1 })),
+        defaultSyncConfig,
+      ).pipe(Effect.exit))
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      const updates = callsTo(supabase.__calls, 'update').map(call => call[0] as Record<string, unknown>)
+      const lastSyncStateWrite = updates.filter(payload => 'next_sync_at' in payload).at(-1)!
+      expect(lastSyncStateWrite.sync_attempts).toBe(3)
+      // The third failure: one 30 s tick doubled twice.
+      const nextSyncAt = new Date(lastSyncStateWrite.next_sync_at as string).getTime()
+      expect(nextSyncAt).toBeGreaterThanOrEqual(before + 120_000)
+    })
+  })
+
   describe('the analysis time limit and the scoped lock (#238)', () => {
     it('fails an analysis that outlives its time limit, releasing the lock and saving a backoff', async () => {
       const supabase = createMockSupabase({
