@@ -1081,6 +1081,44 @@ describe('galaxy:sync-analyses task', () => {
       expect(next.calls.or).not.toContainEqual([expect.stringContaining('next_sync_at.is.null')])
     })
 
+    it('wakes a catch-up run when a chain\'s last woken run ends with no batch started within a tick', async () => {
+      // R14 of the !298 third review: the tick at 30 s fell inside this
+      // run, so Nitro handed it the narrowed run, and no later woken run
+      // would make it up.
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(Date.now() + 25_000)
+
+      wokenPageOf([3])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => {
+        vi.setSystemTime(Date.now() + 6000)
+        return { followUpAt: null }
+      }))
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      await vi.advanceTimersByTimeAsync(0)
+      // It names no analysis: the run it starts takes the batch up while
+      // it is still overdue, and only the stored requests otherwise.
+      expect(mockRunTask).toHaveBeenCalledOnce()
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [] } })
+    })
+
+    it('wakes no catch-up run when a chain\'s last woken run ends within a tick of the last batch', async () => {
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(Date.now() + 20_000)
+
+      wokenPageOf([3])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => {
+        vi.setSystemTime(Date.now() + 6000)
+        return { followUpAt: null }
+      }))
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRunTask).not.toHaveBeenCalled()
+    })
+
     it('takes the batch up when no batch has started since the server did', async () => {
       const { task } = await loadTaskWithFreshRunHolder()
 

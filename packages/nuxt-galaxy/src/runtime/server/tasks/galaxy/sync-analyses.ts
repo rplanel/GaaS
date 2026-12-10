@@ -126,6 +126,9 @@ export default defineTask({
     // tick Nitro folded into it.
     let lastFollowUpAt: number | null = null
     const followUpAnalysisIds = new Set<number>()
+    // Whether this is a woken run narrowed to its follow-ups and the stored
+    // requests, which a tick Nitro folds into it would not run as a batch.
+    let narrowed = false
 
     // The run registers with the shutdown holder, so the Nitro close can
     // interrupt it (#238). One that registers once the server is closing
@@ -243,6 +246,7 @@ export default defineTask({
       const followUpIds = followUpIdsOf(payload)
       const batchOverdue = lastBatchStartedAt === null || batchStart - lastBatchStartedAt >= SYNC_BACKOFF_BASE_MS
       const narrowTo = followUpIds !== null && !batchOverdue ? followUpIds : null
+      narrowed = narrowTo !== null
       if (narrowTo === null) {
         lastBatchStartedAt = batchStart
       }
@@ -381,6 +385,17 @@ export default defineTask({
         // already emitted its own event saying so.
         scheduleTaskWake(Math.max(0, lastFollowUpAt - Date.now()), () =>
           runTask('galaxy:sync-analyses', { payload: { analysisIds } }).catch(() => {}))
+      }
+      // A narrowed run that schedules no follow-up ends its chain, so no
+      // later woken run would make up a tick Nitro folded into it (R14 of
+      // the !298 third review). When no batch has started within one tick
+      // by its end, a tick has fallen due since the last batch without
+      // starting one, so it wakes the task at once, naming no analysis:
+      // that run takes the batch up while it is still overdue, and only the
+      // stored requests when a tick has started a batch in between.
+      else if (narrowed && lastBatchStartedAt !== null && Date.now() - lastBatchStartedAt >= SYNC_BACKOFF_BASE_MS) {
+        scheduleTaskWake(0, () =>
+          runTask('galaxy:sync-analyses', { payload: { analysisIds: [] } }).catch(() => {}))
       }
       // What the shutdown holder waited on (#238): settled in every exit,
       // so `interruptTaskRuns` never waits out its cap for this run.
