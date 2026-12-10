@@ -260,7 +260,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    * without this can run before a query that reads what it drops. A query of
    * our own is answered in turn, after every query sent before it.
    */
-  async function queriesSentSoFar() {
+  async function waitForQueriesSentSoFar() {
     await coordinator.query('SELECT 1', { cache: false })
   }
 
@@ -268,8 +268,10 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const table = loaded.get(name)
     if (!table)
       return
+    await waitForQueriesSentSoFar()
+    // Still loaded while the queries before the drop run, so that a table
+    // Mosaic pre-aggregates over it meanwhile is noted, and dropped below.
     loaded.delete(name)
-    await queriesSentSoFar()
     await coordinator.exec(`DROP ${table.kind} IF EXISTS ${name}`)
     const tables = preaggregated.get(name) ?? []
     preaggregated.delete(name)
@@ -511,7 +513,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     dropDerived: (name, table) => inTurn(name, async () => {
       if (!derived.get(name)?.delete(table))
         return
-      await queriesSentSoFar()
+      await waitForQueriesSentSoFar()
       await coordinator.exec(`DROP TABLE IF EXISTS ${table}`)
     }),
     newTableName: () => `summary_table_${++names}`,
