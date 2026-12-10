@@ -923,6 +923,30 @@ describe('galaxy:sync-analyses task', () => {
       expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [1] } })
     })
 
+    it('holds a second wake-up back until the run the first one woke has settled', async () => {
+      // R12 of the !298 third review: the registry counts a fired wake-up
+      // as in flight only while the promise its callback answers is
+      // pending, so the callback must answer the woken run's promise.
+      let settleWoken!: () => void
+      mockRunTask.mockImplementation(() => new Promise((resolve) => {
+        settleWoken = () => resolve({ result: {} })
+      }))
+      const { task } = await loadTaskWithFreshRunHolder()
+      pageOf([1])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => ({ followUpAt: Date.now() + 5000 })))
+      await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+      pageOf([2])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => ({ followUpAt: Date.now() + 5000 })))
+      await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(mockRunTask).toHaveBeenCalledOnce()
+
+      settleWoken()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockRunTask).toHaveBeenCalledTimes(2)
+    })
+
     it('wakes once, when the last follow-up of the run is due', async () => {
       pageOf([1, 2])
       mockSyncAnalysisEffect

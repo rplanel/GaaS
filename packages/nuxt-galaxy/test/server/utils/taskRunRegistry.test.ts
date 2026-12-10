@@ -219,6 +219,23 @@ describe('taskRunRegistry', () => {
     expect(waited).toBeLessThan(500)
   })
 
+  it('holds no process open while a wake-up is pending (#308)', async () => {
+    // R13 of the !298 third review: a woken run can schedule the next
+    // wake-up, so a ref'd timer would keep a process with nothing else to
+    // do alive for as long as an analysis sits at a Pause step.
+    const { scheduleTaskWake, interruptTaskRuns } = await loadRegistry()
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      scheduleTaskWake(60_000, vi.fn())
+      const timer = setTimeoutSpy.mock.results[0]!.value as NodeJS.Timeout
+      expect(timer.hasRef()).toBe(false)
+    }
+    finally {
+      setTimeoutSpy.mockRestore()
+      await interruptTaskRuns(0)
+    }
+  })
+
   it('aborts nothing once a run has unregistered itself', async () => {
     const { registerTaskRun, interruptTaskRuns } = await loadRegistry()
     const controller = new AbortController()
