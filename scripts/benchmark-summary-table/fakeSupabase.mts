@@ -73,7 +73,8 @@ export async function startFakeSupabase({ bucket, files }: FakeSupabaseOptions):
     const signed = fileOf(pathname, '/object/sign')
     if (request.method === 'POST' && signed) {
       request.resume()
-      send(response, 200, { signedURL: `/object/sign/${bucket}/${encodeURI(signed.path)}?token=benchmark` })
+      // The path as Storage answers it, unencoded: supabase-js encodes the URL it builds.
+      send(response, 200, { signedURL: `/object/sign/${bucket}/${signed.path}?token=benchmark` })
       return
     }
     if ((request.method === 'GET' || request.method === 'HEAD') && signed) {

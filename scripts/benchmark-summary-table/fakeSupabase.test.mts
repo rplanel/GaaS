@@ -13,14 +13,17 @@ writeFileSync(file, Uint8Array.from({ length: 256 }, (_, i) => i))
 describe('startFakeSupabase', () => {
   let storage: Awaited<ReturnType<typeof startFakeSupabase>>
   before(async () => {
-    storage = await startFakeSupabase({ bucket: 'benchmark', files: { 'refseq/table.parquet': file } })
+    storage = await startFakeSupabase({ bucket: 'benchmark', files: { 'refseq/table.parquet': file, 'my table.parquet': file } })
   })
   after(async () => {
     await storage.close()
     rmSync(dir, { recursive: true })
   })
 
-  /** Sign `path` as supabase-js does, and answer the URL it builds. */
+  /**
+   * Sign `path` as supabase-js does, and answer the URL it builds: storage-js
+   * runs `encodeURI` over the whole signed URL (2.110.8, `createSignedUrl`).
+   */
   async function signedUrl(path: string) {
     const answer = await fetch(`${storage.url}/storage/v1/object/sign/benchmark/${path}`, {
       method: 'POST',
@@ -29,7 +32,7 @@ describe('startFakeSupabase', () => {
     })
     assert.equal(answer.status, 200)
     const { signedURL } = await answer.json() as { signedURL: string }
-    return `${storage.url}/storage/v1${signedURL}`
+    return encodeURI(`${storage.url}/storage/v1${signedURL}`)
   }
 
   it('signs a path, and serves the byte range asked of its signed URL', async () => {
@@ -37,6 +40,21 @@ describe('startFakeSupabase', () => {
     assert.equal(answer.status, 206)
     assert.equal(answer.headers.get('content-range'), 'bytes 10-13/256')
     assert.deepEqual([...new Uint8Array(await answer.arrayBuffer())], [10, 11, 12, 13])
+  })
+
+  it('serves the rest of the file for an open range, or a range past its end', async () => {
+    for (const range of ['bytes=250-', 'bytes=250-999']) {
+      const answer = await fetch(await signedUrl('refseq/table.parquet'), { headers: { range } })
+      assert.equal(answer.status, 206, range)
+      assert.equal(answer.headers.get('content-range'), 'bytes 250-255/256', range)
+      assert.deepEqual([...new Uint8Array(await answer.arrayBuffer())], [250, 251, 252, 253, 254, 255], range)
+    }
+  })
+
+  it('serves a path with a space through the URL supabase-js builds from its signature', async () => {
+    const answer = await fetch(await signedUrl('my table.parquet'), { headers: { range: 'bytes=0-1' } })
+    assert.equal(answer.status, 206)
+    assert.deepEqual([...new Uint8Array(await answer.arrayBuffer())], [0, 1])
   })
 
   it('tells an object\'s size, as Storage\'s info does', async () => {

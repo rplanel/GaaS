@@ -9,6 +9,11 @@
  * comes. The probe counts DuckDB's queries off its worker's messages: the
  * page posts each with a `messageId`, and the worker answers it with that
  * number as `requestId`.
+ *
+ * What the probe decides, it decides in `settledAt` and `pageError`, which
+ * take what it reads off the page and touch no page themselves, so a test
+ * can run them. The page runs those very functions: `probeScript` sends
+ * their source along with the probe's.
  */
 import type { Browser, Page } from 'playwright-core'
 import type { Outcome, StepKey } from './report.mts'
@@ -16,8 +21,70 @@ import type { Outcome, StepKey } from './report.mts'
 /** How long the page must stay unchanged, DuckDB idle, for a step to be done. */
 const QUIET_MS = 500
 
+/** What `settledAt` decides on, as the probe reads it off the page. */
+export interface SettleState {
+  /** What the page says went wrong, if anything (`pageError`). */
+  error: string | undefined
+  /** How many DuckDB requests are in flight. */
+  pending: number
+  /** When DuckDB was last asked or answered, or the page last changed. */
+  lastActivity: number
+  /** The page's clock now. */
+  now: number
+  /** How long the page must stay unchanged, DuckDB idle, to be settled. */
+  quiet: number
+}
+
+/**
+ * Whether the page has settled: what went wrong, if it says so; else the
+ * time of its last activity, once DuckDB has no request in flight and the
+ * page has not changed for `quiet`; else undefined, still busy.
+ *
+ * The page runs it from its source: it can use nothing from this module.
+ */
+export function settledAt({ error, pending, lastActivity, now, quiet }: SettleState): number | string | undefined {
+  return error ?? (pending === 0 && now - lastActivity >= quiet ? lastActivity : undefined)
+}
+
+/** What `pageError` decides on, as the probe reads it off the page. */
+export interface PageState {
+  /** Why DuckDB's worker stopped, if it did. */
+  workerError: string | undefined
+  /** Whether the page has loaded and holds no summary-table panel, as an error page. */
+  loadedWithoutPanel: boolean
+  /** The text of the alert in the panel, if it shows one. */
+  alert: string | null | undefined
+  /** The text nodes of the panel, read as far as needed. */
+  texts: Iterable<string | null>
+}
+
+/**
+ * What the page says went wrong, if anything: DuckDB's worker stopped, or
+ * the page loaded without the summary table (an error page), or the
+ * table's load failed or was refused (an alert in the panel), or a
+ * column summary failed (its "No summary: …" or "Not filtered: …").
+ *
+ * The page runs it from its source: it can use nothing from this module.
+ */
+export function pageError({ workerError, loadedWithoutPanel, alert, texts }: PageState): string | undefined {
+  if (workerError !== undefined)
+    return `DuckDB's worker stopped: ${workerError}`
+  if (loadedWithoutPanel)
+    return 'error: the page loaded without the summary table'
+  const alerted = alert?.trim()
+  if (alerted)
+    return `error: ${alerted}`
+  // A column summary says it failed in one text node of its own.
+  for (const node of texts) {
+    const text = node?.trim()
+    if (text && /^(?:No summary|Not filtered): /.test(text))
+      return `error: ${text}`
+  }
+  return undefined
+}
+
 /** The probe's state, on `window.__benchmark`. */
-interface Probe {
+export interface Probe {
   pending: Set<number>
   /** How many requests the page has posted to DuckDB. */
   posted: number
@@ -31,43 +98,48 @@ interface Probe {
   firstPost?: number
   /** Why DuckDB's worker stopped, if it did: it answers nothing after. */
   workerError?: string
-  /**
-   * What the page says went wrong, if anything: the table's load failed or
-   * was refused (an alert in the panel), or a column summary failed (its
-   * "No summary: …" or "Not filtered: …"), or DuckDB's worker stopped.
-   */
+  /** What the page says went wrong, if anything (`pageError`). */
   error: () => string | undefined
+  /** Whether the page has settled, given the quiet time (`settledAt`). */
+  settledAt: (quiet: number) => number | string | undefined
 }
 
 /** The id `UDashboardPanel` gives the panel of `/test/summary-table`. */
 const PANEL = 'dashboard-panel-summary-table-test-page'
 
-/** Installed before any script of the page runs. */
-function installProbe(panelId: string) {
+/**
+ * Installed before any script of the page runs, handed `settledAt` and
+ * `pageError` by `probeScript`.
+ */
+function installProbe(panelId: string, decideSettled: typeof settledAt, decideError: typeof pageError) {
+  function* textsOf(root: Node) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode())
+      yield walker.currentNode.textContent
+  }
   const probe: Probe = {
     pending: new Set(),
     posted: 0,
     lastActivity: performance.now(),
     armed: false,
     error: () => {
-      if (probe.workerError !== undefined)
-        return `DuckDB's worker stopped: ${probe.workerError}`
       const panel = document.getElementById(panelId)
-      // A `UAlert`'s root, which has no role.
-      const alert = panel?.querySelector('[data-slot="root"][data-orientation]')?.textContent?.trim()
-      if (alert)
-        return `error: ${alert}`
-      if (!panel)
-        return undefined
-      // A column summary says it failed in one text node of its own.
-      const texts = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT)
-      while (texts.nextNode()) {
-        const text = texts.currentNode.textContent?.trim()
-        if (text && /^(?:No summary|Not filtered): /.test(text))
-          return `error: ${text}`
-      }
-      return undefined
+      return decideError({
+        workerError: probe.workerError,
+        // The panel is in the page's server-rendered HTML.
+        loadedWithoutPanel: !panel && document.readyState === 'complete',
+        // A `UAlert`'s root, which has no role.
+        alert: panel?.querySelector('[data-slot="root"][data-orientation]')?.textContent,
+        texts: panel ? textsOf(panel) : [],
+      })
     },
+    settledAt: quiet => decideSettled({
+      error: probe.error(),
+      pending: probe.pending.size,
+      lastActivity: probe.lastActivity,
+      now: performance.now(),
+      quiet,
+    }),
   }
   ;(window as unknown as { __benchmark: Probe }).__benchmark = probe
   const touch = () => {
@@ -106,8 +178,56 @@ function installProbe(panelId: string) {
   }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
 }
 
+/**
+ * The probe as the page runs it: `installProbe`, handed `settledAt` and
+ * `pageError`. A function the page runs goes as its source, so each goes as
+ * its own, and none can use this module's other names.
+ */
+export function probeScript(panelId: string): string {
+  return `(${installProbe.toString()})(${JSON.stringify(panelId)}, ${settledAt.toString()}, ${pageError.toString()})`
+}
+
 /** A step that failed: the page said so, froze, or never got there. */
-class StepFailed extends Error {}
+export class StepFailed extends Error {}
+
+/**
+ * Time steps in turn, each into `outcomes`. Once one fails, the steps after
+ * it are not run, and say which failed and how.
+ */
+export function stepRunner(crashed: () => boolean) {
+  const outcomes: Partial<Record<StepKey, Outcome>> = {}
+  /** The step that failed, and how. */
+  let stopped: string | undefined
+  /** Time one step, or note how it failed. */
+  async function step(key: StepKey, time: () => Promise<number>) {
+    if (stopped) {
+      outcomes[key] = { failed: `not run: ${stopped}` }
+      return
+    }
+    try {
+      outcomes[key] = { ms: Math.round(await time()) }
+    }
+    catch (error) {
+      const failed = crashed() ? 'tab crashed' : error instanceof StepFailed ? error.message : `failed: ${firstLine(error)}`
+      outcomes[key] = { failed }
+      stopped = `${key} ${failed}`
+    }
+  }
+  return { outcomes, step }
+}
+
+/**
+ * Run `act`, an action and the redraw after it, and fail the step if the
+ * page posted DuckDB no request meanwhile (`posted` counts them): the action
+ * missed, and the redraw timed nothing.
+ */
+export async function expectQuery<T>(posted: () => Promise<number>, what: string, act: () => Promise<T>): Promise<T> {
+  const before = await posted()
+  const result = await act()
+  if (await posted() === before)
+    throw new StepFailed(`the ${what} sent no query`)
+  return result
+}
 
 interface RunOptions {
   browser: Browser
@@ -121,33 +241,18 @@ interface RunOptions {
 export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<Partial<Record<StepKey, Outcome>>> {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   const page = await context.newPage()
-  await page.addInitScript(installProbe, PANEL)
+  await page.addInitScript({ content: probeScript(PANEL) })
   let crashed = false
   page.on('crash', () => {
     crashed = true
   })
-  const outcomes: Partial<Record<StepKey, Outcome>> = {}
-  /** The step that failed, and how: the steps after it are not run. */
-  let stopped: string | undefined
-  /** Time one step, or note how it failed. */
-  async function step(key: StepKey, time: () => Promise<number>) {
-    if (stopped) {
-      outcomes[key] = { failed: `not run: ${stopped}` }
-      return
-    }
-    try {
-      outcomes[key] = { ms: Math.round(await time()) }
-    }
-    catch (error) {
-      const failed = crashed ? 'tab crashed' : error instanceof StepFailed ? error.message : `failed: ${firstLine(error)}`
-      outcomes[key] = { failed }
-      stopped = `${key} ${failed}`
-    }
-  }
+  const { outcomes, step } = stepRunner(() => crashed)
 
   try {
     await step('firstSummary', async () => {
-      await page.goto(url, { waitUntil: 'commit', timeout: timeoutMs })
+      const response = await page.goto(url, { waitUntil: 'commit', timeout: timeoutMs })
+      if (response && !response.ok())
+        throw new StepFailed(`the page answered ${response.status()} ${response.statusText()}`.trimEnd())
       const first = await until(page, timeoutMs, 'no column summary', () => {
         const probe = (window as unknown as { __benchmark?: Probe }).__benchmark
         return probe?.firstSummary ?? probe?.error()
@@ -181,16 +286,14 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
     })
     await step('brush', async () => {
       const { x, y, width, height } = box!
-      const before = await posted(page)
-      const start = await now(page)
-      await page.mouse.down()
-      await page.mouse.move(x + width * 0.6, y + height / 2, { steps: 5 })
-      await page.mouse.up()
-      await page.mouse.move(0, 0)
-      const redraw = await settled(page, start, timeoutMs)
-      if (await posted(page) === before)
-        throw new StepFailed('the brush sent no query')
-      return redraw
+      return expectQuery(() => posted(page), 'brush', async () => {
+        const start = await now(page)
+        await page.mouse.down()
+        await page.mouse.move(x + width * 0.6, y + height / 2, { steps: 5 })
+        await page.mouse.up()
+        await page.mouse.move(0, 0)
+        return settled(page, start, timeoutMs)
+      })
     })
 
     const segment = page.locator('figure[data-summary="categories"] [data-layer="total"] rect[data-segment="value"]').first()
@@ -203,13 +306,11 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
       // From the keyboard: in a column of many values, the most frequent may
       // be drawn too thin to click.
       await segment.focus()
-      const before = await posted(page)
-      const start = await now(page)
-      await segment.press('Enter')
-      const redraw = await settled(page, start, timeoutMs)
-      if (await posted(page) === before)
-        throw new StepFailed('the pick sent no query')
-      return redraw
+      return expectQuery(() => posted(page), 'pick', async () => {
+        const start = await now(page)
+        await segment.press('Enter')
+        return settled(page, start, timeoutMs)
+      })
     })
 
     await step('search', async () => {
@@ -265,10 +366,8 @@ function now(page: Page): Promise<number> {
 async function settled(page: Page, since: number, timeoutMs: number): Promise<number> {
   let answer: number | string
   try {
-    answer = await until(page, timeoutMs, 'still busy', (quiet: number) => {
-      const probe = (window as unknown as { __benchmark: Probe }).__benchmark
-      return probe.error() ?? (probe.pending.size === 0 && performance.now() - probe.lastActivity >= quiet ? probe.lastActivity : undefined)
-    }, QUIET_MS)
+    answer = await until(page, timeoutMs, 'still busy', (quiet: number) =>
+      (window as unknown as { __benchmark: Probe }).__benchmark.settledAt(quiet), QUIET_MS)
   }
   catch (error) {
     if (!(error instanceof StepFailed))

@@ -38,10 +38,13 @@
  *   --data <dir>       Where the tables are kept. Defaults to
  *                      ~/.cache/gaas/summary-table-benchmark.
  *   --results <dir>    Where the report goes. Defaults to <data>/results.
- *   --chromium <path>  The Chromium to drive. Defaults to the newest
- *                      ~/.cache/ms-playwright/chromium-*.
+ *   --chromium <path>  The Chromium to drive. Defaults to the one
+ *                      playwright-core expects, else the newest one in
+ *                      Playwright's cache (`benchmark-summary-table/chromium.mts`).
  *   --headed           Show the browser.
  *   --no-build         Run the playground as last built.
+ *
+ * `benchmark-summary-table/options.mts` parses them.
  *
  * Node 24 strips the types itself: only erasable TypeScript syntax.
  */
@@ -58,46 +61,21 @@ import path from 'node:path'
 import process from 'node:process'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { parseArgs } from 'node:util'
 import { runOnce } from './benchmark-summary-table/browser.mts'
+import { chromiumPath } from './benchmark-summary-table/chromium.mts'
 import { startFakeSupabase } from './benchmark-summary-table/fakeSupabase.mts'
+import { parseOptions } from './benchmark-summary-table/options.mts'
 import { reportMarkdown } from './benchmark-summary-table/report.mts'
 
 const ROOT = path.join(import.meta.dirname, '..')
-
-/** The defensefinder wiki's tables, by their path in its repository. */
-const TABLES = [
-  'public/umap_data_table.parquet',
-  'data/refseq_res.csv',
-  'data/refseq-esm.parquet',
-]
 
 const REPOSITORY = 'https://gitlab.pasteur.fr/api/v4/projects/mdm-lab%2Fdefensefinder-website%2Fwiki/repository/files'
 
 /** The bucket the stand-in Storage holds them in. */
 const BUCKET = 'benchmark'
 
-const { values: options } = parseArgs({
-  options: {
-    'runs': { type: 'string', default: '3' },
-    'files': { type: 'string' },
-    'timeout': { type: 'string', default: '180' },
-    'data': { type: 'string', default: path.join(os.homedir(), '.cache', 'gaas', 'summary-table-benchmark') },
-    'results': { type: 'string' },
-    'chromium': { type: 'string' },
-    'headed': { type: 'boolean', default: false },
-    'no-build': { type: 'boolean', default: false },
-  },
-})
-
-const runs = Number(options.runs)
-const timeoutMs = Number(options.timeout) * 1000
-if (!Number.isInteger(runs) || runs < 1 || !(timeoutMs > 0))
-  throw new Error('--runs takes a whole number from 1, --timeout a number of seconds')
-const wanted = options.files?.split(',').map(name => name.trim())
-const tables = TABLES.filter(table => !wanted || wanted.includes(path.basename(table)))
-if (tables.length === 0)
-  throw new Error(`--files names none of ${TABLES.map(table => path.basename(table)).join(', ')}`)
+const options = parseOptions(process.argv.slice(2))
+const { runs, timeoutMs, tables } = options
 
 function say(line: string) {
   process.stderr.write(`${line}\n`)
@@ -181,25 +159,17 @@ async function startPlayground(port: number, env: NodeJS.ProcessEnv) {
   throw new Error(`The playground did not answer within 60 s:\n${errors}`)
 }
 
-/** The newest Chromium Playwright installed. */
-function defaultChromium() {
-  const cache = path.join(os.homedir(), '.cache', 'ms-playwright')
-  const newest = readdirSync(cache)
-    .filter(dir => /^chromium-\d+$/.test(dir))
-    .sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]))[0]
-  if (!newest)
-    throw new Error(`No Chromium in ${cache}: install one with \`pnpm --filter @gaas/ui exec playwright-core install chromium\`, or pass --chromium`)
-  return path.join(cache, newest, 'chrome-linux64', 'chrome')
-}
-
 function machine() {
   const cpus = os.cpus()
   return `${os.type()} ${os.release()}, ${cpus.length} × ${cpus[0]?.model.trim() ?? 'unknown CPU'}, ${(os.totalmem() / 1e9).toFixed(1)} GB`
 }
 
 async function main() {
-  const dataDir = path.resolve(options.data)
-  const resultsDir = path.resolve(options.results ?? path.join(dataDir, 'results'))
+  const { dataDir, resultsDir } = options
+  // playwright-core is @gaas/ui's devDependency, not the root's. The Chromium
+  // is found before the tables are downloaded and the playground built.
+  const { chromium } = createRequire(path.join(ROOT, 'packages/ui/package.json'))('playwright-core') as typeof import('playwright-core')
+  const executablePath = chromiumPath({ given: options.chromium, expected: chromium.executablePath(), exists: existsSync, list: dir => readdirSync(dir) })
   await fetchTables(dataDir)
   const files = Object.fromEntries(tables.map(table => [path.basename(table), path.join(dataDir, path.basename(table))]))
 
@@ -209,16 +179,14 @@ async function main() {
     const supabase = await startFakeSupabase({ bucket: BUCKET, files })
     stops.push(() => supabase.close())
     const env = playgroundEnv(supabase.url)
-    if (!options['no-build']) {
+    if (!options.noBuild) {
       say('Building the playground…')
       await run('pnpm', ['--filter', 'gaas-playground', 'build'], env)
     }
     const playground = await startPlayground(await freePort(), env)
     stops.push(playground.stop)
 
-    // playwright-core is @gaas/ui's devDependency, not the root's.
-    const { chromium } = createRequire(path.join(ROOT, 'packages/ui/package.json'))('playwright-core') as typeof import('playwright-core')
-    const browser = await chromium.launch({ executablePath: options.chromium ?? defaultChromium(), headless: !options.headed })
+    const browser = await chromium.launch({ executablePath, headless: !options.headed })
     stops.push(() => browser.close())
 
     const results: FileResult[] = []
