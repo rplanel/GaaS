@@ -142,7 +142,7 @@ export const lifeOfAnAnalysisExplanations = {
 
   // Sync task
   'sync-request': {
-    text: 'The user asks for a sync on the analysis page. The endpoint checks that they own the analysis, stores the request on its row, then queues the same task the schedule runs, for that analysis alone. The stored request is what survives a dropped wake-up: a run already in flight cannot carry it, so the next run takes the analysis up and spends the request when its attempt finishes.',
+    text: 'The user asks for a sync on the analysis page. The endpoint checks that they own the analysis, stores the request on its row, then queues the same task the schedule runs, for that analysis alone. The stored request is what survives a dropped wake-up: a run already in flight cannot carry it, so the next run takes the analysis up and spends the request when its attempt finishes. When Galaxy offers its events, a Galaxy event about the analysis\'s history stores the same request and wakes the task within a second, but only for an analysis whose last sync succeeded: a failing one keeps waiting out its retry delay.',
     to: `${SYNC}#on-demand-sync-path`,
     linkText: 'Sync contract: On-demand sync path'
   },

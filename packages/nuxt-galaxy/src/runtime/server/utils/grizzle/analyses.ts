@@ -3,7 +3,7 @@ import type { NewAnalysis } from '../../../types/nuxt-galaxy'
 import type { AnalysisDatamap } from '../analysisBody'
 import type { WorkflowSnapshot } from './analysisMonitoring'
 import * as bt from 'blendtype'
-import { and, eq, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 import { analyses } from '../../db/schema/galaxy/analyses'
 import { datasets } from '../../db/schema/galaxy/datasets'
@@ -333,6 +333,43 @@ export function markAnalysisSyncRequested(analysisId: number) {
         .where(eq(analyses.id, analysisId)),
       catch: error => new MarkSyncRequestedError({ message: `Error marking a sync as requested: ${error}` }),
     })
+  })
+}
+
+/**
+ * #309. A **Galaxy event** named these histories (Galaxy's encoded ids): set
+ * a Sync request on each analysis they belong to whose last sync succeeded,
+ * with the database's clock, as the analysis page's request is set. An
+ * analysis with failed attempts behind it is left to its backoff (ADR 0012),
+ * and a history GaaS does not know matches nothing. Answers how many
+ * requests it set. Setting one already set moves it later, which is what a
+ * change during a sync needs: the sync in flight may have read Galaxy before
+ * it, so the request survives that sync for the run after.
+ */
+export class RequestSyncForGalaxyHistoriesError extends Data.TaggedError('RequestSyncForGalaxyHistoriesError')<{
+  readonly message: string
+}> {}
+
+export function requestSyncForGalaxyHistories(galaxyHistoryIds: ReadonlyArray<string>) {
+  return Effect.gen(function* () {
+    if (galaxyHistoryIds.length === 0) {
+      return 0
+    }
+    const drizzle = yield* Drizzle
+    const requested = yield* Effect.tryPromise({
+      try: () => drizzle
+        .update(analyses)
+        .set({ syncRequestedAt: sql`now()` })
+        .from(histories)
+        .where(and(
+          eq(analyses.historyId, histories.id),
+          inArray(histories.galaxyId, [...galaxyHistoryIds]),
+          eq(analyses.syncAttempts, 0),
+        ))
+        .returning({ id: analyses.id }),
+      catch: error => new RequestSyncForGalaxyHistoriesError({ message: `Error requesting a sync for a Galaxy event: ${error instanceof Error ? error.message : String(error)}` }),
+    })
+    return requested.length
   })
 }
 

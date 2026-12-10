@@ -268,7 +268,7 @@ Every request-scoped wide event contains at least the following base fields:
 | Surface | Common context fields |
 |---|---|
 | Server routes | `handler`, `requestLogs[]`, `user.id?`, `galaxy.*` (including `galaxy.calls` and `galaxy.upload`, written by blendtype), `db.*`, `cause` |
-| Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped`, `interrupted?` (boolean, `true` only on an event whose run was cut short by the server shutdown), `galaxy.calls` |
+| Scheduled tasks | `operation`, `requestId`, `synced`, `failed`, `skipped`, `interrupted?` (boolean, `true` only on an event whose run was cut short by the server shutdown), `galaxyEvents`, `galaxyEventRequests`, `galaxy.calls` |
 | Client composables | `action`, `tag` / `component`, client-side error codes |
 | Module lifecycle | `@nuxt/kit` logger tag (not a wide event) |
 | Effect programs | flat annotations from `Effect.annotateLogs`, `effectSpans`, `effectCause` |
@@ -280,6 +280,7 @@ Guidelines for adding context:
 
 - Set `handler` to a stable route identifier (e.g., `'workflows:list'`, `'probe'`).
 - Use explicit field names: `user.id`, `galaxy.workflowId`, `db.analysisId`. Never attach whole request bodies, raw Galaxy responses, or headers.
+- A long-lived connection with no request or run around it (the Galaxy events connection, #309) logs one line per lifecycle change through evlog's global logger (`withEvlogGlobalLogger`), never a wide event that would stay open for the server's lifetime. Its lines carry `reason` (a short message, never the key or a stack), `historyIds` (Galaxy's encoded ids) and `errorMessage`.
 - For tasks, include outcome counts (`synced`, `failed`, `skipped`) in the final `emit()`. A run interrupted by the server shutdown emits `interrupted: true` with the counts it reached before rethrowing.
 - For client logs, use `action` and `tag` to identify the source composable or component.
 
@@ -315,8 +316,8 @@ The canonical Galaxy analysis sync path logs only the following field categories
 ### Allowed fields
 
 - **Scalar identifiers** (string or `null` when unknown): `analysisId`, `ownerId`, `galaxyInvocationId`, `historyId`, `jobId`, `datasetId`.
-- **States and outcomes**: `state`, `isSync`, `derivedOutcome`.
-- **Counts**: `synced`, `failed`, `skipped`, `steps`, `rowCount`.
+- **States and outcomes**: `state`, `isSync`, `derivedOutcome`, `galaxyEvents` (`connected`, `down` or `off`: the server's Galaxy events connection, #309).
+- **Counts**: `synced`, `failed`, `skipped`, `steps`, `rowCount`, `galaxyEventRequests` (the Sync requests Galaxy events set or refreshed since the previous run, #309).
 - **Paging scalars** (the batch's page query, #239): `afterId` (the last analysis `id` the page before it returned, numeric), `pageSize`, and `errorMessage` (`null` or a short sanitized string, truncated to 500 characters).
 - **Galaxy totals** (ADR 0010, written by blendtype itself): `galaxy.calls` — `count`, `retries`, `timeouts`, `totalMs`, `slowestMs`, `statuses` per code — and `galaxy.upload` — `sessionId`, `bytes`, `retries`, `durationMs`. Aggregate numbers and short identifiers only, never a raw Galaxy response.
 - **Flags**: `interrupted` (boolean); `reusedStoredFile` (boolean, one orphaned output row's completion, #263).

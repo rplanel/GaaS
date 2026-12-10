@@ -182,6 +182,17 @@ function runWithEvlogLogger<T, E>(
   )
 }
 
+/**
+ * Gives an effect with no request or task around it (#309: the server's
+ * Galaxy events connection, which outlives every request) the evlog bridge
+ * with no `EvlogLogger`: each line it logs goes to evlog's global logger as
+ * a line of its own, rather than into a wide event that would never end.
+ * blendtype's `set()` then writes nothing.
+ */
+export function withEvlogGlobalLogger<T, E, R>(effect: EffectType.Effect<T, E, R>): EffectType.Effect<T, E, R> {
+  return effect.pipe(Effect.provide(evlogEffectLoggerLayer))
+}
+
 export function runGalaxyEffect<T, E>(event: H3Event, effect: EffectType.Effect<T, E>): Promise<T> {
   const requestLog = useLogger(event)
   requestLog.set({ handler: event.path, method: event.method })

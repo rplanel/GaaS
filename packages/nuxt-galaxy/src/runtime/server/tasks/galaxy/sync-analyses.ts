@@ -6,6 +6,7 @@ import { createRequestLogger } from 'evlog'
 import { defineTask, runTask } from 'nitropack/runtime/task'
 import { runTaskEffect } from '../../utils/evlog-effect'
 import { useSyncGalaxyLayer } from '../../utils/galaxy'
+import { galaxyEventsState } from '../../utils/galaxyEventsState'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
 import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
@@ -101,7 +102,7 @@ export default defineTask({
         analysisTimeoutSeconds: syncConfig.analysisTimeoutSeconds,
       })
       const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
-      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
       return { result }
     }
 
@@ -118,7 +119,7 @@ export default defineTask({
         analysisTimeoutSeconds: syncConfig.analysisTimeoutSeconds,
       })
       const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
-      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
       return { result }
     }
 
@@ -135,7 +136,7 @@ export default defineTask({
         backoffMaxSeconds: syncConfig.backoffMaxSeconds,
       })
       const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
-      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
       return { result }
     }
 
@@ -171,7 +172,7 @@ export default defineTask({
       const message = 'Refusing to run: the server is closing, so this run could not be interrupted by the shutdown'
       taskLog.error(message)
       const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
-      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start })
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
       return { result }
     }
 
@@ -370,6 +371,9 @@ export default defineTask({
         skipped: result.skipped,
         durationMs,
         errors: result.errors,
+        // Where Galaxy events stand, and the Sync requests they made since
+        // the last run (#309)
+        ...galaxyEventsState.take(),
       })
       return { result }
     }
@@ -404,6 +408,7 @@ export default defineTask({
             message: interrupted ? 'Interrupted by shutdown' : `Task crashed: ${crashMessage.slice(0, 400)}`,
           },
         ],
+        ...galaxyEventsState.take(),
       })
       throw error
     }

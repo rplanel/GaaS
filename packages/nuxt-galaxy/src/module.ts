@@ -186,6 +186,19 @@ export interface ModuleOptions {
    * @type number
    */
   syncBackoffMaxSeconds?: number
+
+  /**
+   * Whether the sync is woken by **Galaxy events** (#309, ADR 0012). When
+   * on, and Galaxy's `GET /api/configuration` reports
+   * `enable_sse_updates: true` (Galaxy 26.1 and later), the server holds
+   * one connection to Galaxy's event stream with the service account's
+   * key, and a change to an analysis's history brings its sync forward.
+   * The schedule keeps running either way. A built server takes
+   * `NUXT_GALAXY_EVENTS_ENABLED=false` to turn it off without a rebuild.
+   * @default true
+   * @type boolean
+   */
+  galaxyEvents?: boolean
 }
 
 export default defineNuxtModule<ModuleOptions>({
@@ -247,6 +260,7 @@ export default defineNuxtModule<ModuleOptions>({
     syncCallTimeoutSeconds: 60,
     syncAnalysisTimeoutSeconds: 300,
     syncBackoffMaxSeconds: 600,
+    galaxyEvents: true,
   },
 
   // The function holding your module logic, it can be asynchronous
@@ -353,6 +367,7 @@ export default defineNuxtModule<ModuleOptions>({
           analysisTimeoutSeconds: syncAnalysisTimeoutSeconds,
           backoffMaxSeconds: syncBackoffMaxSeconds,
         },
+        events: { enabled: moduleOptions.galaxyEvents ?? true },
       },
     ) as typeof nuxt.options.runtimeConfig.galaxy
 
@@ -580,6 +595,8 @@ export default defineNuxtModule<ModuleOptions>({
     addServerPlugin(resolver.resolve('./runtime/server/plugins/evlog.server'))
     // The graceful shutdown of the scheduled tasks' runs (#238)
     addServerPlugin(resolver.resolve('./runtime/server/plugins/syncShutdown.server'))
+    // The Galaxy events connection, which wakes the sync (#309)
+    addServerPlugin(resolver.resolve('./runtime/server/plugins/galaxyEvents.server'))
 
     // Optionally run database migrations on server startup
     if (moduleOptions.runMigrations) {
@@ -614,6 +631,9 @@ declare module '@nuxt/schema' {
         callTimeoutSeconds: number
         analysisTimeoutSeconds: number
         backoffMaxSeconds: number
+      }
+      events: {
+        enabled: boolean
       }
     }
   }
