@@ -404,6 +404,18 @@ describe('streamGalaxyEventsEffect, against a real HTTP server', () => {
 
     await galaxy.received[0]!.closed
   })
+
+  it('aborts the request when a pull waiting for Galaxy\'s headers is interrupted, with the stream\'s scope still open', async () => {
+    const galaxy = await galaxyServing(() => {
+      // Galaxy, or a proxy, holds back its headers
+    })
+
+    await Effect.gen(function* () {
+      const pull = yield* Stream.toPull(streamGalaxyEventsEffect())
+      yield* pull.pipe(Effect.timeout(100), Effect.ignore)
+      yield* Effect.promise(() => galaxy.received[0]!.closed)
+    }).pipe(Effect.scoped, Effect.provide(galaxy.layer), Effect.runPromise)
+  })
 })
 
 describe('streamGalaxyEvents, the Promise twin', () => {

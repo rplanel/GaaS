@@ -73,7 +73,9 @@ export class InvocationError extends Data.TaggedError('InvocationError')<{
 }> {}
 
 /**
- * Error of Galaxy's event stream: the connection refused or dropped. Its
+ * Error of Galaxy's event stream: the connection refused or dropped, or an
+ * answer that is not an event stream (a 200 whose content type is not
+ * `text/event-stream`, one with none, or one with no body). Its
  * `cause` is the caught error without the request that sent it, which
  * carried the API key in a header.
  */
