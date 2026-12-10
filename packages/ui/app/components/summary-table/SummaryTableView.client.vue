@@ -12,6 +12,7 @@ import { connectColumnCategories } from '../../composables/summaryTable/columnCa
 import { connectColumnHistogram } from '../../composables/summaryTable/columnHistogram'
 import { isNumbersType } from '../../composables/summaryTable/columnTypes'
 import { errorText } from '../../composables/summaryTable/errorText'
+import { onFiltersCleared } from '../../composables/summaryTable/onFiltersCleared'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
 import { hitsPredicate, searchHitsQuery, searchPredicate, usePageEngine } from '../../composables/usePageEngine'
 import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
@@ -106,6 +107,23 @@ interface AppliedSearch {
 }
 let searchApplied: AppliedSearch = { text: '' }
 
+/**
+ * A text whose hits could not be read, while the box still holds it: the
+ * rows stay filtered by the applied search, `kept`, and the reader is told
+ * so. `message` is `errorText`'s, with no signed URL's token.
+ */
+const searchFailure = ref<{ text: string, message: string, kept: string }>()
+const searchFailureId = useId()
+const searchFailureText = computed(() => {
+  const failure = searchFailure.value
+  if (!failure)
+    return undefined
+  // "Not filtered: " opens it, as a column summary's does, which the
+  // benchmark reads as the page saying something failed.
+  const said = `Not filtered: searching for “${failure.text}” failed (${failure.message}).`
+  return failure.kept ? `${said} Still filtered by “${failure.kept}”.` : said
+})
+
 /** Drop hits of the loaded table `table` that no clause filters by any more. */
 function dropHits(table: string, hits: string | undefined) {
   if (!hits)
@@ -124,6 +142,7 @@ function cancelSearch(): AppliedSearch {
   searchGeneration++
   searchAsked = ''
   searchInput.value = ''
+  searchFailure.value = undefined
   const applied = searchApplied
   searchApplied = { text: '' }
   return applied
@@ -138,6 +157,17 @@ const searchSource = {
       dropHits(searchTarget.table, applied.hits)
   },
 }
+
+// A search not applied yet, while typing settles or its first hits are read,
+// has no clause in the selection, so `Selection.reset()` does not reach its
+// source: clearing every filter cancels it here instead. A clause published
+// as soon as the reader types would be reached, but none filters nothing:
+// the selection drops one with no predicate, one with a predicate sends every
+// query again, and one every client skips leaves a client's own query (a
+// sort, the next page) with no filter at all while it is the latest. Once a
+// search applies, its clause's reset has cancelled it already, and this
+// finds nothing left to cancel.
+onBeforeUnmount(onFiltersCleared(selection, () => searchSource.reset()))
 
 /**
  * The search box's filter of `text`, with Mosaic's `clauseMatch` metadata:
@@ -157,10 +187,13 @@ function searchClause(target: SearchTarget, { text, hits }: AppliedSearch): Sele
  * Filter by `text`: its hits are read once (#303), then its clause replaces
  * the applied one, unless another text was asked for, or the search
  * cancelled, meanwhile. When its hits cannot be read, the applied search
- * stays, and asking for it again, or for none, works as ever.
+ * stays and the reader is told so (`searchFailure`); asking for it again, or
+ * for none, works as ever.
  */
 async function publishSearch(text: string) {
   const target = searchTarget
+  // The box no longer holds the text that failed, if one did.
+  searchFailure.value = undefined
   if (text === searchAsked || !target)
     return
   searchAsked = text
@@ -174,7 +207,8 @@ async function publishSearch(text: string) {
     catch (cause) {
       if (isCurrent()) {
         searchAsked = searchApplied.text
-        log.error({ action: 'summary_table:search_failed', tag: 'SummaryTableView', table: target.table, error: errorText(cause) })
+        searchFailure.value = { text, message: errorText(cause), kept: searchApplied.text }
+        log.error({ action: 'summary_table:search_failed', tag: 'SummaryTableView', table: target.table, error: searchFailure.value.message })
       }
       return
     }
@@ -589,6 +623,7 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
           icon="i-lucide-search"
           placeholder="Search"
           aria-label="Search the rows"
+          :aria-describedby="searchFailure ? searchFailureId : undefined"
         />
         <p class="text-sm text-muted" aria-live="polite">
           {{ rowCount ?? 'Loading the table…' }}
@@ -603,6 +638,9 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
           @click="clearFilters"
         />
       </div>
+      <p v-if="searchFailureText" :id="searchFailureId" role="alert" class="text-xs text-error">
+        {{ searchFailureText }}
+      </p>
       <UTable
         v-if="tableRows"
         ref="rowsTable"
