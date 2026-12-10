@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
 import { Cause, Effect, Exit, Fiber, Layer } from 'effect'
+import { TestClock } from 'effect/testing'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { syncInputDatasetsEffect, SyncInputError } from '../../../../../src/runtime/server/utils/grizzle/sync/input'
 import { syncJobEffect, SyncJobError } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
@@ -2021,28 +2022,30 @@ describe('syncAnalysisEffect', () => {
       return write[0] as Record<string, unknown>
     }
 
-    it('schedules the analysis about 5 s later when every job has finished and the invocation has not', async () => {
+    it('schedules the analysis 5 s after the clock it is given when every job has finished and the invocation has not', async () => {
       const supabase = createMockSupabase({
         analysisSelectResult: { data: baseAnalysisRow, error: null },
       })
-      const before = Date.now()
+      // A clock far from the wall clock: the follow-up must come from the
+      // program's Clock, not from Date.now() (R8 of the !298 first review).
+      const now = Date.UTC(2030, 0, 1)
 
-      const result = await Effect.runPromise(syncAnalysisEffect(
-        analysisId,
-        ownerId,
-        supabase,
-        layerFor(readyInvocation, summary({ ok: 2, skipped: 1 })),
-        defaultSyncConfig,
-      ))
-      const after = Date.now()
+      const result = await Effect.runPromise(Effect.gen(function* () {
+        yield* TestClock.setTime(now)
+        return yield* syncAnalysisEffect(
+          analysisId,
+          ownerId,
+          supabase,
+          layerFor(readyInvocation, summary({ ok: 2, skipped: 1 })),
+          defaultSyncConfig,
+        )
+      }).pipe(Effect.provide(TestClock.layer())))
 
       const write = stateWrite(supabase.__calls)
       expect(write).toMatchObject({ state: 'ready', is_sync: false, sync_attempts: 0, last_sync_error_at: null })
-      const nextSyncAt = new Date(write.next_sync_at as string).getTime()
-      expect(nextSyncAt).toBeGreaterThanOrEqual(before + 5000)
-      expect(nextSyncAt).toBeLessThanOrEqual(after + 5000)
+      expect(write.next_sync_at).toBe(new Date(now + 5000).toISOString())
       // The task arms its wake-up from what the attempt answers.
-      expect(result).toEqual({ followUpAt: nextSyncAt })
+      expect(result).toEqual({ followUpAt: now + 5000 })
     })
 
     it('schedules nothing extra while a job is still running', async () => {

@@ -26,6 +26,22 @@ interface SyncTaskResult {
   errors: { analysisId: number | null, message: string }[]
 }
 
+/**
+ * The analyses a completion follow-up's wake-up names (#308), or null when
+ * the payload names none. A payload is untyped, so anything but a positive
+ * integer is dropped, and a list that names nothing syncs nothing: a
+ * wake-up never widens to the whole batch.
+ */
+function followUpIdsOf(payload: unknown): number[] | null {
+  const ids = (payload as { analysisIds?: unknown } | undefined)?.analysisIds
+  if (ids === undefined) {
+    return null
+  }
+  return Array.isArray(ids)
+    ? ids.filter((id): id is number => Number.isInteger(id) && id > 0)
+    : []
+}
+
 export default defineTask({
   meta: {
     name: 'galaxy:sync-analyses',
@@ -95,8 +111,11 @@ export default defineTask({
     const counts: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [] }
     // The latest completion follow-up this run's syncs scheduled (#308),
     // in epoch milliseconds: the run wakes the task once, when it is due,
-    // so every follow-up of the run is due by then.
+    // so every follow-up of the run is due by then. The wake-up syncs
+    // only the analyses that scheduled one, so a follow-up chain never
+    // brings the other running analyses forward.
     let lastFollowUpAt: number | null = null
+    const followUpAnalysisIds = new Set<number>()
 
     // The run registers with the shutdown holder, so the Nitro close can
     // interrupt it (#238). One that registers once the server is closing
@@ -153,8 +172,11 @@ export default defineTask({
                 ? { status: 'skipped', message: null }
                 : { status: 'failed', message: error?.message ?? String(error) },
             onSuccess: ({ followUpAt }) => {
-              if (followUpAt !== null && (lastFollowUpAt === null || followUpAt > lastFollowUpAt)) {
-                lastFollowUpAt = followUpAt
+              if (followUpAt !== null) {
+                followUpAnalysisIds.add(analysisId)
+                if (lastFollowUpAt === null || followUpAt > lastFollowUpAt) {
+                  lastFollowUpAt = followUpAt
+                }
               }
               return { status: 'synced' as const, message: null }
             },
@@ -197,6 +219,19 @@ export default defineTask({
         return { ...counts, errors: [...counts.errors] }
       }
 
+      // A wake-up names the analyses whose follow-ups it is for (#308): the
+      // run takes up only those still due by their `next_sync_at` (or a
+      // stored request). An analysis an intervening run has synced since
+      // holds a `null` there, or a later follow-up or backoff, so a stale
+      // wake-up syncs nothing.
+      const followUpIds = followUpIdsOf(payload)
+      if (followUpIds !== null) {
+        yield* Effect.logInfo('syncing completion follow-ups')
+        if (followUpIds.length === 0) {
+          return { ...counts, errors: [...counts.errors] }
+        }
+      }
+
       // Keyset paging (#239): the filter's rows leave it as they are
       // synced, so an offset would start the next page past due analyses
       // it has not read yet, and they would wait for a later run. The
@@ -205,8 +240,9 @@ export default defineTask({
       let afterId = 0
       let rows: Array<{ id: number, owner_id: string }> = []
       do {
-        const page = yield* Effect.tryPromise(() =>
-          supabase
+        const page = yield* Effect.tryPromise(() => {
+          const now = new Date().toISOString()
+          const due = supabase
             .schema('galaxy')
             .from('analyses')
             .select('id, owner_id')
@@ -214,11 +250,15 @@ export default defineTask({
             // `is_sync`, `state` or `next_sync_at` say (#237), so
             // `sync_requested_at.not.is.null` heads both groups.
             .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
-            .or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${new Date().toISOString()}`)
+          return (followUpIds === null
+            ? due.or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
+            // A follow-up is due by its `next_sync_at`: a `null` there is
+            // the schedule's, not the wake-up's.
+            : due.or(`sync_requested_at.not.is.null,next_sync_at.lte.${now}`).in('id', followUpIds))
             .gt('id', afterId)
             .order('id', { ascending: true })
-            .limit(pageSize),
-        )
+            .limit(pageSize)
+        })
         yield* Effect.logDebug('page query', {
           afterId,
           pageSize,
@@ -305,14 +345,18 @@ export default defineTask({
     finally {
       // The follow-ups this run scheduled are written to their rows'
       // `next_sync_at`, so the next tick takes them up whatever happens to
-      // the wake-up: it only brings them forward (#308). It wakes a batch
-      // run, which takes them up as due; the wake-up waits for the runs in
-      // flight first, since Nitro would fold it into one.
+      // the wake-up: it only brings them forward (#308). It wakes a run for
+      // those analyses alone, which takes them up if still due; the
+      // wake-up waits for the runs in flight first, since Nitro would fold
+      // it into one and drop its payload. A tick that starts in between
+      // can still take the wake-up's place: its batch takes the follow-ups
+      // up as due anyway.
       if (lastFollowUpAt !== null) {
+        const analysisIds = [...followUpAnalysisIds]
         scheduleTaskWake(Math.max(0, lastFollowUpAt - Date.now()), () => {
           // A woken run that crashes or is interrupted rejects here, and has
           // already emitted its own event saying so.
-          runTask('galaxy:sync-analyses').catch(() => {})
+          runTask('galaxy:sync-analyses', { payload: { analysisIds } }).catch(() => {})
         })
       }
       // What the shutdown holder waited on (#238): settled in every exit,

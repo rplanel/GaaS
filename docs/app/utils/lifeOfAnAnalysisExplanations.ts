@@ -147,9 +147,14 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: On-demand sync path'
   },
   'schedule': {
-    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says. A sync that found every job finished while Galaxy was still scheduling the invocation wakes the task again about 5 s later.',
+    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says. A sync that found every job finished while Galaxy was still scheduling the invocation wakes the task again about 5 s later, for that analysis alone.',
     to: `${SYNC}#paging-rules`,
     linkText: 'Sync contract: Paging rules'
+  },
+  'check-again': {
+    text: 'Galaxy 26.1 does not announce an invocation finishing. So when a sync finds every job of an analysis finished while Galaxy is still scheduling its invocation, the task wakes itself about 5 s later and syncs that analysis alone again, while it is still due. An analysis with a job still running waits for the schedule.',
+    to: `${SYNC}#checking-again-after-the-last-job-308`,
+    linkText: 'Sync contract: Checking again after the last job'
   },
   'take-lock': {
     text: 'Only one sync works on an analysis at a time: a sync that finds the lock held skips the analysis. A lock its sync never released expires after 7 minutes.',

@@ -143,9 +143,12 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   // Above the job rows arrow, which runs under it to Realtime
   step('galaxy-outputs', 'galaxy', 'Output datasets', { x: columnX(16) - 80, y: 30 }),
 
-  // Sync task: two triggers into the same lane, then the steps in the order
-  // `syncAnalysisEffect` (`utils/grizzle/sync/analysis.ts`) runs them
+  // Sync task: three triggers into the same lane, then the steps in the
+  // order `syncAnalysisEffect` (`utils/grizzle/sync/analysis.ts`) runs them.
+  // The check again (#308) sits a column left, between the other two, so
+  // its arrow to the lock runs through the gap they leave.
   step('sync-request', 'sync', 'Sync request from the analysis page', { x: columnX(10), y: ROW_TOP }),
+  step('check-again', 'sync', 'Check again, about 5 s after every job finished', { x: columnX(9), y: ROW_MIDDLE }),
   step('schedule', 'sync', 'Schedule, every 30 s', { x: columnX(10), y: ROW_BOTTOM }),
   step('take-lock', 'sync', 'Take the sync lock', { x: columnX(11), y: ROW_MIDDLE }),
   step('read-invocation', 'sync', 'Read invocation and jobs', { x: columnX(12), y: ROW_MIDDLE }),
@@ -236,6 +239,7 @@ export const lifeOfAnAnalysisEdges: Edge[] = [
   edge('sync-request', 't1', 'analysis-row', 'b2', 'request stored'),
   edge('sync-request', 'r', 'take-lock', 'l'),
   edge('schedule', 'r', 'take-lock', 'l'),
+  edge('check-again', 'r', 'take-lock', 'l'),
   ...chain('take-lock', 'read-invocation', 'set-outcome', 'update-inputs', 'update-jobs', 'copy-outputs', 'write-history', 'release-lock'),
   // The attempt's finish spends the request it was holding on the row
   // (#237): drawn from the lane's last step, the arrow runs back along it

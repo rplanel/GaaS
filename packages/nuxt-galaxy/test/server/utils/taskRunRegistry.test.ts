@@ -83,9 +83,40 @@ describe('taskRunRegistry', () => {
       scheduleTaskWake(5000, wake)
 
       await interruptTaskRuns(1000)
+      // The close clears the timer itself, not only its effect (R4 of the
+      // !298 first review): once the close's own cap has run out, no timer
+      // is left.
+      vi.advanceTimersByTime(1000)
+      expect(vi.getTimerCount()).toBe(0)
       vi.advanceTimersByTime(10_000)
 
       // A run woken after the close would only be refused.
+      expect(wake).not.toHaveBeenCalled()
+    })
+
+    it('does not wake when the server closes while it waits for a run in flight', async () => {
+      // R5 of the !298 first review: the wake-up fell due mid-run and waits
+      // on it, then the close interrupts that run.
+      vi.useFakeTimers()
+      const { registerTaskRun, scheduleTaskWake, interruptTaskRuns } = await loadRegistry()
+      const controller = new AbortController()
+      let unregister!: () => void
+      const completion = new Promise<void>((resolve) => {
+        controller.signal.addEventListener('abort', () => {
+          unregister()
+          resolve()
+        })
+      })
+      unregister = registerTaskRun(controller, completion)!
+      const wake = vi.fn()
+
+      scheduleTaskWake(5000, wake)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(wake).not.toHaveBeenCalled()
+
+      await interruptTaskRuns(1000)
+      await vi.advanceTimersByTimeAsync(10_000)
+
       expect(wake).not.toHaveBeenCalled()
     })
 

@@ -82,6 +82,7 @@ function createMockSupabaseForTask(config: MockSupabaseTaskConfig = {}) {
     eq: vi.fn((column: string, value: unknown) => recordCall('eq', column, value)),
     or: vi.fn((filter: string) => recordCall('or', filter)),
     gt: vi.fn((column: string, value: unknown) => recordCall('gt', column, value)),
+    in: vi.fn((column: string, values: unknown[]) => recordCall('in', column, values)),
     order: vi.fn((column: string, options?: unknown) => recordCall('order', column, options)),
     limit: vi.fn((count: number) => {
       recordCall('limit', count)
@@ -915,10 +916,11 @@ describe('galaxy:sync-analyses task', () => {
       await vi.advanceTimersByTimeAsync(4900)
       expect(mockRunTask).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(200)
-      // A batch run, which takes the analysis up as due by its
-      // `next_sync_at`, with any other due beside it.
+      // A run for the analysis that scheduled the follow-up alone: a
+      // payload-less batch would bring every running analysis forward
+      // with it, every 5 s for as long as the follow-ups repeat.
       expect(mockRunTask).toHaveBeenCalledOnce()
-      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses')
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [1] } })
     })
 
     it('wakes once, when the last follow-up of the run is due', async () => {
@@ -933,6 +935,28 @@ describe('galaxy:sync-analyses task', () => {
       await vi.advanceTimersByTimeAsync(6000)
       expect(mockRunTask).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(20_000)
+      expect(mockRunTask).toHaveBeenCalledOnce()
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [1, 2] } })
+    })
+
+    it('wakes when the follow-up is due, however long the run went on after it', async () => {
+      // R3 of the !298 first review: the run spends 3 s after the sync that
+      // scheduled the follow-up, so the wake-up is due 2 s after the run
+      // ends, not 5 s after it, nor 5 s after the run started.
+      pageOf([1, 2])
+      mockSyncAnalysisEffect
+        .mockImplementationOnce(() => Effect.sync(() => ({ followUpAt: Date.now() + 5000 })))
+        .mockImplementationOnce(() => Effect.sync(() => {
+          vi.setSystemTime(Date.now() + 3000)
+          return { followUpAt: null }
+        }))
+
+      const { task } = await loadTaskWithFreshRunHolder()
+      await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+      await vi.advanceTimersByTimeAsync(1900)
+      expect(mockRunTask).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
       expect(mockRunTask).toHaveBeenCalledOnce()
     })
 
@@ -959,7 +983,52 @@ describe('galaxy:sync-analyses task', () => {
       await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 1 }, context: {} })
 
       await vi.advanceTimersByTimeAsync(5100)
-      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses')
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [1] } })
+    })
+
+    it('syncs only the analyses a wake-up names, and only while their follow-up is due', async () => {
+      const { mockClient, calls } = createMockSupabaseForTask({
+        pageResults: [{ data: [{ id: 3, owner_id: 'owner-3' }], error: null }],
+      })
+      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+      // The woken run's sync schedules a follow-up again.
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => ({ followUpAt: Date.now() + 5000 })))
+
+      const { task } = await loadTaskWithFreshRunHolder()
+      const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3, 5] }, context: {} })
+
+      expect(result.result).toEqual({ synced: 1, failed: 0, skipped: 0, errors: [] })
+      expect(calls.in).toEqual([['id', [3, 5]]])
+      // Due by the follow-up's `next_sync_at` or a stored request, never
+      // by a `null` there: an analysis an intervening run synced has one,
+      // so a stale wake-up syncs nothing.
+      expect(calls.or).toContainEqual(['sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'])
+      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
+      expect(calls.or).not.toContainEqual([expect.stringContaining('next_sync_at.is.null')])
+      expect(mockSyncAnalysisEffect).toHaveBeenCalledOnce()
+      expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(3, 'owner-3', mockClient, mockGalaxyLayer, defaultSyncConfig)
+
+      // The chain stays on the analysis that keeps scheduling follow-ups.
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [3] } })
+    })
+
+    it('syncs nothing for a wake-up that names no usable analysis', async () => {
+      const { mockClient, calls } = createMockSupabaseForTask({
+        pageResults: [{ data: [{ id: 1, owner_id: 'owner-1' }], error: null }],
+      })
+      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+
+      const { task } = await loadTaskWithFreshRunHolder()
+      const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: ['1', 0, -2, 1.5, null] }, context: {} })
+
+      // A payload is untyped: one that names nothing usable never widens
+      // to the batch.
+      expect(result.result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
+      expect(calls.from).toBeUndefined()
+      expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
     })
   })
 

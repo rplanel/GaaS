@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
-import { Cause, Data, Duration, Effect } from 'effect'
+import { Cause, Clock, Data, Duration, Effect } from 'effect'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, hasEveryJobFinished, isInvocationTerminalState } from '../analysisMonitoring'
 import { syncInputDatasetsEffect } from './input'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
@@ -560,7 +560,7 @@ export function syncAnalysisEffect(
       // Galaxy does next — schedule a step, end the invocation — touches no
       // job the next event would name, and 26.1 announces no end (#308).
       else if (hasEveryJobFinished(jobsSummary)) {
-        followUpAt = Date.now() + SYNC_FOLLOW_UP_DELAY_MS
+        followUpAt = (yield* Clock.currentTimeMillis) + SYNC_FOLLOW_UP_DELAY_MS
         yield* Effect.logDebug('every job finished, invocation not: follow-up scheduled', {
           state: invocation.state,
         })
