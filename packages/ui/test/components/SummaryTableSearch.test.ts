@@ -424,31 +424,39 @@ const READ_FAILURE_SHOWN = `IO Error: Could not read ${STORAGE}/search.csv?[reda
 
 /**
  * Spy on the reads of hits (`coordinator.exec`) until the test ends: a read
- * of a text in `fail` is rejected with `READ_FAILURE`, and one of a text in
- * `hold` waits in `held` until released. `release` answers once the read is
- * done. A read is told by its search (`searchPredicate`), not by the text
- * alone: a pre-aggregate's SQL can hold a cell such as `gab%A`.
+ * of a text in `fail` is rejected with `READ_FAILURE`, the first read only of
+ * a text in `failOnce`, and one of a text in `hold` waits in `held` until
+ * released, then fails if its text is in `fail` too. `release` answers once
+ * the read is done. A read is told by its search (`searchPredicate`), not by
+ * the text alone: a pre-aggregate's SQL can hold a cell such as `gab%A`.
  */
-function spyHitsReads({ fail = [], hold = [] }: { fail?: string[], hold?: string[] }) {
+function spyHitsReads({ fail = [], failOnce = [], hold = [] }: { fail?: string[], failOnce?: string[], hold?: string[] }) {
   const { coordinator } = usePageEngine()
   const exec = coordinator.exec.bind(coordinator)
   const held: { release: () => Promise<void> }[] = []
+  const failedOnce = new Set<string>()
   const spied = vi.spyOn(coordinator, 'exec').mockImplementation(((query: Parameters<typeof coordinator.exec>[0], options?: Parameters<typeof coordinator.exec>[1]) => {
     const sql = String(query)
     const reads = (text: string) => sql.includes(`lower('${text}')`)
-    if (fail.some(reads))
+    const failing = fail.some(reads)
+    const once = failOnce.find(text => reads(text) && !failedOnce.has(text))
+    if (once !== undefined) {
+      failedOnce.add(once)
       return Promise.reject(new Error(READ_FAILURE))
+    }
     if (hold.some(reads)) {
       let release!: () => void
       const done = new Promise<void>((resolve) => {
         release = resolve
-      }).then(() => exec(query, options))
+      }).then(() => failing ? Promise.reject(new Error(READ_FAILURE)) : exec(query, options))
       held.push({ release: () => {
         release()
         return done.then(() => undefined, () => undefined)
       } })
       return done
     }
+    if (failing)
+      return Promise.reject(new Error(READ_FAILURE))
     return exec(query, options)
   }) as typeof coordinator.exec)
   // Restored even when the test fails: a spy left on would wrap itself next.
@@ -773,6 +781,44 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     w.unmount()
     wrapper = undefined
     expect(selection._relay.size).toBe(0)
+  })
+
+  it('reads a text\'s hits again when the box asks for it again after they could not be read (R4)', async () => {
+    spyErrorLog()
+    spyHitsReads({ failOnce: ['zor'] })
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'thoer')
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(searchFailure(w)).toContain('searching for “zor” failed'), { timeout: 15_000 })
+
+    // Retyped within the debounce: the box asks for the same text again.
+    await search(w, 'zo')
+    await search(w, 'zor')
+
+    await untilRows(w, '1 of 8 rows', ['4'])
+    expect(searchFailure(w)).toBeUndefined()
+  })
+
+  it('leaves the next text to filter, and an emptied box to clear it, when a replaced text\'s hits fail (R5)', async () => {
+    spyErrorLog()
+    const reads = spyHitsReads({ fail: ['zor'], hold: ['zor'] })
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    await search(w, 'zor')
+    await vi.waitFor(() => expect(reads.held).toHaveLength(1), { timeout: 15_000 })
+    await search(w, 'kiwa')
+    // Past the debounce: Kiwa's hits are read once Zorya's have failed.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    await reads.held[0]!.release()
+    await untilRows(w, '1 of 8 rows', ['7'])
+    // The failed text was replaced before it failed: nothing to tell.
+    expect(searchFailure(w)).toBeUndefined()
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ALL_ROWS)
+    await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
   })
 
   it('searches the search column itself over a Parquet file that has no row column', async () => {
