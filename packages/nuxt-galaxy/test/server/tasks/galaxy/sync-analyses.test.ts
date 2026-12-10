@@ -986,26 +986,46 @@ describe('galaxy:sync-analyses task', () => {
       expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [1] } })
     })
 
-    it('syncs only the analyses a wake-up names, and only while their follow-up is due', async () => {
+    /** A batch run of an empty page, which starts the batch the woken runs measure from. */
+    async function runEmptyBatch(task: Awaited<ReturnType<typeof loadTaskWithFreshRunHolder>>['task']) {
+      pageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+    }
+
+    /** A woken run's client, answering one page. */
+    function wokenPageOf(ids: number[]) {
       const { mockClient, calls } = createMockSupabaseForTask({
-        pageResults: [{ data: [{ id: 3, owner_id: 'owner-3' }], error: null }],
+        pageResults: [{ data: ids.map(id => ({ id, owner_id: `owner-${id}` })), error: null }],
       })
       mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
       mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+      return { mockClient, calls }
+    }
+
+    const BATCH_FIRST_GROUP = 'sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'
+
+    it('syncs only the analyses a wake-up names while their follow-up is due, and the stored requests, when a batch started within a tick', async () => {
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(Date.now() + 29_000)
+
+      const { mockClient, calls } = wokenPageOf([3])
       // The woken run's sync schedules a follow-up again.
       mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => ({ followUpAt: Date.now() + 5000 })))
-
-      const { task } = await loadTaskWithFreshRunHolder()
       const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3, 5] }, context: {} })
 
       expect(result.result).toEqual({ synced: 1, failed: 0, skipped: 0, errors: [] })
-      expect(calls.in).toEqual([['id', [3, 5]]])
-      // Due by the follow-up's `next_sync_at` or a stored request, never
-      // by a `null` there: an analysis an intervening run synced has one,
-      // so a stale wake-up syncs nothing.
-      expect(calls.or).toContainEqual(['sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)'])
-      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
+      expect(calls.or).toContainEqual([BATCH_FIRST_GROUP])
+      // Due by the follow-up's `next_sync_at`, never by a `null` there: an
+      // analysis an intervening run synced has one, so a stale wake-up
+      // syncs it no more. And due by a stored request whatever the
+      // analysis (R9 of the !298 second review): the request's own wake-up
+      // may have been folded into this run.
+      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,and\(id\.in\.\(3,5\),next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T[^)]*\)$/)])
+      // A batch started within the tick: the running analyses that asked
+      // for nothing wait for the schedule (R1 of the !298 first review).
       expect(calls.or).not.toContainEqual([expect.stringContaining('next_sync_at.is.null')])
+      expect(calls.in).toBeUndefined()
       expect(mockSyncAnalysisEffect).toHaveBeenCalledOnce()
       expect(mockSyncAnalysisEffect).toHaveBeenCalledWith(3, 'owner-3', mockClient, mockGalaxyLayer, defaultSyncConfig)
 
@@ -1014,20 +1034,50 @@ describe('galaxy:sync-analyses task', () => {
       expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [3] } })
     })
 
-    it('syncs nothing for a wake-up that names no usable analysis', async () => {
-      const { mockClient, calls } = createMockSupabaseForTask({
-        pageResults: [{ data: [{ id: 1, owner_id: 'owner-1' }], error: null }],
-      })
-      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
-      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
-
+    it('takes the batch up when no batch started within a tick, so a tick folded into a woken run is made up', async () => {
       const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(Date.now() + 30_000)
+
+      const { calls } = wokenPageOf([3, 4])
+      mockSyncAnalysisEffect.mockReturnValue(noFollowUp)
+      const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      expect(result.result).toEqual({ synced: 2, failed: 0, skipped: 0, errors: [] })
+      // The batch's own filter: the follow-ups are among its rows, as due
+      // by their `next_sync_at`.
+      expect(calls.or).toContainEqual([BATCH_FIRST_GROUP])
+      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\.\d{4}-\d{2}-\d{2}T/)])
+
+      // That run was the batch's start: the next woken run within a tick
+      // takes up its follow-ups and the stored requests alone.
+      vi.setSystemTime(Date.now() + 5000)
+      const next = wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+      expect(next.calls.or).not.toContainEqual([expect.stringContaining('next_sync_at.is.null')])
+    })
+
+    it('takes the batch up when no batch has started since the server did', async () => {
+      const { task } = await loadTaskWithFreshRunHolder()
+
+      const { calls } = wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\./)])
+    })
+
+    it('takes up only the stored requests for a wake-up that names no usable analysis', async () => {
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+
+      const { calls } = wokenPageOf([])
       const result = await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: ['1', 0, -2, 1.5, null] }, context: {} })
 
       // A payload is untyped: one that names nothing usable never widens
-      // to the batch.
+      // to the batch on its own.
       expect(result.result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
-      expect(calls.from).toBeUndefined()
+      expect(calls.or).toContainEqual([BATCH_FIRST_GROUP])
+      expect(calls.or).toContainEqual(['sync_requested_at.not.is.null'])
       expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
     })
   })

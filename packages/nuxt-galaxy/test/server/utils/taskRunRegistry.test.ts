@@ -76,6 +76,81 @@ describe('taskRunRegistry', () => {
       expect(wake).toHaveBeenCalledOnce()
     })
 
+    it('waits for a run that started while it waited, too', async () => {
+      // R11 of the !298 second review: the wake-up waits on one run, and
+      // another registers before that one settles.
+      vi.useFakeTimers()
+      const { registerTaskRun, scheduleTaskWake } = await loadRegistry()
+      let settleFirst!: () => void
+      const unregisterFirst = registerTaskRun(new AbortController(), new Promise<void>((resolve) => {
+        settleFirst = resolve
+      }))!
+      const wake = vi.fn()
+
+      scheduleTaskWake(5000, wake)
+      await vi.advanceTimersByTimeAsync(10_000)
+      let settleSecond!: () => void
+      const unregisterSecond = registerTaskRun(new AbortController(), new Promise<void>((resolve) => {
+        settleSecond = resolve
+      }))!
+
+      unregisterFirst()
+      settleFirst()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wake).not.toHaveBeenCalled()
+
+      unregisterSecond()
+      settleSecond()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wake).toHaveBeenCalledOnce()
+    })
+
+    it('fires two wake-ups due together one after the other, each once the run the first started has settled', async () => {
+      // R10 of the !298 second review: both fall due during one run. Nitro
+      // starts the run a wake-up asks for only after `runTask` has
+      // returned, so until that run settles the wake-up itself is the run
+      // in flight.
+      vi.useFakeTimers()
+      const { registerTaskRun, scheduleTaskWake } = await loadRegistry()
+      let settleRun!: () => void
+      const unregisterRun = registerTaskRun(new AbortController(), new Promise<void>((resolve) => {
+        settleRun = resolve
+      }))!
+      let settleWoken!: () => void
+      const first = vi.fn(() => new Promise<void>((resolve) => {
+        settleWoken = resolve
+      }))
+      const second = vi.fn()
+
+      scheduleTaskWake(5000, first)
+      scheduleTaskWake(6000, second)
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      unregisterRun()
+      settleRun()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(first).toHaveBeenCalledOnce()
+      expect(second).not.toHaveBeenCalled()
+
+      settleWoken()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(second).toHaveBeenCalledOnce()
+    })
+
+    it('counts a woken run that rejects as settled', async () => {
+      vi.useFakeTimers()
+      const { scheduleTaskWake } = await loadRegistry()
+      const first = vi.fn(() => Promise.reject(new Error('crashed')))
+      const second = vi.fn()
+
+      scheduleTaskWake(5000, first)
+      scheduleTaskWake(5000, second)
+      await vi.advanceTimersByTimeAsync(5000)
+
+      expect(first).toHaveBeenCalledOnce()
+      expect(second).toHaveBeenCalledOnce()
+    })
+
     it('is cancelled when the server closes before it is due', async () => {
       vi.useFakeTimers()
       const { scheduleTaskWake, interruptTaskRuns } = await loadRegistry()

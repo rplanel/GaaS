@@ -22,6 +22,13 @@ interface RegisteredRun {
 const runs = new Map<symbol, RegisteredRun>()
 /** The wake-ups still to come, which the close cancels (#308). */
 const wakes = new Set<ReturnType<typeof setTimeout>>()
+/**
+ * The wake-ups fired whose woken run has not settled yet (R10 of the !298
+ * second review). Nitro starts a run asynchronously after `runTask` is
+ * called, so until it registers, the wake-up that called it stands in for
+ * it as a run in flight.
+ */
+const firing = new Set<Promise<unknown>>()
 let closing = false
 
 /**
@@ -29,10 +36,12 @@ let closing = false
  * server closes first (#308): a run woken after the close would only be
  * refused. Nitro hands a wake-up that lands mid-run the run in flight, whose
  * page query may predate what the wake-up was for, so it waits for the runs
- * in flight to settle. Answers false, scheduling nothing, once the server is
- * closing. The timer holds no process open.
+ * in flight to settle. A fired wake-up counts as in flight until the promise
+ * `wake` answers settles, so two wake-ups due together fire one after the
+ * other, never starting two runs at once. Answers false, scheduling nothing,
+ * once the server is closing. The timer holds no process open.
  */
-export function scheduleTaskWake(delayMs: number, wake: () => void): boolean {
+export function scheduleTaskWake(delayMs: number, wake: () => Promise<unknown> | void): boolean {
   if (closing) {
     return false
   }
@@ -40,9 +49,13 @@ export function scheduleTaskWake(delayMs: number, wake: () => void): boolean {
     if (closing) {
       return
     }
-    const live = [...runs.values()].map(run => run.completion)
+    const live = [...[...runs.values()].map(run => run.completion), ...firing]
     if (live.length === 0) {
-      wake()
+      const woken = Promise.allSettled([wake()])
+      firing.add(woken)
+      void woken.then(() => {
+        firing.delete(woken)
+      })
       return
     }
     void Promise.allSettled(live).then(wakeWhenIdle)
