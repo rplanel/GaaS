@@ -3,7 +3,7 @@ import { Effect, Layer } from 'effect'
 import postgres from 'postgres'
 import { afterAll, describe, expect, it } from 'vitest'
 import { Drizzle } from '../../../src/runtime/server/utils/drizzle'
-import { requestSyncForGalaxyHistories } from '../../../src/runtime/server/utils/grizzle/analyses'
+import { requestSyncForGalaxyHistories, requestSyncForUnfinishedAnalyses } from '../../../src/runtime/server/utils/grizzle/analyses'
 
 /**
  * A **Galaxy event**'s Sync request against a live Postgres (#309): the
@@ -127,5 +127,50 @@ describe.skipIf(!live)('a Galaxy event\'s Sync request in Postgres', () => {
     await expect(Effect.runPromise(requestSyncForGalaxyHistories([]).pipe(
       Effect.provide(Layer.succeed(Drizzle, {} as never)),
     ))).resolves.toBe(0)
+  })
+})
+
+/** An analysis in `state`, with `isSync` and `syncAttempts` failed syncs behind it. */
+async function analysisIn(tx: Tx, seed: { workflowId: number, galaxyUserId: number }, name: string, row: { state: string, isSync: boolean, syncAttempts: number }) {
+  const [history] = await tx`insert into galaxy.histories (galaxy_id, name, state, user_id, owner_id) values (${`hist-310-${name}`}, 'run', 'ok', ${seed.galaxyUserId}, ${OWNER}) returning id`
+  const [analysis] = await tx`
+    insert into galaxy.analyses (name, state, parameters, owner_id, history_id, workflow_id, galaxy_id, invocation, is_sync, sync_attempts)
+    values (${name}, ${row.state}, '{}', ${OWNER}, ${history!.id}, ${seed.workflowId}, ${`inv-310-${name}`}, '{}', ${row.isSync}, ${row.syncAttempts})
+    returning id`
+  return analysis!.id as number
+}
+
+function catchUp() {
+  return Effect.runPromise(requestSyncForUnfinishedAnalyses.pipe(
+    Effect.provide(Layer.succeed(Drizzle, drizzle({ client: sql }) as never)),
+  ))
+}
+
+/**
+ * The Sync requests each connect makes (#310), against a live Postgres. It sets
+ * a request on every unfinished analysis in the database, so on a local
+ * Supabase it reaches the developer's own analyses too, which only brings
+ * their next sync forward: the cases read their own rows and a lower bound
+ * on the count.
+ */
+describe.skipIf(!live)('a connect\'s Sync requests in Postgres (#310)', () => {
+  it('sets a request on every unfinished analysis whose last sync succeeded, and on none other', async () => {
+    await withCleanup(async (tx) => {
+      const seed = await version(tx)
+      const scheduled = await analysisIn(tx, seed, 'scheduled', { state: 'scheduled', isSync: false, syncAttempts: 0 })
+      const unsynced = await analysisIn(tx, seed, 'completed-not-synced', { state: 'completed', isSync: false, syncAttempts: 0 })
+      const cancelling = await analysisIn(tx, seed, 'cancelling', { state: 'cancelling', isSync: true, syncAttempts: 0 })
+      const finished = await analysisIn(tx, seed, 'finished', { state: 'completed', isSync: true, syncAttempts: 0 })
+      const failed = await analysisIn(tx, seed, 'failed', { state: 'failed', isSync: true, syncAttempts: 0 })
+      const backingOff = await analysisIn(tx, seed, 'backing-off', { state: 'scheduled', isSync: false, syncAttempts: 3 })
+
+      expect(await catchUp()).toBeGreaterThanOrEqual(3)
+      expect(await requestedAt(tx, scheduled)).not.toBeNull()
+      expect(await requestedAt(tx, unsynced)).not.toBeNull()
+      expect(await requestedAt(tx, cancelling)).not.toBeNull()
+      expect(await requestedAt(tx, finished)).toBeNull()
+      expect(await requestedAt(tx, failed)).toBeNull()
+      expect(await requestedAt(tx, backingOff)).toBeNull()
+    })
   })
 })

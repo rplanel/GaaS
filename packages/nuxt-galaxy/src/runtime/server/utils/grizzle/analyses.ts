@@ -3,7 +3,7 @@ import type { NewAnalysis } from '../../../types/nuxt-galaxy'
 import type { AnalysisDatamap } from '../analysisBody'
 import type { WorkflowSnapshot } from './analysisMonitoring'
 import * as bt from 'blendtype'
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 import { analyses } from '../../db/schema/galaxy/analyses'
 import { datasets } from '../../db/schema/galaxy/datasets'
@@ -14,6 +14,7 @@ import { AnalysisFiles } from './analysisFiles'
 import { finalizeAnalysisMonitoringEffect, insertAnalysisMonitoringEffect } from './analysisMonitoring'
 import { insertAnalysisInputEffect, updateInputDatasetMetadataEffect } from './datasets/input'
 import { takeExactlyOne, takeUniqueOrNull } from './helper'
+import { UNFINISHED_INVOCATION_STATES } from './sync/unfinished'
 
 export { isInvocationTerminalState } from './analysisMonitoring'
 
@@ -372,6 +373,34 @@ export function requestSyncForGalaxyHistories(galaxyHistoryIds: ReadonlyArray<st
     return requested.length
   })
 }
+
+/**
+ * #310. Galaxy's event stream (re)connected, and Galaxy resends nothing it
+ * sent while GaaS was disconnected: set a Sync request on every unfinished
+ * analysis (not yet synced, or in an unfinished invocation state, as the
+ * schedule reads it) whose last sync succeeded, with the database's clock.
+ * An analysis with failed attempts behind it is left to its backoff, as for
+ * an event (ADR 0012). Answers how many requests it set.
+ */
+export class RequestSyncForUnfinishedAnalysesError extends Data.TaggedError('RequestSyncForUnfinishedAnalysesError')<{
+  readonly message: string
+}> {}
+
+export const requestSyncForUnfinishedAnalyses = Effect.gen(function* () {
+  const drizzle = yield* Drizzle
+  const requested = yield* Effect.tryPromise({
+    try: () => drizzle
+      .update(analyses)
+      .set({ syncRequestedAt: sql`now()` })
+      .where(and(
+        or(eq(analyses.isSync, false), inArray(analyses.state, [...UNFINISHED_INVOCATION_STATES])),
+        eq(analyses.syncAttempts, 0),
+      ))
+      .returning({ id: analyses.id }),
+    catch: error => new RequestSyncForUnfinishedAnalysesError({ message: `Error requesting a sync for every unfinished analysis on a Galaxy events connect: ${error instanceof Error ? error.message : String(error)}` }),
+  })
+  return requested.length
+})
 
 export function updateAnalysisIsSync(isSync: boolean, analysisId: number, ownerId: string) {
   return Effect.gen(function* () {

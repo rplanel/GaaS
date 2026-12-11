@@ -10,6 +10,7 @@ import { galaxyEventsState } from '../../utils/galaxyEventsState'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
 import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
+import { UNFINISHED_INVOCATION_STATES } from '../../utils/grizzle/sync/unfinished'
 import { registerTaskRun, scheduleTaskWake } from '../../utils/taskRunRegistry'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
@@ -304,7 +305,7 @@ export default defineTask({
             // A row with a stored sync request is due whatever its
             // `is_sync`, `state` or `next_sync_at` say (#237), so
             // `sync_requested_at.not.is.null` heads both groups.
-            .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
+            .or(`sync_requested_at.not.is.null,is_sync.eq.false,state.in.(${UNFINISHED_INVOCATION_STATES.join(',')})`)
           return (narrowTo === null
             ? due.or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
             // A follow-up is due by its `next_sync_at`: a `null` there is

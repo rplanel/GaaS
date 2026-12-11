@@ -8,7 +8,7 @@ import { withEvlogGlobalLogger } from '../utils/evlog-effect'
 import { useGalaxyLayer } from '../utils/galaxy'
 import { createSyncWaker, followGalaxyEvents, galaxyOffersEvents } from '../utils/galaxyEvents'
 import { galaxyEventsState } from '../utils/galaxyEventsState'
-import { requestSyncForGalaxyHistories } from '../utils/grizzle/analyses'
+import { requestSyncForGalaxyHistories, requestSyncForUnfinishedAnalyses } from '../utils/grizzle/analyses'
 import { scheduleTaskWake } from '../utils/taskRunRegistry'
 
 /**
@@ -16,7 +16,8 @@ import { scheduleTaskWake } from '../utils/taskRunRegistry'
  * lifetime (#309, ADR 0012), when the `galaxyEvents` module option is on
  * and Galaxy offers its events, and closes it when Nitro closes. GaaS runs
  * as one process, so nothing elects a holder. The connection is opened in
- * the background: the server does not wait for Galaxy to start.
+ * the background: the server does not wait for Galaxy to start, and the
+ * connection is opened again after every drop (#310).
  */
 export default defineNitroPlugin((nitroApp) => {
   if (import.meta.prerender) {
@@ -33,6 +34,8 @@ export default defineNitroPlugin((nitroApp) => {
         offered: galaxyOffersEvents,
         events: streamGalaxyEventsEffect(),
         requestSync: requestSyncForGalaxyHistories,
+        // Each connect, since what Galaxy sent while disconnected is lost (#310)
+        catchUp: requestSyncForUnfinishedAnalyses,
         // A payload naming no analysis takes up the stored requests alone,
         // not every running analysis: only the batch overdue by a tick, which
         // a woken run may have folded in, widens it (#308). A woken run that
