@@ -147,7 +147,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Sync contract: On-demand sync path'
   },
   'schedule': {
-    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says. A sync that found every job finished while Galaxy was still scheduling the invocation wakes the task again about 5 s later, for that analysis and every analysis with an unspent sync request.',
+    text: 'Every 30 s, the sync task takes up, a page at a time, every analysis that is not yet synced or has not ended, unless a failed sync left it waiting out a retry delay — and every analysis with an unspent sync request, whatever its row says. While the server is connected to Galaxy\'s events, an unfinished analysis whose sync succeeded is taken up again only 5 min later by default (the safety net), since an event brings it in sooner; once the connection drops, every such analysis is taken up again at the next 30 s tick. A sync that found every job finished while Galaxy was still scheduling the invocation wakes the task again about 5 s later, for that analysis and every analysis with an unspent sync request.',
     to: `${SYNC}#paging-rules`,
     linkText: 'Sync contract: Paging rules'
   },

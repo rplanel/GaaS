@@ -40,7 +40,8 @@ describe('module task registration', () => {
 
   it('gives the sync the decided defaults when the app sets none of them', async () => {
     // The lease, the batch and the two limits are decisions of #238, the
-    // concurrency of #239, the backoff cap of #240, and the module is
+    // concurrency of #239, the backoff cap of #240, the safety net of
+    // #311 (ADR 0012's 5 min), and the module is
     // where they come from when the app sets none (R6 of the !255 first
     // review): a runtime config read straight from the fixture, which
     // asks for no sync options of its own.
@@ -52,6 +53,7 @@ describe('module task registration', () => {
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
       backoffMaxSeconds: 600,
+      safetyNetSeconds: 300,
     })
   })
 
@@ -105,6 +107,7 @@ describe('module task registration', () => {
       callTimeoutSeconds: 60,
       analysisTimeoutSeconds: 300,
       backoffMaxSeconds: 600,
+      safetyNetSeconds: 300,
     })
   })
 
@@ -163,5 +166,27 @@ describe('module task registration', () => {
     // the module hardcoding its default here.
     const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncBackoffMaxSeconds: 120 } })
     expect(sync.backoffMaxSeconds).toBe(120)
+  })
+
+  it('rejects a syncSafetyNetSeconds below one tick of the schedule (#311)', async () => {
+    // A safety net shorter than the tick slows nothing: the schedule
+    // would read every unfinished analysis at every tick anyway.
+    await expect(loadModuleConfig({ syncSafetyNetSeconds: 1 })).rejects.toThrow('syncSafetyNetSeconds must be finite and at least one tick of the sync schedule')
+  })
+
+  it('rejects a non-finite syncSafetyNetSeconds (#311)', async () => {
+    // An infinite safety net leaves `Date`'s range, so the successful
+    // sync's own write would throw.
+    await expect(loadModuleConfig({ syncSafetyNetSeconds: Number.POSITIVE_INFINITY })).rejects.toThrow('syncSafetyNetSeconds must be finite and at least one tick of the sync schedule')
+  })
+
+  it('accepts a syncSafetyNetSeconds of exactly one tick (#311)', async () => {
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncSafetyNetSeconds: 30 } })
+    expect(sync.safetyNetSeconds).toBe(30)
+  })
+
+  it('passes an app-set syncSafetyNetSeconds into the runtime config (#311)', async () => {
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncSafetyNetSeconds: 900 } })
+    expect(sync.safetyNetSeconds).toBe(900)
   })
 })

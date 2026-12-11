@@ -141,6 +141,22 @@ export default defineTask({
       return { result }
     }
 
+    // Setup also refused a safety net that is not finite or is below one
+    // tick, but the same override can bring one back (#311): a value that
+    // is not a finite number would make every successful sync's own
+    // `toISOString` throw while events flow, so each would fail and back
+    // off, and one below the tick slows nothing. The run refuses to start
+    // instead, as for the backoff cap.
+    if (!(Number.isFinite(syncConfig.safetyNetSeconds) && syncConfig.safetyNetSeconds * 1000 >= SYNC_BACKOFF_BASE_MS)) {
+      const message = `Refusing to run: syncSafetyNetSeconds (${syncConfig.safetyNetSeconds}s) must be finite and at least one tick of the sync schedule (${SYNC_BACKOFF_BASE_MS / 1000}s)`
+      taskLog.error(message, {
+        safetyNetSeconds: syncConfig.safetyNetSeconds,
+      })
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
+      return { result }
+    }
+
     // The run's counters, hoisted out of the effect so an interrupted run
     // can still emit the counts so far (#238).
     const counts: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [] }
@@ -306,8 +322,17 @@ export default defineTask({
             // `is_sync`, `state` or `next_sync_at` say (#237), so
             // `sync_requested_at.not.is.null` heads both groups.
             .or(`sync_requested_at.not.is.null,is_sync.eq.false,state.in.(${UNFINISHED_INVOCATION_STATES.join(',')})`)
+          // While Galaxy events are not connected, an analysis whose last
+          // sync succeeded is due at every tick, as before events (#311,
+          // ADR 0012): one synced while they flowed waits out the safety
+          // net, and a drop or a restart brings it back at once. A backoff
+          // always counts a failed attempt, so `sync_attempts.eq.0` takes
+          // up no failing analysis; it also takes a pending completion
+          // follow-up up at the tick, which only brings it forward.
+          const eventsConnected = galaxyEventsState.status === 'connected'
+          const batchDue = `sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}${eventsConnected ? '' : ',sync_attempts.eq.0'}`
           return (narrowTo === null
-            ? due.or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
+            ? due.or(batchDue)
             // A follow-up is due by its `next_sync_at`: a `null` there is
             // the schedule's, not the wake-up's. A stored request is due
             // whatever the analysis.

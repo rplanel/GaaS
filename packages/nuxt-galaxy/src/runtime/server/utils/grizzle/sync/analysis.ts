@@ -3,6 +3,7 @@ import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
 import { Cause, Clock, Data, Duration, Effect } from 'effect'
+import { galaxyEventsState } from '../../galaxyEventsState'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, hasEveryJobFinished, isInvocationTerminalState } from '../analysisMonitoring'
 import { syncInputDatasetsEffect } from './input'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
@@ -59,6 +60,13 @@ export interface SyncConfig {
    * unless finite and at least one tick of the schedule.
    */
   backoffMaxSeconds: number
+  /**
+   * How long after a successful sync an unfinished analysis is next read by
+   * the schedule while Galaxy events flow, in seconds (#311, ADR 0012):
+   * refused by setup, and by the task at runtime, unless finite and at
+   * least one tick of the schedule.
+   */
+  safetyNetSeconds: number
 }
 
 function getErrorMessage(error: unknown): string {
@@ -567,6 +575,18 @@ export function syncAnalysisEffect(
       }
     }
 
+    // While Galaxy events flow, an event or the follow-up brings an
+    // unfinished analysis's next sync forward, so the schedule reads it
+    // again only after the safety net (#311, ADR 0012). Read as the attempt
+    // writes: a connection that drops later is the task's to catch, which
+    // takes such an analysis up at the next tick while events are not
+    // connected.
+    const nextSyncAt = followUpAt !== null
+      ? followUpAt
+      : !isTerminal && galaxyEventsState.status === 'connected'
+          ? (yield* Clock.currentTimeMillis) + syncConfig.safetyNetSeconds * 1000
+          : null
+
     const stderr
       = isTerminal && effectiveState === 'failed'
         ? yield* getAnalysisStderrEffect(supabase, analysisId, ownerId)
@@ -585,8 +605,9 @@ export function syncAnalysisEffect(
             sync_attempts: 0,
             last_sync_error_at: null,
             // A failure later in this attempt overwrites it with the
-            // backoff, which a follow-up never shortens.
-            next_sync_at: followUpAt === null ? null : new Date(followUpAt).toISOString(),
+            // backoff, which neither a follow-up nor the safety net
+            // shortens.
+            next_sync_at: nextSyncAt === null ? null : new Date(nextSyncAt).toISOString(),
           })
           .eq('id', analysisId),
       catch: error =>

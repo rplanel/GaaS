@@ -55,6 +55,7 @@ const defaultSyncConfig = {
   callTimeoutSeconds: 60,
   analysisTimeoutSeconds: 300,
   backoffMaxSeconds: 600,
+  safetyNetSeconds: 300,
 }
 
 interface MockSupabaseTaskConfig {
@@ -820,6 +821,61 @@ describe('galaxy:sync-analyses task', () => {
 
     expect(result.result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
     expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['below one tick', 1],
+    ['not a number', '5m'],
+    ['not finite', Number.POSITIVE_INFINITY],
+  ])('refuses to run when a runtime override makes the safety net %s (#311)', async (_, safetyNetSeconds) => {
+    // Setup refuses it, but `NUXT_GALAXY_SYNC_SAFETY_NET_SECONDS` can
+    // override it at runtime: a value that is not a finite number makes
+    // every successful sync's own write throw while events flow, and one
+    // below the tick slows nothing. The run refuses to start instead.
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          safetyNetSeconds,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({
+      synced: 0,
+      failed: 0,
+      skipped: 0,
+      errors: [{
+        analysisId: null,
+        message: expect.stringContaining('syncSafetyNetSeconds'),
+      }],
+    })
+    expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
+    expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+  })
+
+  it('runs with a runtime safety net of exactly one tick (#311)', async () => {
+    const { mockClient } = createMockSupabaseForTask({
+      pageResults: [{ data: [], error: null }],
+    })
+    mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+    mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    vi.mocked(useRuntimeConfig).mockReturnValueOnce({
+      galaxy: {
+        sync: {
+          ...defaultSyncConfig,
+          safetyNetSeconds: 30,
+        },
+      },
+    } as unknown as ReturnType<typeof useRuntimeConfig>)
+
+    const task = await loadTask()
+    const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+    expect(result.result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
   })
 
   it('reports the counts a finished page reached when the next page query fails', async () => {

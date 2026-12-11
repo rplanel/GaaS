@@ -149,7 +149,7 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   // its arrow to the lock runs through the gap they leave.
   step('sync-request', 'sync', 'Sync request from the analysis page or a Galaxy event', { x: columnX(10), y: ROW_TOP }),
   step('check-again', 'sync', 'Check again, about 5 s after every job finished', { x: columnX(9), y: ROW_MIDDLE }),
-  step('schedule', 'sync', 'Schedule, every 30 s', { x: columnX(10), y: ROW_BOTTOM }),
+  step('schedule', 'sync', 'Schedule, every 30 s, or 5 min while Galaxy events flow', { x: columnX(10), y: ROW_BOTTOM }),
   step('take-lock', 'sync', 'Take the sync lock', { x: columnX(11), y: ROW_MIDDLE }),
   step('read-invocation', 'sync', 'Read invocation and jobs', { x: columnX(12), y: ROW_MIDDLE }),
   step('set-outcome', 'sync', 'Set the analysis state; once it ends, the outcome on the monitoring record', { x: columnX(13), y: ROW_MIDDLE }),

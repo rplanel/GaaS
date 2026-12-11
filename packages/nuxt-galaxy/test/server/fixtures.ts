@@ -824,9 +824,15 @@ function parseOrCondition(condition: string): OrCondition {
   const expected = postgrestValue(raw)
   switch (operator) {
     // Only what the batch page issues inside `or(...)`: `is_sync.eq.false`,
-    // `state.in.(…)`, `next_sync_at.is.null`, `next_sync_at.lte.…`. A new
-    // operator refuses by name, like a new table.
-    case 'eq': return { column, satisfies: value => value === expected }
+    // `sync_attempts.eq.0` (#311), `state.in.(…)`, `next_sync_at.is.null`,
+    // `next_sync_at.lte.…`. A new operator refuses by name, like a new
+    // table.
+    case 'eq': {
+      // A numeric literal matches a number column numerically, as Postgres
+      // would; anything else must match as it is spelled.
+      const numeric = /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : undefined
+      return { column, satisfies: value => value === expected || (numeric !== undefined && value === numeric) }
+    }
     case 'is': return { column, satisfies: value => (expected === null ? value === null || value === undefined : value === expected) }
     case 'lte': {
       // A numeric literal compares numerically, as Postgres would; anything
