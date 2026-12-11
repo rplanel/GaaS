@@ -1338,6 +1338,74 @@ describe('galaxy:sync-analyses task', () => {
       expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [1, 2] } })
     })
 
+    it('wakes no catch-up after a page request\'s run, even with the batch overdue', async () => {
+      // R23 of the !298 sixth review: only a narrowed run ends a chain; a
+      // page request's run right after a restart, before any tick, must
+      // not start a whole batch.
+      const { mockClient } = createMockSupabaseForTask({
+        singleResult: { data: { id: 4, owner_id: 'owner-4' }, error: null },
+      })
+      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+      mockSyncAnalysisEffect.mockReturnValueOnce(noFollowUp)
+      const { task } = await loadTaskWithFreshRunHolder()
+
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 4 }, context: {} })
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRunTask).not.toHaveBeenCalled()
+    })
+
+    /**
+     * A tick's batch whose first page syncs analysis 1, which schedules a
+     * follow-up, and whose second page crashes the run: a page error with
+     * no message is a defect, not a failure the run folds (hence the cast).
+     */
+    function crashingBatchPages(advanceTo: number) {
+      const fullPage = Array.from({ length: defaultSyncConfig.batchSize }, (_, i) => ({ id: i + 1, owner_id: `owner-${i + 1}` }))
+      const { mockClient } = createMockSupabaseForTask({
+        pageResults: [{ data: fullPage, error: null }, { data: null, error: {} as { message: string } }],
+      })
+      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+      mockSyncAnalysisEffect
+        .mockImplementationOnce(() => Effect.sync(() => {
+          vi.setSystemTime(advanceTo)
+          return { followUpAt: Date.now() + 5000 }
+        }))
+        .mockReturnValue(noFollowUp)
+    }
+
+    it('counts a crashed batch only up to its start, so a tick folded into it is made up', async () => {
+      // R24 of the !298 sixth review: the crashed batch may not have
+      // reached the analyses the tick at 30 s would have synced.
+      const { task } = await loadTaskWithFreshRunHolder()
+      crashingBatchPages(TICK + 31_000)
+      await expect(task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })).rejects.toThrow()
+
+      vi.setSystemTime(TICK + 36_100)
+      const { calls } = wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [1] }, context: {} })
+
+      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\./)])
+    })
+
+    it('counts a crashed batch up to its start, so it still covers the tick that started it', async () => {
+      // R24 of the !298 sixth review: the crashed batch did run for its own
+      // tick, so the next woken run within that tick is narrowed.
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(TICK + 30_000)
+      crashingBatchPages(TICK + 32_000)
+      await expect(task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })).rejects.toThrow()
+
+      vi.setSystemTime(TICK + 37_100)
+      const { calls } = wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [1] }, context: {} })
+
+      expect(calls.or).not.toContainEqual([expect.stringContaining('next_sync_at.is.null')])
+    })
+
     it('takes the batch up when no batch has started since the server did', async () => {
       const { task } = await loadTaskWithFreshRunHolder()
 
