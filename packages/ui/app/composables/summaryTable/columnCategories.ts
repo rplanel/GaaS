@@ -104,9 +104,8 @@ export function connectColumnCategories(params: {
   const { engine, table, selection } = params
   const coordinator: Coordinator = engine.coordinator
   const field = column(params.column)
-  // Every filter of this column is written over this one node: Mosaic
-  // pre-aggregates the other summaries by it, and rewrites each filter of
-  // this column to read the pre-aggregated column in its place.
+  // Every filter of this column is written over this one node, which its
+  // point clause names as its field.
   const value: ExprNode = isTextType(params.type) ? field : cast(field, 'VARCHAR')
   const empty: ExprNode = isTextType(params.type) ? or(isNull(value), sql`${value} = ''`) : isNull(value)
 

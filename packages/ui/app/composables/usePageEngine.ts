@@ -227,9 +227,25 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   // Every summary table on the page pre-aggregates into Mosaic's one schema.
   // Each table built is noted against the loaded tables it reads, so that
   // dropping one table leaves every other table's brush its own.
+  //
+  // A pick (a point clause) is answered by plain queries instead (#304).
+  // Mosaic would build one table per other summary at the moment of the pick,
+  // one at a time, holding every other query back. On a table of 45 columns
+  // and 2 million rows, the builds took 19.7 s of a 20 s redraw, and the
+  // plain queries take 0.9 s (5 s for a pick keeping half the rows). A later
+  // pick in the same column, which the tables would answer at once, pays for
+  // its queries again. A brush keeps them: it builds on hover, and its many
+  // moves read the tables.
   const { preaggregator } = coordinator
   const request = preaggregator.request.bind(preaggregator)
   preaggregator.request = (client, selection, clause) => {
+    if (clause?.meta?.type === 'point') {
+      // As Mosaic does when another clause becomes the active one: tables
+      // built for a brush before this pick do not filter by it, and must not
+      // answer that brush's next move.
+      preaggregator.clear()
+      return null
+    }
     const info = request(client, selection, clause)
     if (info && 'create' in info) {
       walk(info.create, (node) => {

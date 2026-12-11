@@ -247,9 +247,49 @@ describe('column summaries of categories', { timeout: 30_000 }, () => {
   })
 })
 
+describe('a pick and pre-aggregation', { timeout: 30_000 }, () => {
+  // On a wide table, building one pre-aggregate per summary took longer than
+  // the filtered queries it saves, and held every other query back (#304).
+  it('redraws the other summaries without pre-aggregating', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    await untilHistogram(w, 'id')
+    const idTotal = sum(barHeights(w, 'id', 'total'))
+    const before = await preaggregatedTables()
+
+    await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Thoeris'))
+
+    await untilLoaded(w, '30 of 100 rows')
+    await vi.waitFor(() => expect(sum(barHeights(w, 'id', 'filtered')) / idTotal).toBeCloseTo(30 / 100, 1), { timeout: 10_000 })
+    expect(await preaggregatedTables()).toEqual(before)
+    // The control: a brush still pre-aggregates.
+    await brush(w, 'id', 0, 100)
+    await vi.waitFor(async () => expect((await preaggregatedTables()).length).toBeGreaterThan(before.length), { timeout: 10_000 })
+  })
+
+  // Avs is ids 31 to 33. Brushed from 0 to 100 px, `id` keeps 1 to 52; from
+  // 150 to 190 px, ids past 70, so none of Avs.
+  it('counts a pick made after a brush in what that brush filters next', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    await untilHistogram(w, 'id')
+    await brush(w, 'id', 0, 100)
+    await untilLoaded(w, '52 of 100 rows')
+    await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Avs'))
+    await untilLoaded(w, '3 of 100 rows')
+
+    // Tables pre-aggregated for the first brush, before the pick, would
+    // count the second brush's rows of every family.
+    await brush(w, 'id', 150, 190)
+
+    await vi.waitFor(() => expect(w.text()).toMatch(/(?<![\d,])0 of 100 rows/), { timeout: 10_000 })
+    expect(bodyRows(w)).toEqual([])
+  })
+})
+
 describe('picking another segment', { timeout: 30_000 }, () => {
-  // Mosaic answers the other summaries from what it pre-aggregated for the
-  // first pick, rewriting each later pick of the same column to read it.
   it('moves the filter from a value to the unique values to ∅', async () => {
     const w = await mountTable('categories.csv')
     await untilLoaded(w, '100 rows')
@@ -600,6 +640,15 @@ function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered') 
 
 async function untilHistogram(w: VueWrapper, column: string) {
   await vi.waitFor(() => expect(barHeights(w, column, 'filtered').length).toBeGreaterThan(0), { timeout: 15_000 })
+}
+
+/** The tables Mosaic pre-aggregated into, in its own schema, read uncached. */
+async function preaggregatedTables() {
+  const result = await usePageEngine().coordinator.query(
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'mosaic'`,
+    { cache: false },
+  )
+  return result.toArray().map(row => String(row.name))
 }
 
 function sum(values: number[]) {
