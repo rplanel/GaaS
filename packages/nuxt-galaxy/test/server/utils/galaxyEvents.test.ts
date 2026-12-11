@@ -1,4 +1,5 @@
 import type { GalaxyEventStreamItem } from 'blendtype'
+import type { Duration } from 'effect'
 import { GalaxyEventStreamError, GalaxyFetch } from 'blendtype'
 import { Effect, Fiber, Logger, References, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
@@ -143,6 +144,17 @@ function connections(...attempts: Array<Stream.Stream<GalaxyEventStreamItem, Gal
     return attempt
   })
   return { events, opened: () => opened }
+}
+
+/**
+ * A connection Galaxy registers, keeps for `duration` (one keepalive at its
+ * end), then drops.
+ */
+function heldFor(duration: Duration.Input) {
+  return Stream.make(ready).pipe(
+    Stream.concat(Stream.fromEffect(Effect.sleep(duration).pipe(Effect.as(keepalive)))),
+    Stream.concat(dropped()),
+  )
 }
 
 /** Lets the forked follower run up to its next wait on the test clock. */
@@ -390,13 +402,13 @@ describe('followGalaxyEvents reconnecting (#310)', () => {
     }))
   })
 
-  it('backs off from 1 s to 60 s while Galaxy refuses, and starts again at 1 s once connected', async () => {
+  it('backs off from 1 s to 60 s while Galaxy refuses, and starts again at 1 s once a connection held', async () => {
     const state = new GalaxyEventsState()
     const refused = dropped('Galaxy refused the event stream (HTTP 502)')
-    // eight refusals, a connection that registers and drops, then two refusals
+    // eight refusals, a connection that holds 30 s and drops, then two refusals
     const galaxy = connections(
       ...Array.from({ length: 8 }, () => refused),
-      Stream.make(ready).pipe(Stream.concat(dropped())),
+      heldFor('30 seconds'),
       refused,
       refused,
     )
@@ -423,6 +435,69 @@ describe('followGalaxyEvents reconnecting (#310)', () => {
       .filter(line => line.message === 'galaxy events disconnected' && line.level === 'Warn')
       .map(line => line.annotations.retryInMs)
     expect(waits.slice(0, 11)).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 1000, 2000, 4000])
+  })
+
+  it('keeps backing off while Galaxy registers each connection and drops it at once, catching up at that pace (R1)', async () => {
+    const state = new GalaxyEventsState()
+    const galaxy = connections(...Array.from({ length: 400 }, () => Stream.make(ready).pipe(Stream.concat(dropped()))))
+    const { requestSync } = fakeRequestSync({})
+    const catchUp = vi.fn(() => 1)
+    const wake = vi.fn()
+
+    const lines = await onTestClock(Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(followGalaxyEvents({
+        offered: Effect.succeed(true),
+        events: galaxy.events,
+        requestSync,
+        catchUp: Effect.sync(catchUp),
+        wake,
+        state,
+      }))
+      yield* settle
+      for (let second = 0; second < 300; second++) {
+        yield* TestClock.adjust('1 seconds')
+        yield* settle
+      }
+      yield* Fiber.interrupt(fiber)
+    }))
+
+    const waits = lines
+      .filter(line => line.message === 'galaxy events disconnected' && line.level === 'Warn')
+      .map(line => line.annotations.retryInMs)
+    expect(waits.slice(0, 9)).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000])
+    // connects at 0, 1, 3, 7, 15, 31, 63, 123, 183 and 243 s in 5 minutes
+    expect(galaxy.opened()).toBe(10)
+    expect(catchUp).toHaveBeenCalledTimes(10)
+    expect(wake).toHaveBeenCalledTimes(10)
+  })
+
+  it('starts the wait again at 1 s only after a connection held 30 s', async () => {
+    const state = new GalaxyEventsState()
+    const refused = dropped('Galaxy refused the event stream (HTTP 502)')
+    // three refusals, a connection that holds 29 s, one that holds 30 s, a refusal
+    const galaxy = connections(refused, refused, refused, heldFor('29 seconds'), heldFor('30 seconds'), refused)
+    const { requestSync } = fakeRequestSync({})
+
+    const lines = await onTestClock(Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(followGalaxyEvents({
+        offered: Effect.succeed(true),
+        events: galaxy.events,
+        requestSync,
+        catchUp: Effect.succeed(0),
+        wake: vi.fn(),
+        state,
+      }))
+      yield* settle
+      // the last connects at 77 s, and stays open
+      yield* TestClock.adjust('2 minutes')
+      yield* settle
+      yield* Fiber.interrupt(fiber)
+    }))
+
+    const waits = lines
+      .filter(line => line.message === 'galaxy events disconnected' && line.level === 'Warn')
+      .map(line => line.annotations.retryInMs)
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 1000, 2000])
   })
 
   it('replaces a connection that carries nothing for 90 s, keepalives keeping it alive', async () => {

@@ -18,6 +18,8 @@ const galaxy = vi.hoisted(() => ({ offersEvents: true, layerDies: false }))
 const streamOpened = vi.hoisted(() => vi.fn())
 /** What the fake stream sends after its `Ready`, before it stays open. */
 const streamItems = vi.hoisted(() => [] as GalaxyEventStreamItem[])
+/** How many Sync requests a connect sets on unfinished analyses (#310). */
+const connectRequests = vi.hoisted(() => ({ count: 0 }))
 
 // The request itself is pinned against Postgres in
 // `test/server/db/galaxyEventSyncRequest.test.ts`: here every history is an
@@ -26,8 +28,8 @@ vi.mock('../../../src/runtime/server/utils/grizzle/analyses.js', async () => {
   const { Effect } = await vi.importActual<typeof import('effect')>('effect')
   return {
     requestSyncForGalaxyHistories: (ids: ReadonlyArray<string>) => Effect.succeed(ids.length),
-    // A connect's Sync requests (#310) find nothing to request here.
-    requestSyncForUnfinishedAnalyses: Effect.succeed(0),
+    // A connect's Sync requests (#310), as many as the case sets.
+    requestSyncForUnfinishedAnalyses: Effect.sync(() => connectRequests.count),
   }
 })
 
@@ -100,6 +102,7 @@ describe('the galaxyEvents plugin', () => {
     galaxy.layerDies = false
     streamOpened.mockClear()
     streamItems.length = 0
+    connectRequests.count = 0
     mockRunTask.mockClear()
     vi.mocked(log.info).mockClear()
     vi.mocked(log.error).mockClear()
@@ -175,5 +178,17 @@ describe('the galaxyEvents plugin', () => {
 
     expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [] } })
     expect(galaxyEventsState.take().galaxyEventRequests).toBe(1)
+  })
+
+  it('sets Sync requests on the unfinished analyses at each connect, and wakes the task for them (#310, R2 of !302)', async () => {
+    withEventsOption(true)
+    connectRequests.count = 2
+    const { close, galaxyEventsState } = await install()
+
+    await vi.waitFor(() => expect(mockRunTask).toHaveBeenCalled())
+    await close()
+
+    expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [] } })
+    expect(galaxyEventsState.take().galaxyEventRequests).toBe(2)
   })
 })

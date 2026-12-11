@@ -1,7 +1,7 @@
 import type { GalaxyEventStreamItem } from 'blendtype'
 import type { GalaxyEventsState } from './galaxyEventsState'
 import { GalaxyFetch } from 'blendtype'
-import { Data, Duration, Effect, Predicate, Stream } from 'effect'
+import { Clock, Data, Duration, Effect, Predicate, Stream } from 'effect'
 
 /**
  * **Galaxy events** wake the sync (#309, ADR 0012): the server holds one
@@ -25,11 +25,21 @@ export const GALAXY_EVENTS_STALL_MS = 90_000
 
 /**
  * The wait before opening the connection again after a drop or a failed
- * attempt: the first, doubled after each attempt that does not connect, up
- * to the last. A connection Galaxy registers brings it back to the first.
+ * attempt: the first, doubled after each attempt, up to the last. Only a
+ * connection that held {@link GALAXY_EVENTS_HELD_MS} brings it back to the
+ * first.
  */
 export const GALAXY_EVENTS_RECONNECT_FIRST_MS = 1000
 export const GALAXY_EVENTS_RECONNECT_MAX_MS = 60_000
+
+/**
+ * How long a connection must stay up, from Galaxy registering it, before its
+ * end brings the reconnect wait back to the first: one keepalive interval.
+ * A Galaxy that registers each connection and drops it at once (a crash
+ * loop, a broken pub/sub) is then reconnected to at the backoff's pace, not
+ * every second, and so caught up with no faster (R1 of !302).
+ */
+export const GALAXY_EVENTS_HELD_MS = 30_000
 
 /**
  * A wake-up for the sync task that fires at most once every
@@ -109,9 +119,12 @@ type AttemptEnd
  * turns them off is heard at the next reconnect. A connection that drops,
  * that Galaxy closes, that carries nothing for 90 s, or that cannot be
  * opened (the configuration unreadable included) is opened again, after 1 s
- * doubling up to 60 s; the wait starts again at 1 s once Galaxy registers a
- * connection. Each connect runs `catchUp`, since what Galaxy sent while
- * GaaS was disconnected is lost.
+ * doubling up to 60 s; the wait starts again at 1 s after a connection that
+ * held 30 s ({@link GALAXY_EVENTS_HELD_MS}) from Galaxy registering it, so a
+ * Galaxy that drops every connection at once is not reconnected to every
+ * second. Each connect runs `catchUp`, since what Galaxy sent while GaaS was
+ * disconnected is lost: a flapping Galaxy is caught up with at the
+ * backoff's pace.
  *
  * - `offered`: whether Galaxy offers its events, read on every attempt.
  * - `events`: the stream (blendtype's `streamGalaxyEventsEffect`), one
@@ -134,6 +147,8 @@ export function followGalaxyEvents<EO, E, ER, RO, R, RR, EC, RC>(options: {
 
   return Effect.suspend(() => {
     let retryInMs = GALAXY_EVENTS_RECONNECT_FIRST_MS
+    /** When Galaxy registered the current attempt's connection, if it did. */
+    let connectedAt: number | undefined
 
     /** Counts the requests made and wakes the sync task when there are any. */
     const requested = (count: number) => Effect.sync(() => {
@@ -143,10 +158,11 @@ export function followGalaxyEvents<EO, E, ER, RO, R, RR, EC, RC>(options: {
       }
     })
 
-    const connected = Effect.sync(() => {
-      state.status = 'connected'
-      retryInMs = GALAXY_EVENTS_RECONNECT_FIRST_MS
-    }).pipe(
+    const connected = Clock.currentTimeMillis.pipe(
+      Effect.flatMap(now => Effect.sync(() => {
+        state.status = 'connected'
+        connectedAt = now
+      })),
       Effect.andThen(Effect.logInfo('galaxy events connected')),
       Effect.andThen(options.catchUp),
       Effect.flatMap(requested),
@@ -208,6 +224,7 @@ export function followGalaxyEvents<EO, E, ER, RO, R, RR, EC, RC>(options: {
 
     return Effect.gen(function* () {
       while (true) {
+        connectedAt = undefined
         const end = yield* attempt
         if (end._tag === 'Off') {
           state.status = 'off'
@@ -216,6 +233,10 @@ export function followGalaxyEvents<EO, E, ER, RO, R, RR, EC, RC>(options: {
           )
         }
         state.status = 'down'
+        const endedAt = yield* Clock.currentTimeMillis
+        if (connectedAt !== undefined && endedAt - connectedAt >= GALAXY_EVENTS_HELD_MS) {
+          retryInMs = GALAXY_EVENTS_RECONNECT_FIRST_MS
+        }
         const waitMs = retryInMs
         retryInMs = Math.min(retryInMs * 2, GALAXY_EVENTS_RECONNECT_MAX_MS)
         yield* Effect.logWarning('galaxy events disconnected').pipe(
