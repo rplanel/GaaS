@@ -78,6 +78,9 @@ export function createSyncWaker(options: {
  * Whether Galaxy offers its events: `GET /api/configuration` reports
  * `enable_sse_updates: true` (Galaxy 26.1 and later, when its admin set it).
  * A Galaxy before 26.1 does not report the key, which reads as not offered.
+ * An answer that is no configuration at all fails instead: a front end's
+ * maintenance page served with status 200 while Galaxy restarts comes back
+ * as a string, and must not turn the events off for good (R4 of !302).
  */
 export const galaxyOffersEvents: Effect.Effect<boolean, unknown, GalaxyFetch> = Effect.gen(function* () {
   const fetchApi = yield* GalaxyFetch
@@ -87,6 +90,9 @@ export const galaxyOffersEvents: Effect.Effect<boolean, unknown, GalaxyFetch> = 
     try: signal => fetchApi<unknown>('api/configuration', { method: 'GET', signal }),
     catch: error => error,
   })
+  if (!Predicate.isObject(configuration) || Array.isArray(configuration)) {
+    return yield* Effect.fail(new Error('Galaxy answered with something other than its configuration'))
+  }
   return Predicate.hasProperty(configuration, 'enable_sse_updates') && configuration.enable_sse_updates === true
 })
 

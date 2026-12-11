@@ -618,6 +618,39 @@ describe('followGalaxyEvents reconnecting (#310)', () => {
     }))
   })
 
+  it('counts the 30 s a connection must hold from Galaxy\'s Ready, not from the start of the attempt (R5 of !302)', async () => {
+    const state = new GalaxyEventsState()
+    const galaxy = connections()
+    let reads = 0
+    // two reads Galaxy never answers, each ending the attempt after 90 s
+    const offered = Effect.suspend(() => ++reads <= 2 ? Effect.never : Effect.succeed(true))
+    const { requestSync } = fakeRequestSync({})
+
+    const lines = await onTestClock(Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(followGalaxyEvents({
+        offered,
+        events: galaxy.events,
+        requestSync,
+        catchUp: Effect.succeed(0),
+        wake: vi.fn(),
+        state,
+      }))
+      yield* settle
+      yield* TestClock.adjust('90 seconds')
+      yield* settle
+      yield* TestClock.adjust('1 seconds')
+      yield* settle
+      yield* TestClock.adjust('90 seconds')
+      yield* settle
+      yield* Fiber.interrupt(fiber)
+    }))
+
+    const waits = lines
+      .filter(line => line.message === 'galaxy events disconnected' && line.level === 'Warn')
+      .map(line => line.annotations.retryInMs)
+    expect(waits).toEqual([1000, 2000])
+  })
+
   it('gives up on a configuration read Galaxy never answers after 90 s, and tries again', async () => {
     const state = new GalaxyEventsState()
     const galaxy = connections()
@@ -765,6 +798,14 @@ describe('galaxyOffersEvents', () => {
 
   it('reads a configuration with no enable_sse_updates key, as a Galaxy before 26.1 answers, as not offered (R2)', async () => {
     expect(await Effect.runPromise(offeredBy(async () => ({ version_major: '24.1' })))).toBe(false)
+  })
+
+  it('fails, rather than reading events as not offered, on an answer that is no configuration (R4 of !302)', async () => {
+    // A front end's maintenance page served with status 200 while Galaxy
+    // restarts: ofetch hands back the HTML as a string.
+    const exit = await Effect.runPromise(Effect.exit(offeredBy(async () => '<html><body>Galaxy is down for maintenance</body></html>')))
+
+    expect(exit._tag).toBe('Failure')
   })
 
   it('logs the reason Galaxy\'s configuration could not be read, not Effect\'s (R1)', async () => {
