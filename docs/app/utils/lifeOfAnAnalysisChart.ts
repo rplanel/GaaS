@@ -147,7 +147,7 @@ const stepNodes: Node<LifeOfAnAnalysisStepData>[] = [
   // order `syncAnalysisEffect` (`utils/grizzle/sync/analysis.ts`) runs them.
   // The check again (#308) sits a column left, between the other two, so
   // its arrow to the lock runs through the gap they leave.
-  step('sync-request', 'sync', 'Sync request from the analysis page', { x: columnX(10), y: ROW_TOP }),
+  step('sync-request', 'sync', 'Sync request from the analysis page or a Galaxy event', { x: columnX(10), y: ROW_TOP }),
   step('check-again', 'sync', 'Check again, about 5 s after every job finished', { x: columnX(9), y: ROW_MIDDLE }),
   step('schedule', 'sync', 'Schedule, every 30 s', { x: columnX(10), y: ROW_BOTTOM }),
   step('take-lock', 'sync', 'Take the sync lock', { x: columnX(11), y: ROW_MIDDLE }),

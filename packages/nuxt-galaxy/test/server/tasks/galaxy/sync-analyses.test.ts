@@ -159,7 +159,35 @@ describe('galaxy:sync-analyses task', () => {
       skipped: 0,
       durationMs: expect.any(Number),
       errors: [],
+      galaxyEvents: 'off',
+      galaxyEventRequests: 0,
     })
+  })
+
+  it('says where Galaxy events stand, and how many Sync requests they made since the last run (#309)', async () => {
+    const { galaxyEventsState } = await import('../../../../src/runtime/server/utils/galaxyEventsState')
+    galaxyEventsState.status = 'connected'
+    galaxyEventsState.countRequests(3)
+    for (let run = 0; run < 2; run++) {
+      const { mockClient } = createMockSupabaseForTask({ pageResults: [{ data: [], error: null }] })
+      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+    }
+
+    const task = await loadTask()
+    await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+    await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+    galaxyEventsState.status = 'off'
+
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      galaxyEvents: 'connected',
+      galaxyEventRequests: 3,
+    }))
+    // counted once: the next run reports the requests made since
+    expect(mockCreateRequestLogger.mock.results[1]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      galaxyEvents: 'connected',
+      galaxyEventRequests: 0,
+    }))
   })
 
   it('processes a requested analysisId', async () => {
@@ -851,6 +879,9 @@ describe('galaxy:sync-analyses task', () => {
       )
 
     const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
+    const { galaxyEventsState } = await import('../../../../src/runtime/server/utils/galaxyEventsState')
+    galaxyEventsState.status = 'connected'
+    galaxyEventsState.countRequests(2)
     const run = task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
     await vi.waitFor(() => expect(mockSyncAnalysisEffect).toHaveBeenCalledTimes(2))
 
@@ -870,7 +901,12 @@ describe('galaxy:sync-analyses task', () => {
       failed: 0,
       skipped: 0,
       errors: [{ analysisId: null, message: 'Interrupted by shutdown' }],
+      // The interrupted run says where Galaxy events stand too, and takes
+      // the count, so it does not leak into the next run's (R3 of !301).
+      galaxyEvents: 'connected',
+      galaxyEventRequests: 2,
     }))
+    galaxyEventsState.status = 'off'
 
     await expect(run).rejects.toThrow()
 
@@ -1433,9 +1469,13 @@ describe('galaxy:sync-analyses task', () => {
 
   it('refuses a run that starts once the server is closing', async () => {
     const { interruptTaskRuns, task } = await loadTaskWithFreshRunHolder()
+    const { galaxyEventsState } = await import('../../../../src/runtime/server/utils/galaxyEventsState')
+    galaxyEventsState.status = 'connected'
+    galaxyEventsState.countRequests(2)
     // The close already ran: the holder refuses everything that registers.
     await interruptTaskRuns(1000)
     const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+    galaxyEventsState.status = 'off'
 
     expect(result.result).toEqual({
       synced: 0,
@@ -1445,5 +1485,12 @@ describe('galaxy:sync-analyses task', () => {
     })
     expect(mockCreateServiceRoleSupabaseClient).not.toHaveBeenCalled()
     expect(mockSyncAnalysisEffect).not.toHaveBeenCalled()
+    // A refused run says where Galaxy events stand, and takes the count, so
+    // it does not leak into the next run's (R3 of !301).
+    expect(mockCreateRequestLogger.mock.results[0]!.value.emit).toHaveBeenCalledWith(expect.objectContaining({
+      status: 500,
+      galaxyEvents: 'connected',
+      galaxyEventRequests: 2,
+    }))
   })
 })

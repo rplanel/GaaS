@@ -55,6 +55,16 @@ describe('module task registration', () => {
     })
   })
 
+  it('registers the plugin that holds the Galaxy events connection (#309)', async () => {
+    const nitro = await loadModuleConfig()
+    expect(nitro.plugins?.some(plugin => String(plugin).includes('galaxyEvents.server'))).toBe(true)
+  })
+
+  it('turns Galaxy events on unless the app sets galaxyEvents to false (#309)', async () => {
+    expect(await withFixtureNuxt(options => options.runtimeConfig.galaxy.events)).toEqual({ enabled: true })
+    expect(await withFixtureNuxt(options => options.runtimeConfig.galaxy.events, { galaxy: { galaxyEvents: false } })).toEqual({ enabled: false })
+  })
+
   it('does not register legacy /sync route', async () => {
     const nitro = await loadModuleConfig()
     expect(nitro.handlers?.some((h: any) => h.route === '/sync')).toBeFalsy()
