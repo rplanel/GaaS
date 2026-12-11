@@ -101,7 +101,7 @@ The server bringing an analysis up to date with Galaxy: reading its invocation a
 _Avoid_: Poll, refresh, update, import
 
 **Sync request**:
-A sync the analysis page or a **Galaxy event** asked for, stored on the analysis row as `sync_requested_at` so it outlives a dropped wake-up and a restart. The page's request is made for any analysis, and takes it up even while a failing sync is backing off; a Galaxy event's request is made only for an analysis whose last sync succeeded, so a failing one keeps its backoff. A request is not sync state: the next run of the task takes the analysis up whatever its row says, and the request is spent when the attempt it asked for finishes. A request made while the analysis is syncing survives that sync for the run after.
+A sync the analysis page or a **Galaxy event** asked for, stored on the analysis row as `sync_requested_at` so it outlives a dropped wake-up and a restart. The page's request is made for any analysis, and takes it up even while a failing sync is backing off; a Galaxy event's request is made only for an analysis whose last sync succeeded, so a failing one keeps its backoff. A request is not sync state: the next run of the task takes the analysis up whatever its row says, and the request is spent when the attempt it asked for finishes. A request made while the analysis is syncing survives that sync for the run after. Each time the server connects to Galaxy's events, again after a drop included, it makes one on every analysis not yet finished whose last sync succeeded, since Galaxy does not resend what it sent while GaaS was disconnected.
 _Avoid_: Sync state, queued sync, pending sync
 
 **Galaxy event**:

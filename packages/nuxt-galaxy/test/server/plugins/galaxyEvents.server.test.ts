@@ -26,6 +26,8 @@ vi.mock('../../../src/runtime/server/utils/grizzle/analyses.js', async () => {
   const { Effect } = await vi.importActual<typeof import('effect')>('effect')
   return {
     requestSyncForGalaxyHistories: (ids: ReadonlyArray<string>) => Effect.succeed(ids.length),
+    // A connect's Sync requests (#310) find nothing to request here.
+    requestSyncForUnfinishedAnalyses: Effect.succeed(0),
   }
 })
 
