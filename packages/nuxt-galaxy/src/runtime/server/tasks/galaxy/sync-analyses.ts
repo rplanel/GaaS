@@ -27,30 +27,36 @@ interface SyncTaskResult {
 }
 
 /**
- * When the last run that took up the whole batch started, in epoch
- * milliseconds, or null before the first (#308). Nitro folds a tick that
- * fires while a woken run is in flight into that run and drops it, so a
- * woken run with no batch started within one tick of the schedule takes
- * the batch up itself.
+ * The instant up to which the batch has run for every tick of the schedule,
+ * in epoch milliseconds, or null before the first batch run (#308). Nitro
+ * folds a tick that fires while a run is in flight into that run and drops
+ * it. A batch run is the batch such a tick would have run, so it covers
+ * every tick up to its end (R18 of the !298 fifth review): a run that takes
+ * the batch up sets this to its start, and to its end once it answers its
+ * result. One that crashes or is interrupted keeps its start: it may not
+ * have reached the analyses a tick folded into it would have synced. A tick
+ * folded into a woken run narrowed to its follow-ups ran no batch, so a
+ * woken run takes the batch up, and a chain's last one wakes a catch-up,
+ * when the schedule has fallen due since this instant.
  */
-let lastBatchStartedAt: number | null = null
+let batchCoveredUntil: number | null = null
 
 /**
  * When the schedule last fell due at or before `now`, in epoch
  * milliseconds. The schedule in `src/module.ts`, every 30 s, fires on
  * the :00 and :30 of every minute, the grid of `SYNC_BACKOFF_BASE_MS`, so a
- * batch that started before this instant is one tick behind it, whenever
- * it started: a batch this task starts to make up a tick starts off that
- * grid, and the next tick then comes less than a tick after it (R14 of the
- * !298 fourth review).
+ * batch that covers the ticks only up to before this instant is one tick
+ * behind it, whenever its run started: a batch this task starts to make up
+ * a tick starts off that grid, and the next tick then comes less than a
+ * tick after it (R14 of the !298 fourth review).
  */
 function lastTickAt(now: number): number {
   return Math.floor(now / SYNC_BACKOFF_BASE_MS) * SYNC_BACKOFF_BASE_MS
 }
 
-/** Whether the schedule has fallen due since the last batch started. */
+/** Whether the schedule has fallen due since the batch last covered it. */
 function batchOverdueAt(now: number): boolean {
-  return lastBatchStartedAt === null || lastBatchStartedAt < lastTickAt(now)
+  return batchCoveredUntil === null || batchCoveredUntil < lastTickAt(now)
 }
 
 /**
@@ -147,6 +153,9 @@ export default defineTask({
     // Whether this is a woken run narrowed to its follow-ups and the stored
     // requests, which a tick Nitro folds into it would not run as a batch.
     let narrowed = false
+    // Whether this run takes the batch up, and so covers the ticks folded
+    // into it once it answers its result.
+    let tookBatchUp = false
 
     // The run registers with the shutdown holder, so the Nitro close can
     // interrupt it (#238). One that registers once the server is closing
@@ -255,22 +264,25 @@ export default defineTask({
       // analysis with a stored sync request, whose wake-up Nitro may have
       // folded into this run. An analysis an intervening run has synced
       // since holds a `null` there, or a later follow-up or backoff, so a
-      // stale wake-up syncs it no more. A woken run with no batch started
-      // since the schedule last fell due takes the batch up instead: a tick
-      // folded into a woken run is made up by the next one rather than lost
-      // (R9 of the !298 second review). The batch takes the follow-ups up
-      // too, as due by their `next_sync_at`.
+      // stale wake-up syncs it no more. A woken run takes the batch up
+      // instead when the schedule has fallen due since the batch last
+      // covered it: a tick folded into a narrowed woken run is made up by
+      // the next one rather than lost (R9 of the !298 second review), and a
+      // tick folded into a batch run is not made up again (R18 of the fifth
+      // review). The batch takes the follow-ups up too, as due by their
+      // `next_sync_at`.
       const batchStart = Date.now()
       const followUpIds = followUpIdsOf(payload)
       const batchOverdue = batchOverdueAt(batchStart)
       const narrowTo = followUpIds !== null && !batchOverdue ? followUpIds : null
       narrowed = narrowTo !== null
       if (narrowTo === null) {
-        lastBatchStartedAt = batchStart
+        tookBatchUp = true
+        batchCoveredUntil = batchStart
       }
       if (followUpIds !== null) {
         yield* Effect.logInfo(narrowTo === null
-          ? 'syncing completion follow-ups with the batch, none started within a tick'
+          ? 'syncing completion follow-ups with the batch, the schedule fell due since the last batch'
           : 'syncing completion follow-ups')
       }
 
@@ -342,6 +354,14 @@ export default defineTask({
     try {
       const result = await runTaskEffect(taskLog, runEffect, { signal: controller.signal })
 
+      // A batch run that answered its result covers every tick folded into
+      // it (R18 of the !298 fifth review). Its effect folds its own
+      // failures, a page query's included, into that result; only a crash
+      // or the shutdown's interruption skips this, leaving its start.
+      if (tookBatchUp) {
+        batchCoveredUntil = Date.now()
+      }
+
       const durationMs = Date.now() - start
       taskLog.emit({
         status: result.failed > 0 ? 500 : 200,
@@ -407,12 +427,14 @@ export default defineTask({
       // A narrowed run that schedules no follow-up ends its chain, so no
       // later woken run would make up a tick Nitro folded into it (R14 of
       // the !298 third review). When the schedule has fallen due since the
-      // last batch started, by its end, that tick started no batch, so it
+      // batch last covered it, by its end, that tick ran no batch, so it
       // wakes the task at once, naming no analysis: that run takes the
       // batch up while it is still overdue, and only the stored requests
-      // when a tick has started a batch in between. Only a narrowed run:
-      // a batch that outlasts a tick has a tick folded into it too, but it
-      // was itself the batch that tick would have run.
+      // when a tick has started a batch in between. Only a narrowed run: a
+      // batch run that answered its result covers every tick up to its end
+      // (R15 of the fourth review, R18 of the fifth), and one that crashed
+      // or was interrupted leaves a folded tick to the next woken run or
+      // tick, as a crashed tick's run always has.
       else if (narrowed && batchOverdueAt(Date.now())) {
         scheduleTaskWake(0, () =>
           runTask('galaxy:sync-analyses', { payload: { analysisIds: [] } }).catch(() => {}))
