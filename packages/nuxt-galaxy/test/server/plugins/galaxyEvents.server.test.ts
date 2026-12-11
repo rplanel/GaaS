@@ -1,5 +1,6 @@
 import type { GalaxyEventStreamItem } from 'blendtype'
 import { useRuntimeConfig } from '#imports'
+import { log } from 'evlog'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('nitropack/runtime', () => ({
@@ -13,7 +14,7 @@ vi.mock('nitropack/runtime/task', () => ({
 
 /** What the fake Galaxy was asked for, by path. */
 const galaxyCalls = vi.hoisted(() => [] as string[])
-const galaxy = vi.hoisted(() => ({ offersEvents: true }))
+const galaxy = vi.hoisted(() => ({ offersEvents: true, layerDies: false }))
 const streamOpened = vi.hoisted(() => vi.fn())
 /** What the fake stream sends after its `Ready`, before it stays open. */
 const streamItems = vi.hoisted(() => [] as GalaxyEventStreamItem[])
@@ -30,12 +31,16 @@ vi.mock('../../../src/runtime/server/utils/grizzle/analyses.js', async () => {
 
 vi.mock('../../../src/runtime/server/utils/galaxy.js', async () => {
   const { GalaxyFetch } = await vi.importActual<typeof import('blendtype')>('blendtype')
-  const { Layer } = await vi.importActual<typeof import('effect')>('effect')
+  const { Effect, Layer } = await vi.importActual<typeof import('effect')>('effect')
   return {
-    useGalaxyLayer: () => Layer.succeed(GalaxyFetch, (async (path: string) => {
-      galaxyCalls.push(path)
-      return path === 'api/configuration' ? { enable_sse_updates: galaxy.offersEvents } : {}
-    }) as never),
+    // A layer that cannot be built dies, as `Drizzle.layer` does on an
+    // empty database URL.
+    useGalaxyLayer: () => galaxy.layerDies
+      ? Layer.effect(GalaxyFetch, Effect.die(new Error('the database URL is empty')))
+      : Layer.succeed(GalaxyFetch, (async (path: string) => {
+          galaxyCalls.push(path)
+          return path === 'api/configuration' ? { enable_sse_updates: galaxy.offersEvents } : {}
+        }) as never),
   }
 })
 
@@ -90,9 +95,12 @@ describe('the galaxyEvents plugin', () => {
   afterEach(() => {
     galaxyCalls.length = 0
     galaxy.offersEvents = true
+    galaxy.layerDies = false
     streamOpened.mockClear()
     streamItems.length = 0
     mockRunTask.mockClear()
+    vi.mocked(log.info).mockClear()
+    vi.mocked(log.error).mockClear()
   })
 
   it('opens no connection, and asks Galaxy nothing, when the module option turns events off', async () => {
@@ -128,6 +136,28 @@ describe('the galaxyEvents plugin', () => {
     await close()
 
     expect(galaxyEventsState.status).toBe('off')
+    // A server-long connection has no request or task event to hang its
+    // lines on: they reach evlog's global logger (R5 of !301).
+    expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ message: 'galaxy events connected' }))
+    expect(log.info).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'galaxy events disconnected',
+      reason: 'the server is closing',
+    }))
+  })
+
+  it('says why, and stays off, when the connection cannot start (R4 of !301)', async () => {
+    withEventsOption(true)
+    galaxy.layerDies = true
+    const { close, galaxyEventsState } = await install()
+
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'galaxy events off',
+      reason: 'the connection could not start: the database URL is empty',
+    })))
+    await close()
+
+    expect(streamOpened).not.toHaveBeenCalled()
+    expect(galaxyEventsState.take().galaxyEvents).toBe('off')
   })
 
   it('wakes the task for the stored requests alone, not the whole batch', async () => {
