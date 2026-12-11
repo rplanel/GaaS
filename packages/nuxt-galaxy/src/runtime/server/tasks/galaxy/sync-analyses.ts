@@ -36,6 +36,24 @@ interface SyncTaskResult {
 let lastBatchStartedAt: number | null = null
 
 /**
+ * When the schedule last fell due at or before `now`, in epoch
+ * milliseconds. The schedule in `src/module.ts`, every 30 s, fires on
+ * the :00 and :30 of every minute, the grid of `SYNC_BACKOFF_BASE_MS`, so a
+ * batch that started before this instant is one tick behind it, whenever
+ * it started: a batch this task starts to make up a tick starts off that
+ * grid, and the next tick then comes less than a tick after it (R14 of the
+ * !298 fourth review).
+ */
+function lastTickAt(now: number): number {
+  return Math.floor(now / SYNC_BACKOFF_BASE_MS) * SYNC_BACKOFF_BASE_MS
+}
+
+/** Whether the schedule has fallen due since the last batch started. */
+function batchOverdueAt(now: number): boolean {
+  return lastBatchStartedAt === null || lastBatchStartedAt < lastTickAt(now)
+}
+
+/**
  * The analyses a completion follow-up's wake-up names (#308), or null when
  * the payload names none. A payload is untyped, so anything but a positive
  * integer is dropped, and a list that names nothing names no follow-up: it
@@ -238,13 +256,13 @@ export default defineTask({
       // folded into this run. An analysis an intervening run has synced
       // since holds a `null` there, or a later follow-up or backoff, so a
       // stale wake-up syncs it no more. A woken run with no batch started
-      // within one tick takes the batch up instead: a tick folded into a
-      // woken run is made up by the next one rather than lost (R9 of the
-      // !298 second review). The batch takes the follow-ups up too, as due
-      // by their `next_sync_at`.
+      // since the schedule last fell due takes the batch up instead: a tick
+      // folded into a woken run is made up by the next one rather than lost
+      // (R9 of the !298 second review). The batch takes the follow-ups up
+      // too, as due by their `next_sync_at`.
       const batchStart = Date.now()
       const followUpIds = followUpIdsOf(payload)
-      const batchOverdue = lastBatchStartedAt === null || batchStart - lastBatchStartedAt >= SYNC_BACKOFF_BASE_MS
+      const batchOverdue = batchOverdueAt(batchStart)
       const narrowTo = followUpIds !== null && !batchOverdue ? followUpIds : null
       narrowed = narrowTo !== null
       if (narrowTo === null) {
@@ -388,12 +406,14 @@ export default defineTask({
       }
       // A narrowed run that schedules no follow-up ends its chain, so no
       // later woken run would make up a tick Nitro folded into it (R14 of
-      // the !298 third review). When no batch has started within one tick
-      // by its end, a tick has fallen due since the last batch without
-      // starting one, so it wakes the task at once, naming no analysis:
-      // that run takes the batch up while it is still overdue, and only the
-      // stored requests when a tick has started a batch in between.
-      else if (narrowed && lastBatchStartedAt !== null && Date.now() - lastBatchStartedAt >= SYNC_BACKOFF_BASE_MS) {
+      // the !298 third review). When the schedule has fallen due since the
+      // last batch started, by its end, that tick started no batch, so it
+      // wakes the task at once, naming no analysis: that run takes the
+      // batch up while it is still overdue, and only the stored requests
+      // when a tick has started a batch in between. Only a narrowed run:
+      // a batch that outlasts a tick has a tick folded into it too, but it
+      // was itself the batch that tick would have run.
+      else if (narrowed && batchOverdueAt(Date.now())) {
         scheduleTaskWake(0, () =>
           runTask('galaxy:sync-analyses', { payload: { analysisIds: [] } }).catch(() => {}))
       }

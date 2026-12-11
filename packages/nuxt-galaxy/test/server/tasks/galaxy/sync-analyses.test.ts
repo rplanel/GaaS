@@ -880,9 +880,14 @@ describe('galaxy:sync-analyses task', () => {
   })
 
   describe('the completion follow-up (#308)', () => {
+    const TICK = Date.UTC(2030, 0, 1)
+
     beforeEach(() => {
       // Only the timers: the run's own promises must still settle.
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      // On a tick of the schedule, which fires on the :00 and :30 of every
+      // minute: the woken runs measure overdue batches against that grid.
+      vi.setSystemTime(TICK)
       mockRunTask.mockResolvedValue({ result: {} })
       // The runs refused above never took the client and layer their
       // tests queued, and `clearAllMocks` keeps a queued answer.
@@ -1117,6 +1122,110 @@ describe('galaxy:sync-analyses task', () => {
 
       await vi.advanceTimersByTimeAsync(60_000)
       expect(mockRunTask).not.toHaveBeenCalled()
+    })
+
+    it('wakes a catch-up run when a chain\'s last woken run swallows a tick less than 30 s after a batch it started off the grid', async () => {
+      // R14 of the !298 fourth review: the batch at 31 s made up the tick
+      // at 30 s, so the tick at 60 s came 29 s after it. A chain's last run
+      // from 56 s to 60.5 s swallows that tick.
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(TICK + 31_000)
+      wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+      vi.setSystemTime(TICK + 56_000)
+
+      wokenPageOf([3])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => {
+        vi.setSystemTime(TICK + 60_500)
+        return { followUpAt: null }
+      }))
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockRunTask).toHaveBeenCalledOnce()
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [] } })
+    })
+
+    it('takes the batch up in a woken run less than 30 s after a batch it started off the grid, once the schedule fell due', async () => {
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(TICK + 31_000)
+      wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+      vi.setSystemTime(TICK + 60_500)
+
+      const { calls } = wokenPageOf([])
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      expect(calls.or).toContainEqual([expect.stringMatching(/^sync_requested_at\.not\.is\.null,next_sync_at\.is\.null,next_sync_at\.lte\./)])
+    })
+
+    it('wakes a catch-up run when a chain\'s last woken run ends on the tick itself', async () => {
+      // R17 of the !298 fourth review: the boundary.
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(TICK + 25_000)
+
+      wokenPageOf([3])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => {
+        vi.setSystemTime(TICK + 30_000)
+        return { followUpAt: null }
+      }))
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [] } })
+    })
+
+    it('wakes no catch-up run after a batch that outlasts a tick', async () => {
+      // R15 of the !298 fourth review: the tick folded into a batch run is
+      // the batch it would have run.
+      const { task } = await loadTaskWithFreshRunHolder()
+      pageOf([1])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => {
+        vi.setSystemTime(TICK + 40_000)
+        return { followUpAt: null }
+      }))
+      await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRunTask).not.toHaveBeenCalled()
+    })
+
+    it('holds a follow-up\'s wake-up back until the catch-up run it was released with has settled', async () => {
+      // R16 of the !298 fourth review: the catch-up's callback must answer
+      // the woken run's promise too, or the two start runs at once (R10).
+      let settleWoken!: () => void
+      mockRunTask.mockImplementation(() => new Promise((resolve) => {
+        settleWoken = () => resolve({ result: {} })
+      }))
+      const { task } = await loadTaskWithFreshRunHolder()
+      await runEmptyBatch(task)
+      vi.setSystemTime(TICK + 25_000)
+      wokenPageOf([3])
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => {
+        vi.setSystemTime(TICK + 31_000)
+        return { followUpAt: null }
+      }))
+      // Its catch-up is armed, not fired: the timers have not moved.
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisIds: [3] }, context: {} })
+      // A page request's run whose sync schedules a follow-up due at once.
+      const { mockClient } = createMockSupabaseForTask({
+        singleResult: { data: { id: 4, owner_id: 'owner-4' }, error: null },
+      })
+      mockCreateServiceRoleSupabaseClient.mockReturnValueOnce(Effect.succeed(mockClient))
+      mockUseSyncGalaxyLayer.mockReturnValueOnce(mockGalaxyLayer)
+      mockSyncAnalysisEffect.mockImplementationOnce(() => Effect.sync(() => ({ followUpAt: Date.now() })))
+      await task.run({ name: 'galaxy:sync-analyses', payload: { analysisId: 4 }, context: {} })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockRunTask).toHaveBeenCalledOnce()
+      expect(mockRunTask).toHaveBeenCalledWith('galaxy:sync-analyses', { payload: { analysisIds: [] } })
+
+      settleWoken()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mockRunTask).toHaveBeenCalledTimes(2)
     })
 
     it('takes the batch up when no batch has started since the server did', async () => {
