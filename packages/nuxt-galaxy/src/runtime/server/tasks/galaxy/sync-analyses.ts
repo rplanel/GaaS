@@ -3,13 +3,13 @@ import type { Layer } from 'effect'
 import { useRuntimeConfig } from '#imports'
 import { Effect } from 'effect'
 import { createRequestLogger } from 'evlog'
-import { defineTask } from 'nitropack/runtime/task'
+import { defineTask, runTask } from 'nitropack/runtime/task'
 import { runTaskEffect } from '../../utils/evlog-effect'
 import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
 import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
-import { registerTaskRun } from '../../utils/taskRunRegistry'
+import { registerTaskRun, scheduleTaskWake } from '../../utils/taskRunRegistry'
 
 // Sync trace fields: see docs/LOGGING-SPEC.md ## Sync trace field allowlist
 
@@ -24,6 +24,55 @@ interface SyncTaskResult {
   failed: number
   skipped: number
   errors: { analysisId: number | null, message: string }[]
+}
+
+/**
+ * The instant up to which the batch has run for every tick of the schedule,
+ * in epoch milliseconds, or null before the first batch run (#308). Nitro
+ * folds a tick that fires while a run is in flight into that run and drops
+ * it. A batch run is the batch such a tick would have run, so it covers
+ * every tick up to its end (R18 of the !298 fifth review): a run that takes
+ * the batch up sets this to its start, and to its end once it answers its
+ * result. One that crashes or is interrupted keeps its start: it may not
+ * have reached the analyses a tick folded into it would have synced. A tick
+ * folded into a woken run narrowed to its follow-ups ran no batch, so a
+ * woken run takes the batch up, and a chain's last one wakes a catch-up,
+ * when the schedule has fallen due since this instant.
+ */
+let batchCoveredUntil: number | null = null
+
+/**
+ * When the schedule last fell due at or before `now`, in epoch
+ * milliseconds. The schedule in `src/module.ts`, every 30 s, fires on
+ * the :00 and :30 of every minute, the grid of `SYNC_BACKOFF_BASE_MS`, so a
+ * batch that covers the ticks only up to before this instant is one tick
+ * behind it, whenever its run started: a batch this task starts to make up
+ * a tick starts off that grid, and the next tick then comes less than a
+ * tick after it (R14 of the !298 fourth review).
+ */
+function lastTickAt(now: number): number {
+  return Math.floor(now / SYNC_BACKOFF_BASE_MS) * SYNC_BACKOFF_BASE_MS
+}
+
+/** Whether the schedule has fallen due since the batch last covered it. */
+function batchOverdueAt(now: number): boolean {
+  return batchCoveredUntil === null || batchCoveredUntil < lastTickAt(now)
+}
+
+/**
+ * The analyses a completion follow-up's wake-up names (#308), or null when
+ * the payload names none. A payload is untyped, so anything but a positive
+ * integer is dropped, and a list that names nothing names no follow-up: it
+ * never widens to the whole batch on its own.
+ */
+function followUpIdsOf(payload: unknown): number[] | null {
+  const ids = (payload as { analysisIds?: unknown } | undefined)?.analysisIds
+  if (ids === undefined) {
+    return null
+  }
+  return Array.isArray(ids)
+    ? ids.filter((id): id is number => Number.isInteger(id) && id > 0)
+    : []
 }
 
 export default defineTask({
@@ -93,6 +142,20 @@ export default defineTask({
     // The run's counters, hoisted out of the effect so an interrupted run
     // can still emit the counts so far (#238).
     const counts: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [] }
+    // The latest completion follow-up this run's syncs scheduled (#308),
+    // in epoch milliseconds: the run wakes the task once, when it is due,
+    // so every follow-up of the run is due by then. The wake-up syncs the
+    // analyses that scheduled one and the stored requests, so a follow-up
+    // chain brings the other running analyses forward only to make up a
+    // tick Nitro folded into it.
+    let lastFollowUpAt: number | null = null
+    const followUpAnalysisIds = new Set<number>()
+    // Whether this is a woken run narrowed to its follow-ups and the stored
+    // requests, which a tick Nitro folds into it would not run as a batch.
+    let narrowed = false
+    // Whether this run takes the batch up, and so covers the ticks folded
+    // into it once it answers its result.
+    let tookBatchUp = false
 
     // The run registers with the shutdown holder, so the Nitro close can
     // interrupt it (#238). One that registers once the server is closing
@@ -148,7 +211,15 @@ export default defineTask({
               error instanceof SyncLockHeld
                 ? { status: 'skipped', message: null }
                 : { status: 'failed', message: error?.message ?? String(error) },
-            onSuccess: () => ({ status: 'synced' as const, message: null }),
+            onSuccess: ({ followUpAt }) => {
+              if (followUpAt !== null) {
+                followUpAnalysisIds.add(analysisId)
+                if (lastFollowUpAt === null || followUpAt > lastFollowUpAt) {
+                  lastFollowUpAt = followUpAt
+                }
+              }
+              return { status: 'synced' as const, message: null }
+            },
           }),
           // A crash in one analysis — a defect, not a typed failure — is
           // that analysis's failure, not the run's (R2 of the !255 first
@@ -188,6 +259,33 @@ export default defineTask({
         return { ...counts, errors: [...counts.errors] }
       }
 
+      // A wake-up names the analyses whose follow-ups it is for (#308): the
+      // run takes up those still due by their `next_sync_at`, and every
+      // analysis with a stored sync request, whose wake-up Nitro may have
+      // folded into this run. An analysis an intervening run has synced
+      // since holds a `null` there, or a later follow-up or backoff, so a
+      // stale wake-up syncs it no more. A woken run takes the batch up
+      // instead when the schedule has fallen due since the batch last
+      // covered it: a tick folded into a narrowed woken run is made up by
+      // the next one rather than lost (R9 of the !298 second review), and a
+      // tick folded into a batch run is not made up again (R18 of the fifth
+      // review). The batch takes the follow-ups up too, as due by their
+      // `next_sync_at`.
+      const batchStart = Date.now()
+      const followUpIds = followUpIdsOf(payload)
+      const batchOverdue = batchOverdueAt(batchStart)
+      const narrowTo = followUpIds !== null && !batchOverdue ? followUpIds : null
+      narrowed = narrowTo !== null
+      if (narrowTo === null) {
+        tookBatchUp = true
+        batchCoveredUntil = batchStart
+      }
+      if (followUpIds !== null) {
+        yield* Effect.logInfo(narrowTo === null
+          ? 'syncing completion follow-ups with the batch, the schedule fell due since the last batch'
+          : 'syncing completion follow-ups')
+      }
+
       // Keyset paging (#239): the filter's rows leave it as they are
       // synced, so an offset would start the next page past due analyses
       // it has not read yet, and they would wait for a later run. The
@@ -196,8 +294,9 @@ export default defineTask({
       let afterId = 0
       let rows: Array<{ id: number, owner_id: string }> = []
       do {
-        const page = yield* Effect.tryPromise(() =>
-          supabase
+        const page = yield* Effect.tryPromise(() => {
+          const now = new Date().toISOString()
+          const due = supabase
             .schema('galaxy')
             .from('analyses')
             .select('id, owner_id')
@@ -205,11 +304,18 @@ export default defineTask({
             // `is_sync`, `state` or `next_sync_at` say (#237), so
             // `sync_requested_at.not.is.null` heads both groups.
             .or('sync_requested_at.not.is.null,is_sync.eq.false,state.in.(new,requires_materialization,ready,scheduled,cancelling)')
-            .or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${new Date().toISOString()}`)
+          return (narrowTo === null
+            ? due.or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
+            // A follow-up is due by its `next_sync_at`: a `null` there is
+            // the schedule's, not the wake-up's. A stored request is due
+            // whatever the analysis.
+            : due.or(narrowTo.length === 0
+                ? 'sync_requested_at.not.is.null'
+                : `sync_requested_at.not.is.null,and(id.in.(${narrowTo.join(',')}),next_sync_at.lte.${now})`))
             .gt('id', afterId)
             .order('id', { ascending: true })
-            .limit(pageSize),
-        )
+            .limit(pageSize)
+        })
         yield* Effect.logDebug('page query', {
           afterId,
           pageSize,
@@ -247,6 +353,14 @@ export default defineTask({
 
     try {
       const result = await runTaskEffect(taskLog, runEffect, { signal: controller.signal })
+
+      // A batch run that answered its result covers every tick folded into
+      // it (R18 of the !298 fifth review). Its effect folds its own
+      // failures, a page query's included, into that result; only a crash
+      // or the shutdown's interruption skips this, leaving its start.
+      if (tookBatchUp) {
+        batchCoveredUntil = Date.now()
+      }
 
       const durationMs = Date.now() - start
       taskLog.emit({
@@ -294,6 +408,37 @@ export default defineTask({
       throw error
     }
     finally {
+      // The follow-ups this run scheduled are written to their rows'
+      // `next_sync_at`, so the next tick takes them up whatever happens to
+      // the wake-up: it only brings them forward (#308). It wakes a run for
+      // those analyses, which takes them up if still due; the wake-up waits
+      // for the runs in flight first, since Nitro would fold it into one
+      // and drop its payload, and the registry holds the next wake-up back
+      // until the run this one starts has settled. A tick that starts in
+      // between can still take the wake-up's place: its batch takes the
+      // follow-ups up as due anyway.
+      if (lastFollowUpAt !== null) {
+        const analysisIds = [...followUpAnalysisIds]
+        // A woken run that crashes or is interrupted rejects here, and has
+        // already emitted its own event saying so.
+        scheduleTaskWake(Math.max(0, lastFollowUpAt - Date.now()), () =>
+          runTask('galaxy:sync-analyses', { payload: { analysisIds } }).catch(() => {}))
+      }
+      // A narrowed run that schedules no follow-up ends its chain, so no
+      // later woken run would make up a tick Nitro folded into it (R14 of
+      // the !298 third review). When the schedule has fallen due since the
+      // batch last covered it, by its end, that tick ran no batch, so it
+      // wakes the task at once, naming no analysis: that run takes the
+      // batch up while it is still overdue, and only the stored requests
+      // when a tick has started a batch in between. Only a narrowed run: a
+      // batch run that answered its result covers every tick up to its end
+      // (R15 of the fourth review, R18 of the fifth), and one that crashed
+      // or was interrupted leaves a folded tick to the next woken run or
+      // tick, as a crashed tick's run always has.
+      else if (narrowed && batchOverdueAt(Date.now())) {
+        scheduleTaskWake(0, () =>
+          runTask('galaxy:sync-analyses', { payload: { analysisIds: [] } }).catch(() => {}))
+      }
       // What the shutdown holder waited on (#238): settled in every exit,
       // so `interruptTaskRuns` never waits out its cap for this run.
       resolveCompletion()

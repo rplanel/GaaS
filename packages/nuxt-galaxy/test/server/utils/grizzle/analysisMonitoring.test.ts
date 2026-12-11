@@ -15,12 +15,45 @@ import {
   getTrend,
   getWorkflowUsage,
   GetWorkflowUsageError,
+  hasEveryJobFinished,
   insertAnalysisMonitoringEffect,
   nonTerminalJobStates,
   terminalJobStates,
   updateAnalysisMonitoringEffect,
 } from '../../../../src/runtime/server/utils/grizzle/analysisMonitoring'
 import { createMockDrizzle, createMockDrizzleResult, expectFailure, mockDrizzleSelectRejects } from '../../fixtures'
+
+describe('hasEveryJobFinished (#308)', () => {
+  function summary(states: Record<string, unknown>): InvocationJobsSummary {
+    return { id: 'inv', model: 'WorkflowInvocation', populated_state: 'new', states } as unknown as InvocationJobsSummary
+  }
+
+  it('answers true when at least one job exists and every one has finished', () => {
+    expect(hasEveryJobFinished(summary({ ok: 2, error: 1, skipped: 1, new: 0 }))).toBe(true)
+  })
+
+  it('answers false with no job yet', () => {
+    expect(hasEveryJobFinished(summary({}))).toBe(false)
+    expect(hasEveryJobFinished(summary({ ok: 0 }))).toBe(false)
+  })
+
+  it('answers false while a job has not finished', () => {
+    expect(hasEveryJobFinished(summary({ ok: 2, running: 1 }))).toBe(false)
+  })
+
+  it('answers false on an unknown state', () => {
+    expect(hasEveryJobFinished(summary({ ok: 2, bogus: 1 }))).toBe(false)
+  })
+
+  // R2 of the !298 first review: a malformed count reads as not finished.
+  it.each([
+    ['a negative count', { ok: 2, error: -1 }],
+    ['a fractional count', { ok: 1.5 }],
+    ['a non-numeric count', { ok: '2' }],
+  ])('answers false on %s', (_name, states) => {
+    expect(hasEveryJobFinished(summary(states))).toBe(false)
+  })
+})
 
 describe('insertAnalysisMonitoringEffect', () => {
   it('refuses an insert that returned no row', async () => {

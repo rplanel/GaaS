@@ -169,8 +169,9 @@ describe('the chart is wired', () => {
     expect(lifeOfAnAnalysisEdges.some(edge => edge.source === id || edge.target === id)).toBe(true)
   })
 
-  it('draws both sync triggers into the lock, and Realtime to the analysis page', () => {
+  it('draws the three sync triggers into the lock, and Realtime to the analysis page', () => {
     expect(edgesFrom('schedule', 'take-lock')).toHaveLength(1)
+    expect(edgesFrom('check-again', 'take-lock')).toHaveLength(1)
     expect(edgesFrom('sync-request', 'take-lock')).toHaveLength(1)
     expect(edgesFrom('page', 'sync-request')).toHaveLength(1)
     expect(edgesFrom('realtime', 'page')).toHaveLength(1)
@@ -282,8 +283,8 @@ describe('the sync task lane follows syncAnalysisEffect', () => {
     expect(syncSource).toMatch(/acquireSyncLock\(\s*[\s\S]*releaseSyncLock\(/)
   })
 
-  it('draws them left to right in that order, after its two triggers', () => {
-    const triggers = ['sync-request', 'schedule']
+  it('draws them left to right in that order, after its three triggers', () => {
+    const triggers = ['sync-request', 'schedule', 'check-again']
     const steps = lane('sync').filter(node => !triggers.includes(node.id))
     expect(steps.map(node => node.id)).toEqual([...SYNC_STEPS.map(step => step.id), 'release-lock'])
     for (const trigger of triggers) {
