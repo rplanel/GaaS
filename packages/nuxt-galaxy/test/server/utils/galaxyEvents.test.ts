@@ -1,8 +1,8 @@
 import type { GalaxyEventStreamItem } from 'blendtype'
-import { GalaxyEventStreamError } from 'blendtype'
+import { GalaxyEventStreamError, GalaxyFetch } from 'blendtype'
 import { Effect, Fiber, Logger, References, Stream } from 'effect'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSyncWaker, followGalaxyEvents } from '../../../src/runtime/server/utils/galaxyEvents'
+import { createSyncWaker, followGalaxyEvents, galaxyOffersEvents } from '../../../src/runtime/server/utils/galaxyEvents'
 import { GalaxyEventsState } from '../../../src/runtime/server/utils/galaxyEventsState'
 
 /** One line an effect logged, with its level and annotations. */
@@ -341,6 +341,47 @@ describe('followGalaxyEvents', () => {
       level: 'Info',
       message: 'galaxy events disconnected',
       annotations: expect.objectContaining({ reason: 'the server is closing' }),
+    }))
+  })
+})
+
+describe('galaxyOffersEvents', () => {
+  /** `galaxyOffersEvents` against a Galaxy whose configuration read answers `answer`. */
+  function offeredBy(answer: () => Promise<unknown>) {
+    return galaxyOffersEvents.pipe(Effect.provideService(GalaxyFetch, (async () => answer()) as never))
+  }
+
+  it('reads the events as offered only when the configuration says enable_sse_updates: true', async () => {
+    expect(await Effect.runPromise(offeredBy(async () => ({ enable_sse_updates: true })))).toBe(true)
+    expect(await Effect.runPromise(offeredBy(async () => ({ enable_sse_updates: false })))).toBe(false)
+  })
+
+  it('reads a configuration with no enable_sse_updates key, as a Galaxy before 26.1 answers, as not offered (R2)', async () => {
+    expect(await Effect.runPromise(offeredBy(async () => ({ version_major: '24.1' })))).toBe(false)
+  })
+
+  it('logs the reason Galaxy\'s configuration could not be read, not Effect\'s (R1)', async () => {
+    const state = new GalaxyEventsState()
+    const { requestSync } = fakeRequestSync({})
+    const { lines, run } = runLogged(followGalaxyEvents({
+      offered: offeredBy(async () => {
+        throw new Error('connect ECONNREFUSED 127.0.0.1:9000')
+      }),
+      events: Stream.make(ready),
+      requestSync,
+      wake: vi.fn(),
+      state,
+    }))
+
+    await Effect.runPromise(run)
+
+    expect(state.take().galaxyEvents).toBe('off')
+    expect(lines).toContainEqual(expect.objectContaining({
+      level: 'Warn',
+      message: 'galaxy events off',
+      annotations: expect.objectContaining({
+        reason: 'Galaxy\'s configuration could not be read: connect ECONNREFUSED 127.0.0.1:9000',
+      }),
     }))
   })
 })

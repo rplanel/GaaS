@@ -55,7 +55,12 @@ export function createSyncWaker(options: {
  */
 export const galaxyOffersEvents: Effect.Effect<boolean, unknown, GalaxyFetch> = Effect.gen(function* () {
   const fetchApi = yield* GalaxyFetch
-  const configuration = yield* Effect.tryPromise(signal => fetchApi<unknown>('api/configuration', { method: 'GET', signal }))
+  // Keeps the failure itself, so the reason logged is Galaxy's (refused,
+  // unreachable, 401…), not Effect's generic message (R1 of !301).
+  const configuration = yield* Effect.tryPromise({
+    try: signal => fetchApi<unknown>('api/configuration', { method: 'GET', signal }),
+    catch: error => error,
+  })
   return Predicate.hasProperty(configuration, 'enable_sse_updates') && configuration.enable_sse_updates === true
 })
 
