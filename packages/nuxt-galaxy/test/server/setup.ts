@@ -92,6 +92,7 @@ vi.mock('#imports', () => ({
         callTimeoutSeconds: 60,
         analysisTimeoutSeconds: 300,
         backoffMaxSeconds: 600,
+        safetyNetSeconds: 300,
       },
     },
   })),

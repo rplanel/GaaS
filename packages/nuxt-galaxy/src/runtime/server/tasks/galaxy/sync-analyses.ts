@@ -8,7 +8,7 @@ import { runTaskEffect } from '../../utils/evlog-effect'
 import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { galaxyEventsState } from '../../utils/galaxyEventsState'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
-import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
+import { SYNC_BACKOFF_BASE_MS, SYNC_SAFETY_NET_MAX_SECONDS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
 import { UNFINISHED_INVOCATION_STATES } from '../../utils/grizzle/sync/unfinished'
 import { registerTaskRun, scheduleTaskWake } from '../../utils/taskRunRegistry'
@@ -135,6 +135,23 @@ export default defineTask({
       const message = `Refusing to run: syncBackoffMaxSeconds (${syncConfig.backoffMaxSeconds}s) must be finite and at least one tick of the sync schedule (${SYNC_BACKOFF_BASE_MS / 1000}s)`
       taskLog.error(message, {
         backoffMaxSeconds: syncConfig.backoffMaxSeconds,
+      })
+      const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
+      taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
+      return { result }
+    }
+
+    // Setup also refused a safety net outside one tick to one day, but the
+    // same override can bring one back (#311): a value that is not a
+    // number, or one so long that now plus it leaves `Date`'s range, would
+    // make every successful sync's own `toISOString` throw while events
+    // flow, so each would fail and back off, and one below the tick slows
+    // nothing. The run refuses to start instead, as for the backoff cap.
+    // A comparison with `NaN` is false, so a value like `'5m'` is refused.
+    if (!(syncConfig.safetyNetSeconds * 1000 >= SYNC_BACKOFF_BASE_MS && syncConfig.safetyNetSeconds <= SYNC_SAFETY_NET_MAX_SECONDS)) {
+      const message = `Refusing to run: syncSafetyNetSeconds (${syncConfig.safetyNetSeconds}s) must be between one tick of the sync schedule (${SYNC_BACKOFF_BASE_MS / 1000}s) and one day (${SYNC_SAFETY_NET_MAX_SECONDS}s)`
+      taskLog.error(message, {
+        safetyNetSeconds: syncConfig.safetyNetSeconds,
       })
       const result: SyncTaskResult = { synced: 0, failed: 0, skipped: 0, errors: [{ analysisId: null, message }] }
       taskLog.emit({ status: 500, ...result, durationMs: Date.now() - start, ...galaxyEventsState.take() })
@@ -306,8 +323,17 @@ export default defineTask({
             // `is_sync`, `state` or `next_sync_at` say (#237), so
             // `sync_requested_at.not.is.null` heads both groups.
             .or(`sync_requested_at.not.is.null,is_sync.eq.false,state.in.(${UNFINISHED_INVOCATION_STATES.join(',')})`)
+          // While Galaxy events are not connected, an analysis whose last
+          // sync succeeded is due at every tick, as before events (#311,
+          // ADR 0012): one synced while they flowed waits out the safety
+          // net, and a drop or a restart brings it back at once. A backoff
+          // always counts a failed attempt, so `sync_attempts.eq.0` takes
+          // up no failing analysis; it also takes a pending completion
+          // follow-up up at the tick, which only brings it forward.
+          const eventsConnected = galaxyEventsState.status === 'connected'
+          const batchDue = `sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}${eventsConnected ? '' : ',sync_attempts.eq.0'}`
           return (narrowTo === null
-            ? due.or(`sync_requested_at.not.is.null,next_sync_at.is.null,next_sync_at.lte.${now}`)
+            ? due.or(batchDue)
             // A follow-up is due by its `next_sync_at`: a `null` there is
             // the schedule's, not the wake-up's. A stored request is due
             // whatever the analysis.

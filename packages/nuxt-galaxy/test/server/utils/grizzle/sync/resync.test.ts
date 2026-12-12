@@ -23,6 +23,7 @@ const syncConfig = {
   concurrency: 4,
   analysisTimeoutSeconds: 300,
   backoffMaxSeconds: 600,
+  safetyNetSeconds: 300,
 }
 
 const analysisRow = {

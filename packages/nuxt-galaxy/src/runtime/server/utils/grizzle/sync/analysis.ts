@@ -3,6 +3,7 @@ import type { Layer } from 'effect'
 import type { Database } from '../../../../types/database'
 import * as bt from 'blendtype'
 import { Cause, Clock, Data, Duration, Effect } from 'effect'
+import { galaxyEventsState } from '../../galaxyEventsState'
 import { buildMonitoringUpdatePayload, deriveInvocationOutcomeFromJobsSummary, hasEveryJobFinished, isInvocationTerminalState } from '../analysisMonitoring'
 import { syncInputDatasetsEffect } from './input'
 import { selectRecordedJobsEffect, syncJobEffect, unchangedRecordedJob } from './job'
@@ -22,6 +23,14 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
  * backoff shorter than the tick delays nothing.
  */
 export const SYNC_BACKOFF_BASE_MS = 30_000
+
+/**
+ * The longest safety net the task accepts (#311): one day. Setup in
+ * `src/module.ts` refuses the same bound, written there as `86_400`: change
+ * them together. A longer net is no net, and one long enough would put
+ * `next_sync_at` out of `Date`'s range.
+ */
+export const SYNC_SAFETY_NET_MAX_SECONDS = 86_400
 
 /**
  * How long after a sync its completion follow-up is due (#308, ADR 0012).
@@ -59,6 +68,13 @@ export interface SyncConfig {
    * unless finite and at least one tick of the schedule.
    */
   backoffMaxSeconds: number
+  /**
+   * How long after a successful sync an unfinished analysis is next read by
+   * the schedule while Galaxy events flow, in seconds (#311, ADR 0012):
+   * refused by setup, and by the task at runtime, unless finite and at
+   * least one tick of the schedule.
+   */
+  safetyNetSeconds: number
 }
 
 function getErrorMessage(error: unknown): string {
@@ -567,6 +583,18 @@ export function syncAnalysisEffect(
       }
     }
 
+    // While Galaxy events flow, an event or the follow-up brings an
+    // unfinished analysis's next sync forward, so the schedule reads it
+    // again only after the safety net (#311, ADR 0012). Read as the attempt
+    // writes: a connection that drops later is the task's to catch, which
+    // takes such an analysis up at the next tick while events are not
+    // connected.
+    const nextSyncAt = followUpAt !== null
+      ? followUpAt
+      : !isTerminal && galaxyEventsState.status === 'connected'
+          ? (yield* Clock.currentTimeMillis) + syncConfig.safetyNetSeconds * 1000
+          : null
+
     const stderr
       = isTerminal && effectiveState === 'failed'
         ? yield* getAnalysisStderrEffect(supabase, analysisId, ownerId)
@@ -585,8 +613,9 @@ export function syncAnalysisEffect(
             sync_attempts: 0,
             last_sync_error_at: null,
             // A failure later in this attempt overwrites it with the
-            // backoff, which a follow-up never shortens.
-            next_sync_at: followUpAt === null ? null : new Date(followUpAt).toISOString(),
+            // backoff, which neither a follow-up nor the safety net
+            // shortens.
+            next_sync_at: nextSyncAt === null ? null : new Date(nextSyncAt).toISOString(),
           })
           .eq('id', analysisId),
       catch: error =>

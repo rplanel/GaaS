@@ -188,6 +188,22 @@ export interface ModuleOptions {
   syncBackoffMaxSeconds?: number
 
   /**
+   * The safety net, in seconds (#311, ADR 0012): while the server's
+   * **Galaxy events** connection is up, an unfinished analysis whose sync
+   * succeeded is next read by the schedule this long after, rather than at
+   * every 30 s tick. Events, the Sync requests each connect makes and the
+   * completion follow-up bring it in sooner. When the connection is down,
+   * off or not offered by Galaxy, the schedule reads every unfinished
+   * analysis at every tick, as before events, and a drop brings the
+   * analyses waiting on the safety net back at the next tick. A failing
+   * analysis keeps its backoff either way. Must be finite and at least one
+   * tick, refused by setup otherwise.
+   * @default 300
+   * @type number
+   */
+  syncSafetyNetSeconds?: number
+
+  /**
    * Whether the sync is woken by **Galaxy events** (#309, ADR 0012). When
    * on, and Galaxy's `GET /api/configuration` reports
    * `enable_sse_updates: true` (Galaxy 26.1 and later), the server holds
@@ -260,6 +276,7 @@ export default defineNuxtModule<ModuleOptions>({
     syncCallTimeoutSeconds: 60,
     syncAnalysisTimeoutSeconds: 300,
     syncBackoffMaxSeconds: 600,
+    syncSafetyNetSeconds: 300,
     galaxyEvents: true,
   },
 
@@ -274,6 +291,7 @@ export default defineNuxtModule<ModuleOptions>({
     const syncCallTimeoutSeconds = moduleOptions.syncCallTimeoutSeconds ?? 60
     const syncAnalysisTimeoutSeconds = moduleOptions.syncAnalysisTimeoutSeconds ?? 300
     const syncBackoffMaxSeconds = moduleOptions.syncBackoffMaxSeconds ?? 600
+    const syncSafetyNetSeconds = moduleOptions.syncSafetyNetSeconds ?? 300
 
     if (!(syncBatchSize > 0))
       throw new Error('syncBatchSize must be positive')
@@ -306,6 +324,14 @@ export default defineNuxtModule<ModuleOptions>({
     // change them together.
     if (!(Number.isFinite(syncBackoffMaxSeconds) && syncBackoffMaxSeconds >= 30))
       throw new Error('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule (30 s)')
+    // A safety net shorter than the tick slows nothing. One that is not a
+    // number, or so long that now plus it leaves `Date`'s range (1e13 s
+    // does), makes a successful sync's own write throw while events flow,
+    // so every connected sync would fail and back off (#311). A day is far
+    // past any useful net and well inside the range; the task names it
+    // `SYNC_SAFETY_NET_MAX_SECONDS`. The same 30 as above.
+    if (!(syncSafetyNetSeconds >= 30 && syncSafetyNetSeconds <= 86_400))
+      throw new Error('syncSafetyNetSeconds must be between one tick of the sync schedule (30 s) and one day (86400 s)')
 
     const _resolvedLogs = logOptions.resolveLogOptions(nuxt.options.dev, moduleOptions.logs)
 
@@ -366,6 +392,7 @@ export default defineNuxtModule<ModuleOptions>({
           callTimeoutSeconds: syncCallTimeoutSeconds,
           analysisTimeoutSeconds: syncAnalysisTimeoutSeconds,
           backoffMaxSeconds: syncBackoffMaxSeconds,
+          safetyNetSeconds: syncSafetyNetSeconds,
         },
         events: { enabled: moduleOptions.galaxyEvents ?? true },
       },
@@ -631,6 +658,7 @@ declare module '@nuxt/schema' {
         callTimeoutSeconds: number
         analysisTimeoutSeconds: number
         backoffMaxSeconds: number
+        safetyNetSeconds: number
       }
       events: {
         enabled: boolean

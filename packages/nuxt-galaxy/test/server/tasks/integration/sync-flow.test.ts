@@ -1,6 +1,7 @@
 import type * as bt from 'blendtype'
 import { Effect } from 'effect'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { galaxyEventsState } from '../../../../src/runtime/server/utils/galaxyEventsState'
 import { uploadStreamToStorage } from '../../../../src/runtime/server/utils/grizzle/supabase.js'
 import { create503GalaxyLayer, createRecordingRoutedGalaxyLayer, createRoutedGalaxyLayer, createStatefulSupabase } from '../../fixtures'
 
@@ -689,15 +690,16 @@ describe('sync-flow integration', () => {
       next_sync_at: '2999-01-01T00:00:00.000Z',
       sync_requested_at: '2999-06-01T00:00:00.000Z',
     }
-    // Unsynchronized by state, but waiting out its backoff: not due, with
-    // or without a request.
+    // Unsynchronized by state, but waiting out its backoff, which counts
+    // the failed attempt that saved it: not due, with or without a request,
+    // whatever Galaxy events do (#311).
     const backedOffControl = {
       id: 3,
       state: 'scheduled',
       galaxy_id: galaxyInvocationId,
       history_id: 10,
       owner_id: ownerId,
-      sync_attempts: 0,
+      sync_attempts: 1,
       is_sync: false,
       next_sync_at: '2999-01-01T00:00:00.000Z',
       sync_requested_at: null,
@@ -797,6 +799,76 @@ describe('sync-flow integration', () => {
       [4, 'completed', true],
       [5, 'completed', true],
     ])
+  })
+
+  describe('the safety net while Galaxy events flow (#311)', () => {
+    const ownerId = 'owner-uuid-1'
+    const galaxyInvocationId = 'galaxy-invocation-1'
+
+    // Synced while events were connected: its last sync succeeded, so it
+    // waits out the safety net, not a backoff.
+    const waitingOnSafetyNet = {
+      id: 1,
+      state: 'scheduled',
+      galaxy_id: galaxyInvocationId,
+      history_id: 10,
+      owner_id: ownerId,
+      sync_attempts: 0,
+      is_sync: false,
+      next_sync_at: '2999-01-01T00:00:00.000Z',
+      sync_requested_at: null,
+    }
+    // Failing: it waits out its backoff whatever events do.
+    const backingOff = { ...waitingOnSafetyNet, id: 2, sync_attempts: 2 }
+
+    async function runBatch() {
+      const { supabase, rows } = createStatefulSupabase(createSyncWorld([
+        { ...waitingOnSafetyNet },
+        { ...backingOff },
+      ]))
+      const completedInvocation: bt.GalaxyInvocation = {
+        model_class: 'WorkflowInvocation',
+        id: galaxyInvocationId,
+        state: 'completed',
+        update_time: '2024-01-01T00:00:00.000Z',
+        create_time: '2024-01-01T00:00:00.000Z',
+        workflow_id: 'galaxy-workflow-1',
+        history_id: 'galaxy-history-1',
+        uuid: 'invocation-uuid-1',
+        steps: [],
+      }
+      mockCreateServiceRoleSupabaseClient.mockReturnValue(Effect.succeed(supabase))
+      mockUseSyncGalaxyLayer.mockReturnValue(createRoutedGalaxyLayer({
+        [`api/invocations/${galaxyInvocationId}`]: completedInvocation,
+      }))
+      const task = await loadTask()
+      const result = await task.run({ name: 'galaxy:sync-analyses', payload: {}, context: {} })
+      return { result: result.result, rows }
+    }
+
+    afterEach(() => {
+      galaxyEventsState.status = 'off'
+    })
+
+    it('leaves an analysis waiting on the safety net while events are connected', async () => {
+      galaxyEventsState.status = 'connected'
+
+      const { result } = await runBatch()
+
+      expect(result).toEqual({ synced: 0, failed: 0, skipped: 0, errors: [] })
+    })
+
+    it.each(['down', 'off'] as const)('takes an analysis waiting on the safety net up at the next tick while events are %s, and never a backed-off one', async (status) => {
+      galaxyEventsState.status = status
+
+      const { result, rows } = await runBatch()
+
+      expect(result).toEqual({ synced: 1, failed: 0, skipped: 0, errors: [] })
+      expect(rows('analyses').map(row => [row.id, row.state])).toEqual([
+        [1, 'completed'],
+        [2, 'scheduled'],
+      ])
+    })
   })
 
   it('takes an ended analysis up again after its backoff when its subworkflow invocation answered a maintenance page (#260)', async () => {

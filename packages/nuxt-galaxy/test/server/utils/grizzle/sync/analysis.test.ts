@@ -3,7 +3,8 @@ import type { Database } from '../../../../../src/runtime/types/database'
 import * as bt from 'blendtype'
 import { Cause, Effect, Exit, Fiber, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { galaxyEventsState } from '../../../../../src/runtime/server/utils/galaxyEventsState'
 import { syncInputDatasetsEffect, SyncInputError } from '../../../../../src/runtime/server/utils/grizzle/sync/input'
 import { syncJobEffect, SyncJobError } from '../../../../../src/runtime/server/utils/grizzle/sync/job'
 import {
@@ -177,6 +178,7 @@ const defaultSyncConfig = {
   concurrency: 4,
   analysisTimeoutSeconds: 300,
   backoffMaxSeconds: 600,
+  safetyNetSeconds: 300,
 }
 
 function createRetryingGalaxyLayer(responses: (bt.GalaxyInvocation | Error)[]) {
@@ -2133,6 +2135,140 @@ describe('syncAnalysisEffect', () => {
       // The third failure: one 30 s tick doubled twice.
       const nextSyncAt = new Date(lastSyncStateWrite.next_sync_at as string).getTime()
       expect(nextSyncAt).toBeGreaterThanOrEqual(before + 120_000)
+    })
+  })
+
+  describe('the safety net while Galaxy events flow (#311)', () => {
+    // While the server's Galaxy events connection is up, an event or the
+    // follow-up brings an unfinished analysis's sync forward, so the
+    // schedule reads it again only after the safety net (ADR 0012).
+    const readyInvocation: bt.GalaxyInvocation = { ...scheduledInvocation, state: 'ready' }
+
+    function summary(states: Record<string, number>, populatedState = 'new'): bt.InvocationJobsSummary {
+      return {
+        model: 'WorkflowInvocation',
+        id: galaxyInvocationId,
+        states,
+        populated_state: populatedState,
+      } as bt.InvocationJobsSummary
+    }
+
+    function layerFor(invocation: bt.GalaxyInvocation, jobsSummary: bt.InvocationJobsSummary) {
+      return createRoutedGalaxyLayer({
+        [`api/invocations/${galaxyInvocationId}/jobs_summary`]: jobsSummary,
+        [`api/invocations/${galaxyInvocationId}`]: invocation,
+      })
+    }
+
+    function stateWrite(calls: RecordedCalls): Record<string, unknown> {
+      const write = callsTo(calls, 'update').find(call =>
+        Object.prototype.hasOwnProperty.call(call[0] as object, 'invocation'),
+      )
+      if (!write)
+        throw new Error('the attempt wrote no state')
+      return write[0] as Record<string, unknown>
+    }
+
+    const now = Date.UTC(2030, 0, 1)
+
+    function syncAt(invocation: bt.GalaxyInvocation, jobsSummary: bt.InvocationJobsSummary, supabase: ReturnType<typeof createMockSupabase>) {
+      return Effect.runPromise(Effect.gen(function* () {
+        yield* TestClock.setTime(now)
+        return yield* syncAnalysisEffect(
+          analysisId,
+          ownerId,
+          supabase,
+          layerFor(invocation, jobsSummary),
+          { ...defaultSyncConfig, safetyNetSeconds: 300 },
+        )
+      }).pipe(Effect.provide(TestClock.layer())))
+    }
+
+    afterEach(() => {
+      galaxyEventsState.status = 'off'
+    })
+
+    it('reads an unfinished analysis again after the safety net while events are connected', async () => {
+      galaxyEventsState.status = 'connected'
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+
+      const result = await syncAt(readyInvocation, summary({ ok: 1, running: 1 }), supabase)
+
+      expect(stateWrite(supabase.__calls)).toMatchObject({ state: 'ready', sync_attempts: 0 })
+      expect(stateWrite(supabase.__calls).next_sync_at).toBe(new Date(now + 300_000).toISOString())
+      // Not a follow-up: the task arms no wake-up for it.
+      expect(result).toEqual({ followUpAt: null })
+    })
+
+    it.each(['down', 'off'] as const)('leaves an unfinished analysis to the next tick while events are %s', async (status) => {
+      galaxyEventsState.status = status
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+
+      const result = await syncAt(readyInvocation, summary({ ok: 1, running: 1 }), supabase)
+
+      expect(stateWrite(supabase.__calls).next_sync_at).toBeNull()
+      expect(result).toEqual({ followUpAt: null })
+    })
+
+    it('keeps the 5 s follow-up while events are connected', async () => {
+      galaxyEventsState.status = 'connected'
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+
+      const result = await syncAt(readyInvocation, summary({ ok: 2 }), supabase)
+
+      expect(stateWrite(supabase.__calls).next_sync_at).toBe(new Date(now + 5000).toISOString())
+      expect(result).toEqual({ followUpAt: now + 5000 })
+    })
+
+    it('schedules nothing for an analysis that has ended while events are connected', async () => {
+      galaxyEventsState.status = 'connected'
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+
+      await syncAt(scheduledInvocation, summary({ ok: 1 }, 'ok'), supabase)
+
+      expect(stateWrite(supabase.__calls)).toMatchObject({ state: 'completed', next_sync_at: null })
+    })
+
+    it('leaves an analysis that fails after its state write its backoff, not the safety net', async () => {
+      galaxyEventsState.status = 'connected'
+      vi.mocked(syncOutputDatasetEffect).mockReturnValue(
+        Effect.fail(new SyncAnalysisError({ message: 'storage refused the output' })) as never,
+      )
+      const supabase = createMockSupabase({
+        analysisSelectResult: { data: baseAnalysisRow, error: null },
+      })
+      const withOutput: bt.GalaxyInvocation = {
+        ...readyInvocation,
+        steps: [step({ jobs: [job('galaxy-job-1')] })],
+        outputs: { out: { id: 'galaxy-dataset-1', src: 'hda', label: 'out', workflow_step_id: 'ws-1' } },
+      }
+      const before = Date.now()
+
+      const exit = await Effect.runPromise(syncAnalysisEffect(
+        analysisId,
+        ownerId,
+        supabase,
+        layerFor(withOutput, summary({ ok: 1, running: 1 })),
+        { ...defaultSyncConfig, safetyNetSeconds: 300 },
+      ).pipe(Effect.exit))
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      const updates = callsTo(supabase.__calls, 'update').map(call => call[0] as Record<string, unknown>)
+      const lastSyncStateWrite = updates.filter(payload => 'next_sync_at' in payload).at(-1)!
+      // The first failure: one 30 s tick, and a failed attempt counted, so
+      // the batch's `sync_attempts.eq.0` never takes it up early.
+      expect(lastSyncStateWrite.sync_attempts).toBe(1)
+      const nextSyncAt = new Date(lastSyncStateWrite.next_sync_at as string).getTime()
+      expect(nextSyncAt).toBeGreaterThanOrEqual(before + 30_000)
+      expect(nextSyncAt).toBeLessThan(before + 300_000)
     })
   })
 

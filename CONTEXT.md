@@ -108,6 +108,10 @@ _Avoid_: Sync state, queued sync, pending sync
 A message Galaxy pushes to GaaS when something of an analysis changed in Galaxy, such as a job starting or finishing or a dataset being written. It names what changed, not how, so GaaS answers it with a **Sync request** for that analysis and reads the change through the sync. Galaxy sends them only when its admin has turned them on, and does not resend one GaaS missed while disconnected; Galaxy 26.1 does not announce an invocation finishing, so the sync checks again on its own shortly after the last job ends.
 _Avoid_: Notification (a Galaxy notification is a message for a user), SSE, push, webhook
 
+**Safety net**:
+The slower schedule a **Sync** keeps while **Galaxy events** flow: after a successful sync of an analysis not yet finished, the next scheduled one comes `syncSafetyNetSeconds` later (5 min by default) instead of at the next 30 s tick, since events wake the sync for each change. It is there only to catch an event that was lost. It never replaces a failing sync's backoff or the check made shortly after the last job ends, and when the events connection drops, analyses waiting on it go back to the 30 s schedule (ADR 0012).
+_Avoid_: Fallback poll, slow poll, heartbeat
+
 **Parameter**:
 A value a step takes, as against an input, which is a dataset it takes. A workflow's author fixes a parameter when they save the workflow, and an analysis may submit its own value for any of them; for a parameter nobody supplies, Galaxy uses the tool's own default. A tool may declare a parameter *optional*, and the form says so beside its label. Being optional only excuses an empty string from the tool's own checks, so a parameter not declared optional is not marked required: whether an empty one is refused is up to those checks.
 _Avoid_: Setting, option, argument, field
