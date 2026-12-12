@@ -192,7 +192,7 @@ describe('runGalaxyEffect', () => {
 
     await runGalaxyEffect(event, effect)
     expect(requestLog.debug).toHaveBeenCalledWith('debug message', expect.any(Object))
-    // evlog 2.35.1's request logger has debug, so nothing detours through the
+    // evlog's request logger has debug (since 2.31.0), so nothing detours through the
     // global logger any more.
     expect(mockLog.debug).not.toHaveBeenCalled()
   })
