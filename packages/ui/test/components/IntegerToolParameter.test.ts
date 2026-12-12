@@ -419,6 +419,25 @@ describe('what an integer widget does with the tool\'s declared range', () => {
     }
   })
 
+  it('takes a tool declaring no value without a prop warning', async () => {
+    // Galaxy sends `value: null` for a number parameter with nothing to
+    // send (#273). No recording has an integer that declares none (ClipKIT's
+    // `gaps` is a float), so `n_perm` stands in with its value dropped. The
+    // props generated from blendtype's type must take it: Vue checks a
+    // prop's runtime type on mount and warns `Expected String … got Null`
+    // (!310 R2).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await mountSuspended(IntegerToolParameter, {
+        props: { ...nPerm, value: null, modelValue: '', variant: 'form' },
+      })
+      expect(propWarnings(warn)).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
   it('hands the box no bounds, so reka-ui has nothing to clamp to', async () => {
     // reka-ui reflects its bounds as `aria-valuemin`/`aria-valuemax` on the
     // box (`NumberFieldInput.js:103-104`); with none handed, neither is set.

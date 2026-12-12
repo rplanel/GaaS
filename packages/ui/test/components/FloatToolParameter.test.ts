@@ -2,6 +2,7 @@ import type { MockInstance } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
+import { declaredParameter, FIXTURES, loadFixture } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import FloatToolParameter from '../../app/components/galaxy/FloatToolParameter.vue'
 
 /** The `Invalid prop` warnings Vue printed through a spied `console.warn`. */
@@ -123,6 +124,24 @@ describe('what a float widget does with the tool\'s declared range', () => {
       const wrapper = await mountSuspended(FloatToolParameter, { props: { ...floatProps(saved), ...bounds } })
       const error = wrapper.find('[data-slot="error"]')
       expect(error.exists() ? error.text() : undefined).toBe(message)
+      expect(propWarnings(warn)).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('takes ClipKIT\'s `gaps`, which declares no value, without a prop warning', async () => {
+    // Galaxy sends `value: null` for a number parameter with nothing to
+    // send (#273), and `tool-availability` records it on ClipKIT's optional
+    // float `gaps` at 26.1. The props generated from blendtype's type must
+    // take it: Vue checks a prop's runtime type on mount and warns
+    // `Expected String … got Null` (!310 R2).
+    const gaps = declaredParameter(loadFixture(FIXTURES.toolAvailability), '2', 'gaps', 'float')
+    expect(gaps.value).toBeNull()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await mountSuspended(FloatToolParameter, { props: { ...gaps, modelValue: '', variant: 'form' } })
       expect(propWarnings(warn)).toEqual([])
     }
     finally {

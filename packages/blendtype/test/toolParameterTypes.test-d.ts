@@ -15,6 +15,8 @@
 import type {
   GalaxyDataCollectionToolParameter,
   GalaxyDataToolParameter,
+  GalaxyFloatToolParameter,
+  GalaxyIntegerToolParameter,
   GalaxyToolParameters,
 } from '../src/types/tool'
 
@@ -61,3 +63,13 @@ const _theRecordedParameter = {
   tag: null,
   options: { hda: [], hdca: [], dce: [] },
 } satisfies GalaxyDataCollectionToolParameter
+
+/**
+ * A number parameter's declared `value`, each kind on its own (#273): a
+ * string, or `null` when there is none to send, as ClipKIT's optional
+ * float `gaps` is recorded at 26.1. Pinned one kind at a time because the
+ * characterisation admit returns the union of both, so either kind's
+ * `| null` would hide the other's loss of it (!310 R1).
+ */
+const _anIntegerValueIsAStringOrNull: Equals<GalaxyIntegerToolParameter['value'], string | null> = true
+const _aFloatValueIsAStringOrNull: Equals<GalaxyFloatToolParameter['value'], string | null> = true
