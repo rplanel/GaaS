@@ -36,7 +36,6 @@ const categories = props.categories
 categories.resume()
 onBeforeUnmount(() => categories.pause())
 
-/** Whether the filters changed while it was paused, and it has not drawn what they leave yet. */
 const updating = categories.updating
 
 const segments = categories.segments

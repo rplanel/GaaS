@@ -35,7 +35,6 @@ const histogram = props.histogram
 histogram.resume()
 onBeforeUnmount(() => histogram.pause())
 
-/** Whether the filters changed while it was paused, and it has not drawn what they leave yet. */
 const updating = histogram.updating
 
 /** The brushed range, in pixels from the chart's left edge. */

@@ -350,6 +350,41 @@ type ColumnSummary
   = | { kind: 'numbers', histogram: ColumnHistogram }
     | { kind: 'categories', categories: ColumnCategories }
 
+/** The connection of a column summary, whichever its kind. */
+function connectionOf(summary: ColumnSummary) {
+  return summary.kind === 'numbers' ? summary.histogram : summary.categories
+}
+
+/** The key of the summary each observed header holds. */
+const observedKeys = new WeakMap<Element, string>()
+
+/**
+ * Whether each summary's header is in view, by key, as last observed: a
+ * summary made anew, or drawn again, in a header out of view does not query.
+ */
+const headersInView = new Map<string, boolean>()
+
+/**
+ * Pauses each column summary while its header is out of view, so that a
+ * filter change sends it no query; back in view, it catches up (#305). With
+ * no root, the observer also counts what `UTable`'s root clips as the rows
+ * scroll sideways. Where there is none to use, every summary answers.
+ */
+const headerObserver = typeof IntersectionObserver === 'undefined'
+  ? undefined
+  : new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const key = observedKeys.get(entry.target)
+        if (key === undefined)
+          continue
+        headersInView.set(key, entry.isIntersecting)
+        const summary = summaries.get(key)
+        if (summary)
+          connectionOf(summary).showInView(entry.isIntersecting)
+      }
+    })
+onBeforeUnmount(() => headerObserver?.disconnect())
+
 function summaryOf(key: string, name: string, type: string): ColumnSummary {
   const kind = kindOf(name, type)
   const made = summaries.get(key)
@@ -358,7 +393,7 @@ function summaryOf(key: string, name: string, type: string): ColumnSummary {
   if (made) {
     // The configuration changed the column's kind: its summary is made anew,
     // and the old one goes with its filter, once this draw is done.
-    const old = made.kind === 'numbers' ? made.histogram : made.categories
+    const old = connectionOf(made)
     old.pause()
     void nextTick(() => old.destroy())
   }
@@ -366,6 +401,9 @@ function summaryOf(key: string, name: string, type: string): ColumnSummary {
     ? { kind: 'numbers', histogram: connectColumnHistogram({ coordinator: engine.coordinator, table: tableName.value!, column: name, type, selection }) }
     : { kind: 'categories', categories: connectColumnCategories({ engine, table: tableName.value!, column: name, type, selection }) }
   summaries.set(key, summary)
+  // Made anew in a header out of view, it waits for it as the old one did:
+  // the header is the same element, so the observer says nothing new.
+  connectionOf(summary).showInView(headersInView.get(key) ?? true)
   return summary
 }
 
@@ -382,36 +420,6 @@ function dropSummaries() {
   for (const connection of connections)
     connection.destroy()
 }
-
-/** The connection of a column summary, whichever its kind. */
-function connectionOf(summary: ColumnSummary) {
-  return summary.kind === 'numbers' ? summary.histogram : summary.categories
-}
-
-/** The key of the summary each observed header holds. */
-const observedKeys = new WeakMap<Element, string>()
-
-/**
- * Pauses each column summary while its header is out of view, so that a
- * filter change sends it no query; back in view, it catches up (#305). With
- * no root, the observer also counts what `UTable`'s root clips as the rows
- * scroll sideways. Where there is none to use, every summary answers.
- */
-const headerObserver = typeof IntersectionObserver === 'undefined'
-  ? undefined
-  : new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        const key = observedKeys.get(entry.target)
-        const summary = key === undefined ? undefined : summaries.get(key)
-        if (!summary)
-          continue
-        if (entry.isIntersecting)
-          connectionOf(summary).resume()
-        else
-          connectionOf(summary).pause()
-      }
-    })
-onBeforeUnmount(() => headerObserver?.disconnect())
 
 /**
  * A function ref observing the header of the summary `key`: made once per
@@ -623,6 +631,7 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
     tableRows.value = undefined
     tableName.value = undefined
     headers.clear()
+    headersInView.clear()
     sort.value = undefined
     // A CSV table holds its whole file in the page's memory.
     engine.drop(name).catch((cause) => {

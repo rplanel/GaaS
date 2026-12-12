@@ -100,6 +100,8 @@ export interface ColumnHistogram {
   pause: () => void
   /** Query again once the histogram is drawn, reading what changed while it was not. */
   resume: () => void
+  /** Say whether its header is in view: out of it, it sends no query (#305). */
+  showInView: (inView: boolean) => void
   destroy: () => void
 }
 
@@ -462,6 +464,7 @@ export function connectColumnHistogram(params: {
     },
     pause: () => client.pause(),
     resume: () => client.resume(),
+    showInView: inView => client.showInView(inView),
     destroy: () => {
       // Its clauses go with it, so no filter is left that nothing shows. The
       // brush's is cleared even when unset, as before typed bounds: made

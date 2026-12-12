@@ -3,8 +3,8 @@ import { MosaicClient } from '@uwdata/mosaic-core'
 import { ref } from 'vue'
 
 /**
- * A column summary's Mosaic client, paused while its summary is not drawn
- * or is out of view (#305), and destroyed with its table.
+ * A column summary's Mosaic client, which queries only while its summary is
+ * drawn and its header in view (#305), and is destroyed with its table.
  *
  * A paused client answers no filter change: Mosaic keeps its request and
  * sends it once the client is enabled again. Until that answer is drawn,
@@ -16,6 +16,11 @@ export class SummaryClient extends MosaicClient {
   /** Whether a filter changed while the summary was paused, and its answer is not drawn yet. */
   readonly updating = ref(false)
 
+  /** Whether the summary is drawn: a hidden column's is not. */
+  #drawn = true
+  /** Whether the summary's header is in view, as last told. */
+  #inView = true
+
   // Mosaic calls it for every filter change, and keeps it while paused.
   override requestQuery(query?: Query) {
     if (!this.enabled && !this.destroyed)
@@ -23,25 +28,40 @@ export class SummaryClient extends MosaicClient {
     return super.requestQuery(query)
   }
 
-  /** Stop answering filter changes; the summary's own filter stays. */
+  /** Stop answering filter changes while the summary is not drawn; its own filter stays. */
   pause() {
-    this.enabled = false
+    this.#drawn = false
+    this.#apply()
   }
 
-  /** Answer filter changes again, reading at once one that came while paused. */
+  /** The summary is drawn again: it answers filter changes while its header is in view. */
   resume() {
-    if (this.destroyed || this.enabled)
+    this.#drawn = true
+    this.#apply()
+  }
+
+  /** Say whether the summary's header is in view: out of it, it answers no filter change. */
+  showInView(inView: boolean) {
+    this.#inView = inView
+    this.#apply()
+  }
+
+  /** Enable the client while the summary is drawn and in view, reading at once a filter change that came while it was not. */
+  #apply() {
+    const enabled = this.#drawn && this.#inView
+    if (this.destroyed || this.enabled === enabled)
       return
-    // Sends the request kept while paused, whose answer `pending` is then.
-    this.enabled = true
-    if (this.updating.value)
+    // Enabled, it sends the request kept while paused, whose answer
+    // `pending` is then.
+    this.enabled = enabled
+    if (enabled && this.updating.value)
       this.#settle()
   }
 
   /**
    * Clear `updating` once the latest query has answered: a later one sent
    * meanwhile is waited for in turn. Paused again first, the summary is not
-   * current, and the next `resume` waits instead.
+   * current, and it waits again once enabled.
    */
   #settle() {
     const pending = this.pending
