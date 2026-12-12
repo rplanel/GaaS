@@ -4,7 +4,8 @@ import { isNuxtError } from '#app'
  * What of an `Error` crosses from the server render to the browser in the
  * Nuxt payload: what `getErrorMessage` and `useErrorStatus` read, and nothing
  * else. Not the stack, nor what ofetch hangs on a `FetchError` (the request,
- * its options and headers, the response body).
+ * its options and headers, the response body). The message goes as it is, and
+ * a `FetchError`'s message names the method and URL it failed on.
  */
 export interface SerializedError {
   name: string
@@ -19,6 +20,8 @@ export interface SerializedError {
  * no case for `Error` and Nuxt reduces only its own `NuxtError`, so without
  * this one failed query during server rendering answers the whole page with a
  * 500 (#302). A `NuxtError` is left to Nuxt's reducer, which keeps its class.
+ * This reducer runs before any registered later, so an `Error` subclass that
+ * another payload reducer should keep would need excluding here too.
  */
 export function reduceError(value: unknown): SerializedError | false {
   if (!(value instanceof Error) || isNuxtError(value))

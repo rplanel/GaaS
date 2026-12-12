@@ -470,9 +470,7 @@ export default defineNuxtModule<ModuleOptions>({
       })
     }
 
-    // A failed query keeps its `Error` in the Pinia Colada cache, which the
-    // server puts into the payload; devalue cannot serialise an `Error`, so
-    // without this plugin the whole page answers 500 (#302).
+    // Lets a failed query's `Error` through the payload (#302, see `reduceError`).
     addPlugin(resolver.resolve('./runtime/app/plugins/errorPayload'))
 
     // Query imports from pinia-colada

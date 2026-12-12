@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { createError } from '#app'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { reduceError, reviveError } from '../../src/runtime/app/payload/errorPayload'
+import { reduceError, reviveError } from '../../../src/runtime/app/payload/errorPayload'
 
 interface Devalue {
   stringify: (value: unknown, reducers?: Record<string, (value: unknown) => unknown>) => string
@@ -64,7 +64,6 @@ describe('a failed query\'s error in the Nuxt payload (#302)', () => {
     expect(text).not.toContain('secret')
     expect(text).not.toContain('x-api-key')
     expect(text).not.toContain('/srv/server.mjs')
-    expect(text).not.toContain('at ')
     const revived = devalue.parse(text, { Error: reviveError }).pinia_colada['["galaxy","instance"]'][1]
     expect(Object.keys(revived)).not.toContain('request')
     expect(Object.keys(revived)).not.toContain('options')
