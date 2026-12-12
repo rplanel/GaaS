@@ -371,7 +371,7 @@ export interface GalaxyTextToolParameter extends BaseToolParameter {
    *   (`basic.py:335-341`), which writes `None` as `""` unless the parameter
    *   is `optional`, and anything else as `unicodify(value)`.
    * - 26.1: that override is gone, so it inherits `ToolParameter.to_json`
-   *   (`:278-280`), a bare `unicodify(value)` — and `unicodify(None)` is
+   *   (`:279-281`), a bare `unicodify(value)` — and `unicodify(None)` is
    *   `None` (`util/__init__.py:1230`). A required parameter declaring no
    *   default therefore answers `""` at 22.05 and `null` at 26.1.
    *
