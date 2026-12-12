@@ -246,6 +246,24 @@ describe('a summary table sharing its filters with sibling plots', { timeout: 60
     expect(await preaggregatedTables()).toEqual(before)
   })
 
+  // A sibling may activate a point filter on hover, as a preview: building
+  // for it would cost one table per column summary at each hover (R5).
+  it('pre-aggregates nothing for a sibling\'s point filter that is only activated', async () => {
+    const selection = Selection.crossfilter()
+    const { w, names } = await mountTable({ selection })
+    await untilLoaded(w, '5 rows')
+    const sibling = connectSibling(new RowCounter(await loadedName(names), selection))
+    await vi.waitFor(() => expect(sibling.count).toBe(5), { timeout: 15_000 })
+    const before = await preaggregatedTables()
+
+    selection.activate(clausePoint('system', 'Thoeris', { source: sibling }))
+
+    // Mosaic sends no query while a build runs, so this reads the schema
+    // only once any build the activation started has ended.
+    expect(await preaggregatedTables()).toEqual(before)
+    expect(rowCount(w)).toBe('5 rows')
+  })
+
   it('keeps its filters to itself when the page hands it no filter state', async () => {
     const { w, names } = await mountTable()
     await untilLoaded(w, '5 rows')
