@@ -358,7 +358,7 @@ function admitNumericParameterValue(
  * A string or `null`, which is what the serializer writes on both releases:
  * `SimpleTextToolParameter.to_json` at 22.05 (`basic.py:335-341`) writes a
  * `null` default as `""` unless the parameter is `optional`, and 26.1's bare
- * `unicodify(value)` (`:278-280`) writes it as `null` — the recordings carry
+ * `unicodify(value)` (`:279-281`) writes it as `null` — the recordings carry
  * `""` from `ccqtl-today` and both `null` and `"_#"` from
  * `conditional-repeat-runtime` (#129).
  */
@@ -689,6 +689,18 @@ describe('an integer or float parameter', () => {
     for (const bad of [10, ['10'], {}, undefined, true]) {
       expect(() => admitNumericParameterValue('one number parameter', bad)).toThrow(TypeError)
     }
+  })
+
+  it.each(['IntegerToolParameter', 'FloatToolParameter'])('checks the value a %s declaration carries, and not a constant', (kind) => {
+    // Every recorded value is one the admit takes, a string or `null`, so on
+    // the recordings alone an arm handing its admit a constant is
+    // indistinguishable from one handing over the value. A hand-built
+    // declaration carrying a number, the shape the admit is there to catch,
+    // is the input that tells them apart (!310 R3).
+    expect(() => admitDeclaredValue('a hand-built declaration', {
+      model_class: kind,
+      value: 10,
+    }, { placed: 0, textPlaced: 0, dataCollectionPlaced: 0 })).toThrow(TypeError)
   })
 })
 
