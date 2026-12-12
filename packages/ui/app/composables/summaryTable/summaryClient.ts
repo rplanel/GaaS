@@ -1,4 +1,4 @@
-import type { Query } from '@uwdata/mosaic-sql'
+import type { FilterExpr, Query } from '@uwdata/mosaic-sql'
 import { MosaicClient } from '@uwdata/mosaic-core'
 import { ref } from 'vue'
 
@@ -10,7 +10,7 @@ import { ref } from 'vue'
  * sends it once the client is enabled again. Until that answer is drawn,
  * the summary shows the filters of before, and says it is redrawing.
  */
-export class SummaryClient extends MosaicClient {
+export abstract class SummaryClient extends MosaicClient {
   destroyed = false
 
   /** Whether a filter changed while the summary was paused, and its answer is not drawn yet. */
@@ -21,10 +21,18 @@ export class SummaryClient extends MosaicClient {
   /** Whether the summary's header is in view, as last told. */
   #inView = true
 
+  /** The summary's counts, of the rows `filter` leaves. */
+  abstract override query(filter?: FilterExpr | null): Query
+
   // Mosaic calls it for every filter change, and keeps it while paused.
   override requestQuery(query?: Query) {
     if (!this.enabled && !this.destroyed)
       this.redrawing.value = true
+    // Mosaic's own default reads no filter at all when the newest is the
+    // summary's: it skips the change rather than querying while in view, but
+    // resumed, the summary must read the other columns' filters (!312 R1).
+    if (!query && this.enabled)
+      return super.requestQuery(this.query(this.filterBy?.predicate(this, true)))
     return super.requestQuery(query)
   }
 

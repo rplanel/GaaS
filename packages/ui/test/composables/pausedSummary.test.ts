@@ -88,6 +88,8 @@ const KINDS = [
     },
     // Gabija's row: one row left, its score in the last bin.
     filter: (selection: Selection) => filterOn(selection, 'name', 'Gabija'),
+    // Thoeris's score.
+    own: (summary: { filter: (range: [number, number]) => void }) => summary.filter([0, 1]),
   },
   {
     kind: 'summary of categories',
@@ -97,6 +99,7 @@ const KINDS = [
     },
     // Score 1.5: Gabija's row alone.
     filter: (selection: Selection) => filterOn(selection, 'score', 1.5),
+    own: (summary: { pick: (pick: { segment: 'value', value: string }) => void }) => summary.pick({ segment: 'value', value: 'Thoeris' }),
   },
 ] as const
 
@@ -167,6 +170,56 @@ describe('a paused column summary', { timeout: 30_000 }, () => {
     summary.resume()
     await vi.waitFor(() => expect(summary.redrawing.value).toBe(false))
     // Thoeris's row: one row left, its score in the first bin.
+    expect(summary.filtered.value[0]).toBe(1)
+  })
+
+  // R1 on !312: the newest filter being its own, Mosaic would skip it, and
+  // read the column unfiltered.
+  it.each(KINDS)('reads the other columns\' filters once a $kind resumes after its own filter changed while paused', async ({ connect, filter, own }) => {
+    const name = await loadTable()
+    const { connected } = watchCoordinator()
+    const selection = Selection.crossfilter()
+    const { summary, left } = connect(name, selection)
+    summaries.push(summary)
+    await vi.waitFor(() => expect(connected[0]?.initialized).toBe(true))
+    await connected[0]!.pending
+    filter(selection)
+    await vi.waitFor(() => expect(left()).toBe(1))
+
+    summary.pause()
+    own(summary as never)
+    await selection.pending('value')
+    summary.resume()
+    await vi.waitFor(() => expect(summary.redrawing.value).toBe(false))
+    expect(left()).toBe(1)
+  })
+
+  // R4 on !312: a summary paused and resumed before its first answer is
+  // current only once the query sent on the second resume answers.
+  it('stays redrawing until the query sent on its last resume answers', async () => {
+    const name = await loadTable()
+    const { connected } = watchCoordinator()
+    const selection = Selection.crossfilter()
+    const { summary } = KINDS[0].connect(name, selection)
+    summaries.push(summary)
+    await vi.waitFor(() => expect(connected[0]?.initialized).toBe(true))
+    await connected[0]!.pending
+
+    summary.pause()
+    filterOn(selection, 'name', 'Gabija')
+    summary.resume()
+    const first = connected[0]!.pending
+    summary.pause()
+    filterOn(selection, 'name', 'Thoeris')
+    await selection.pending('value')
+    summary.resume()
+    const second = connected[0]!.pending
+    expect(second).not.toBe(first)
+
+    await first
+    expect(summary.redrawing.value).toBe(true)
+    await second
+    await vi.waitFor(() => expect(summary.redrawing.value).toBe(false))
     expect(summary.filtered.value[0]).toBe(1)
   })
 })

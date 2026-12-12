@@ -206,6 +206,15 @@ function filteredBins(w: VueWrapper, column: string) {
   return summaryOf(w, column).findAll('svg:not([data-segment]) [data-layer="filtered"] rect').flatMap((rect, index) => Number(rect.attributes('height')) > 0 ? [index] : [])
 }
 
+/** Whether every coloured layer of a column's summary is dimmed, as it is while redrawing (!312 R5). */
+function dimmed(w: VueWrapper, column: string) {
+  const layers = summaryOf(w, column).findAll('[data-layer="filtered"]')
+  expect(layers.length).toBeGreaterThan(0)
+  const dim = layers.map(layer => layer.classes('opacity-40'))
+  expect(new Set(dim).size).toBe(1)
+  return dim[0]
+}
+
 /** Pick Thoeris in the `system` column, from the keyboard. */
 async function pickThoeris(w: VueWrapper) {
   await summaryOf(w, 'system').find('[data-layer="total"] rect[data-value="Thoeris"]').trigger('keydown', { key: 'Enter' })
@@ -221,6 +230,7 @@ describe('a column summary out of view', { timeout: 60_000 }, () => {
     await untilLoaded(w)
     // Drawn, a summary's coloured layer waits for its first query.
     await vi.waitFor(() => expect(filtered(w, column)).toEqual(before), { timeout: 15_000 })
+    expect(dimmed(w, column)).toBe(false)
     scroll(w, column, false)
 
     const sent = watchQueries()
@@ -232,14 +242,18 @@ describe('a column summary out of view', { timeout: 60_000 }, () => {
     }, { timeout: 15_000 })
     expect(sent.filter(sql => isSummaryQuery(sql, column))).toEqual([])
     expect(filtered(w, column)).toEqual(before)
+    // Its layer is of before the filter changed.
+    expect(dimmed(w, column)).toBe(true)
 
     scroll(w, column, true)
     await w.vm.$nextTick()
     expect(summaryOf(w, column).attributes('aria-busy')).toBe('true')
     expect(summaryOf(w, column).text()).toContain('Redrawing')
+    expect(dimmed(w, column)).toBe(true)
     await vi.waitFor(() => expect(summaryOf(w, column).attributes('aria-busy')).toBeUndefined(), { timeout: 15_000 })
     expect(filtered(w, column)).toEqual(after)
     expect(summaryOf(w, column).text()).not.toContain('Redrawing')
+    expect(dimmed(w, column)).toBe(false)
     expect(sent.filter(sql => isSummaryQuery(sql, column))).toHaveLength(1)
   })
 
