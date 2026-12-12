@@ -223,6 +223,8 @@ export function connectColumnHistogram(params: {
       }
     }
 
+    // A histogram destroyed while it reads sends nothing more: its table may
+    // be dropped by then, and every query to it would fail for nothing (#312).
     async #readTotal() {
       const finite = floating ? sql`isfinite(${field})` : isNotNull(field)
       const range = await coordinator.query(
@@ -233,6 +235,8 @@ export function connectColumnHistogram(params: {
           highest: max(field),
         }).where(valued),
       ) as FlechetteTable
+      if (this.destroyed)
+        return
       const [row] = range.toArray()
       // A column with no value has no bins, only its empty rows.
       const hasValues = row?.lowest !== null && row?.lowest !== undefined
@@ -240,6 +244,8 @@ export function connectColumnHistogram(params: {
         const unplaced = await coordinator.query(
           Query.from(table).select({ count: count() }).where(sql`NOT isfinite(${field})`),
         ) as FlechetteTable
+        if (this.destroyed)
+          return
         pixelBinnable = Number(unplaced.toArray()[0]?.count ?? 0) === 0
       }
       // A column of infinities alone has one bin, at 0, for them.

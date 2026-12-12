@@ -153,6 +153,8 @@ export function connectColumnCategories(params: {
       }
     }
 
+    // A summary destroyed while it reads sends nothing more: its table may
+    // be dropped by then, and every query to it would fail for nothing (#312).
     async #readTotal() {
       // Ordered by count, then by value, so that ties read alphabetically.
       const order = 'row_count DESC, value_text'
@@ -169,9 +171,13 @@ export function connectColumnCategories(params: {
             count(*) OVER () AS distinct_values
           FROM (SELECT ${value} AS value_text, count(*) AS row_count FROM ${table} WHERE NOT (${empty}) GROUP BY ALL)
         )`)
+      if (this.destroyed)
+        return
       const top = await coordinator.query(
         `SELECT value_text, row_count FROM ${derived} WHERE labelled ORDER BY value_rank`,
       ) as FlechetteTable
+      if (this.destroyed)
+        return
       const [rest] = (await coordinator.query(`
         SELECT count(*) AS distinct_values,
           count(*) FILTER (WHERE NOT labelled AND row_count > 1) AS tail_values,
@@ -179,6 +185,8 @@ export function connectColumnCategories(params: {
           count(*) FILTER (WHERE NOT labelled AND row_count = 1) AS unique_values,
           coalesce(sum(row_count) FILTER (WHERE NOT labelled AND row_count = 1), 0) AS unique_rows
         FROM ${derived}`) as FlechetteTable).toArray()
+      if (this.destroyed)
+        return
       const emptyRows = await coordinator.query(
         Query.from(table).select({ count: count() }).where(empty),
       ) as FlechetteTable
@@ -261,15 +269,19 @@ export function connectColumnCategories(params: {
     return { source: client, clients: new Set([client]), meta: { type: 'point' }, fields: [value], value: pick ?? null, predicate }
   }
 
-  /** The first of the tail's values, ordered by count, that `where` keeps, past `skip` of them. */
+  /**
+   * The first of the tail's values, ordered by count, that `where` keeps, past
+   * `skip` of them. None once the summary is destroyed: its caller picks the
+   * value read, which would set a filter no summary draws (#312).
+   */
   async function readTailValue(where: string, skip = 0): Promise<TailValue | undefined> {
-    if (!derivedTable)
+    if (!derivedTable || client.destroyed)
       return undefined
     const [row] = (await coordinator.query(`
       SELECT value_text, row_count FROM ${derivedTable}
       WHERE NOT labelled AND row_count > 1 AND ${where}
       ORDER BY value_rank LIMIT 1 OFFSET ${skip}`) as FlechetteTable).toArray()
-    if (!row)
+    if (!row || client.destroyed)
       return undefined
     const tailValue = String(row.value_text)
     const left = await coordinator.query(
@@ -278,6 +290,8 @@ export function connectColumnCategories(params: {
       Query.from(table).select({ count: count() }).where(sql`${value} = ${literal(tailValue)}`, selection.predicate(client, true) ?? []),
       { cache: false },
     ) as FlechetteTable
+    if (client.destroyed)
+      return undefined
     return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }
   }
 
