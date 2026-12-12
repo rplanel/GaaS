@@ -12,5 +12,9 @@ describe('module app plugins', () => {
     // On both sides: the server reduces, the browser revives (!308 R6).
     const mode = typeof ours === 'string' ? undefined : ours?.mode
     expect(mode ?? 'all').toBe('all')
+    // No `order` of its own: a registration's order replaces the -40 Nuxt
+    // reads from the file, and past -30 the browser parses the payload before
+    // the reviver exists (!308 R7).
+    expect(typeof ours === 'string' ? undefined : ours?.order).toBeUndefined()
   })
 })

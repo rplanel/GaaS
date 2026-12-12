@@ -5,13 +5,14 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-const { definePayloadReducer, definePayloadReviver } = vi.hoisted(() => ({
+const { definePayloadPlugin, definePayloadReducer, definePayloadReviver } = vi.hoisted(() => ({
+  definePayloadPlugin: vi.fn((plugin: unknown) => plugin),
   definePayloadReducer: vi.fn(),
   definePayloadReviver: vi.fn(),
 }))
 
 vi.mock('#app', () => ({
-  definePayloadPlugin: (setup: unknown) => setup,
+  definePayloadPlugin,
   definePayloadReducer,
   definePayloadReviver,
   isNuxtError: (value: unknown) => typeof value === 'object' && value !== null && '__nuxt_error' in value,
@@ -25,5 +26,17 @@ describe('the error payload plugin, outside the browser build (#302)', () => {
 
     expect(definePayloadReducer).toHaveBeenCalledWith('Error', reduceError)
     expect(definePayloadReviver).toHaveBeenCalledWith('Error', reviveError)
+  })
+
+  it('keeps the order Nuxt gives a payload plugin, -40, before the browser parses the payload at -30 (!308 R7)', async () => {
+    // Nuxt reads a plugin's order from its file: a bare function handed to
+    // `definePayloadPlugin` gets -40. An object with its own `order` or
+    // `enforce`, or a second, metadata argument, would replace it, and any
+    // order past -30 leaves the browser parsing the payload with no reviver.
+    await import('../../../src/runtime/app/plugins/errorPayload')
+
+    expect(definePayloadPlugin).toHaveBeenCalledTimes(1)
+    expect(definePayloadPlugin.mock.calls[0]).toHaveLength(1)
+    expect(definePayloadPlugin.mock.calls[0]![0]).toBeTypeOf('function')
   })
 })
