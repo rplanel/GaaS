@@ -7,7 +7,10 @@ describe('module app plugins', () => {
     // soon as one of its queries fails on the server: the reducer's own test
     // cannot see it go missing.
     const plugins = await withFixtureNuxt(options => options.plugins)
-    const sources = plugins.map(plugin => typeof plugin === 'string' ? plugin : plugin.src)
-    expect(sources.some(src => src.includes('plugins/errorPayload'))).toBe(true)
+    const ours = plugins.find(plugin => (typeof plugin === 'string' ? plugin : plugin.src).includes('plugins/errorPayload'))
+    expect(ours).toBeDefined()
+    // On both sides: the server reduces, the browser revives (!308 R6).
+    const mode = typeof ours === 'string' ? undefined : ours?.mode
+    expect(mode ?? 'all').toBe('all')
   })
 })
