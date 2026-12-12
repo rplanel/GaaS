@@ -31,6 +31,14 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `sniffed.csv`: 3 rows of `id` and `count` (12, NA, 7), which DuckDB detects
  * as text. `dates.csv`: 2 rows of `id` and `day`, which it detects as dates.
  *
+ * `times.csv`: 3 rows of `id`, `day` (a DATE), `at` (a TIMESTAMP), `clock`
+ * (a TIME) and `zoned` (a TIMESTAMP WITH TIME ZONE, at offsets +02, +00 and
+ * -05). DuckDB-WASM, here as in the browser, loads no ICU, so it writes a
+ * zoned timestamp in UTC. `times.parquet`: 3 rows of `id`, `day` (2024-01-15,
+ * 44 BC and 100 BC, whose text sorts against their time order) and `at_ns`
+ * (a TIMESTAMP_NS, NULL in row 3) and `span` (an INTERVAL: 2 days, 10 days,
+ * NULL).
+ *
  * `empties.parquet`: 7 rows. `name` is NULL in row 2 and an empty string in
  * row 3; `score` is NULL in row 2 and NaN in row 3.
  *
@@ -103,6 +111,7 @@ beforeAll(async () => {
       [signedUrl('empties.parquet')]: fixture('empties.parquet'),
       [signedUrl('ties.parquet')]: fixture('ties.parquet'),
       [signedUrl('text_columns.parquet')]: fixture('text_columns.parquet'),
+      [signedUrl('times.parquet')]: fixture('times.parquet'),
     }),
   })
 }, 30_000)
@@ -290,6 +299,62 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(bodyRows(w).map(cells => cells[1]).every(Boolean)).toBe(true)
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ action: 'summary_table:numbers_ignored', column: 'day', type: 'DATE' }))
     warn.mockRestore()
+  })
+
+  it('draws a date, a time and a timestamp as the file writes them, and sorts them in time order', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'times.csv' } })
+    await untilLoaded(w, '3 rows')
+
+    expect(bodyRows(w)).toEqual([
+      ['1', '2024-01-15', '2024-01-15 10:30:00', '08:05:00', '2024-01-15 08:30:00+00'],
+      ['2', '2023-12-31', '2023-12-31 23:59:59', '23:59:59', '2023-12-31 23:59:59+00'],
+      ['3', '2024-02-01', '2024-02-01 00:00:00', '00:00:01', '2024-02-01 05:00:00+00'],
+    ])
+    // A date column's categories name its values the same way.
+    expect(summaryOf(w, 'day').findAll('[data-layer="total"] rect[data-value]').map(rect => rect.attributes('data-value')).sort())
+      .toEqual(['2023-12-31', '2024-01-15', '2024-02-01'])
+
+    // Each column's ascending order, then descending, then the file's again.
+    const ascending: Record<string, string[]> = { day: ['2', '1', '3'], at: ['2', '1', '3'], clock: ['3', '1', '2'], zoned: ['2', '1', '3'] }
+    for (const [title, ids] of Object.entries(ascending)) {
+      await sortBy(w, title)
+      await untilIds(w, ids)
+      await sortBy(w, title)
+      await untilIds(w, ids.toReversed())
+      await sortBy(w, title)
+      await untilIds(w, ['1', '2', '3'])
+    }
+  })
+
+  it('sorts dates and durations by time, not by the text drawn for them', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'times.parquet' } })
+    await untilLoaded(w, '3 rows')
+
+    expect(bodyRows(w)).toEqual([
+      ['1', '2024-01-15', '2024-01-15 10:30:00.123456789', '2 days'],
+      ['2', '0044-03-15 (BC)', '2023-12-31 23:59:59.5', '10 days'],
+      ['3', '0100-01-01 (BC)', '', ''],
+    ])
+
+    // As text, 0044 BC would come before 0100 BC.
+    await sortBy(w, 'day')
+    await untilIds(w, ['3', '2', '1'])
+    await sortBy(w, 'day')
+    await untilIds(w, ['1', '2', '3'])
+    await sortBy(w, 'day')
+
+    // The empty cell last either way.
+    await sortBy(w, 'at_ns')
+    await untilIds(w, ['2', '1', '3'])
+    await sortBy(w, 'at_ns')
+    await untilIds(w, ['1', '2', '3'])
+    await sortBy(w, 'at_ns')
+
+    // As text, 10 days would come before 2 days.
+    await sortBy(w, 'span')
+    await untilIds(w, ['1', '2', '3'])
+    await sortBy(w, 'span')
+    await untilIds(w, ['2', '1', '3'])
   })
 
   it('offers to clear a filter the shared filter state held before the table loaded', async () => {
