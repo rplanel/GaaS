@@ -324,11 +324,14 @@ export default defineNuxtModule<ModuleOptions>({
     // change them together.
     if (!(Number.isFinite(syncBackoffMaxSeconds) && syncBackoffMaxSeconds >= 30))
       throw new Error('syncBackoffMaxSeconds must be finite and at least one tick of the sync schedule (30 s)')
-    // A safety net shorter than the tick slows nothing, and a non-finite
-    // one leaves `Date`'s range, so a successful sync's own write would
-    // throw while events flow (#311). The same 30 as above.
-    if (!(Number.isFinite(syncSafetyNetSeconds) && syncSafetyNetSeconds >= 30))
-      throw new Error('syncSafetyNetSeconds must be finite and at least one tick of the sync schedule (30 s)')
+    // A safety net shorter than the tick slows nothing. One that is not a
+    // number, or so long that now plus it leaves `Date`'s range (1e13 s
+    // does), makes a successful sync's own write throw while events flow,
+    // so every connected sync would fail and back off (#311). A day is far
+    // past any useful net and well inside the range; the task names it
+    // `SYNC_SAFETY_NET_MAX_SECONDS`. The same 30 as above.
+    if (!(syncSafetyNetSeconds >= 30 && syncSafetyNetSeconds <= 86_400))
+      throw new Error('syncSafetyNetSeconds must be between one tick of the sync schedule (30 s) and one day (86400 s)')
 
     const _resolvedLogs = logOptions.resolveLogOptions(nuxt.options.dev, moduleOptions.logs)
 

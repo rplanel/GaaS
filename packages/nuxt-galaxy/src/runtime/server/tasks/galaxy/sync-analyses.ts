@@ -8,7 +8,7 @@ import { runTaskEffect } from '../../utils/evlog-effect'
 import { useSyncGalaxyLayer } from '../../utils/galaxy'
 import { galaxyEventsState } from '../../utils/galaxyEventsState'
 import { createServiceRoleSupabaseClient } from '../../utils/grizzle/supabase'
-import { SYNC_BACKOFF_BASE_MS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
+import { SYNC_BACKOFF_BASE_MS, SYNC_SAFETY_NET_MAX_SECONDS, syncAnalysisEffect } from '../../utils/grizzle/sync/analysis'
 import { SyncLockHeld } from '../../utils/grizzle/sync/lock'
 import { UNFINISHED_INVOCATION_STATES } from '../../utils/grizzle/sync/unfinished'
 import { registerTaskRun, scheduleTaskWake } from '../../utils/taskRunRegistry'
@@ -141,14 +141,15 @@ export default defineTask({
       return { result }
     }
 
-    // Setup also refused a safety net that is not finite or is below one
-    // tick, but the same override can bring one back (#311): a value that
-    // is not a finite number would make every successful sync's own
-    // `toISOString` throw while events flow, so each would fail and back
-    // off, and one below the tick slows nothing. The run refuses to start
-    // instead, as for the backoff cap.
-    if (!(Number.isFinite(syncConfig.safetyNetSeconds) && syncConfig.safetyNetSeconds * 1000 >= SYNC_BACKOFF_BASE_MS)) {
-      const message = `Refusing to run: syncSafetyNetSeconds (${syncConfig.safetyNetSeconds}s) must be finite and at least one tick of the sync schedule (${SYNC_BACKOFF_BASE_MS / 1000}s)`
+    // Setup also refused a safety net outside one tick to one day, but the
+    // same override can bring one back (#311): a value that is not a
+    // number, or one so long that now plus it leaves `Date`'s range, would
+    // make every successful sync's own `toISOString` throw while events
+    // flow, so each would fail and back off, and one below the tick slows
+    // nothing. The run refuses to start instead, as for the backoff cap.
+    // A comparison with `NaN` is false, so a value like `'5m'` is refused.
+    if (!(syncConfig.safetyNetSeconds * 1000 >= SYNC_BACKOFF_BASE_MS && syncConfig.safetyNetSeconds <= SYNC_SAFETY_NET_MAX_SECONDS)) {
+      const message = `Refusing to run: syncSafetyNetSeconds (${syncConfig.safetyNetSeconds}s) must be between one tick of the sync schedule (${SYNC_BACKOFF_BASE_MS / 1000}s) and one day (${SYNC_SAFETY_NET_MAX_SECONDS}s)`
       taskLog.error(message, {
         safetyNetSeconds: syncConfig.safetyNetSeconds,
       })

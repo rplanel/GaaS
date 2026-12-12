@@ -171,13 +171,24 @@ describe('module task registration', () => {
   it('rejects a syncSafetyNetSeconds below one tick of the schedule (#311)', async () => {
     // A safety net shorter than the tick slows nothing: the schedule
     // would read every unfinished analysis at every tick anyway.
-    await expect(loadModuleConfig({ syncSafetyNetSeconds: 1 })).rejects.toThrow('syncSafetyNetSeconds must be finite and at least one tick of the sync schedule')
+    await expect(loadModuleConfig({ syncSafetyNetSeconds: 1 })).rejects.toThrow('syncSafetyNetSeconds must be between one tick of the sync schedule (30 s) and one day (86400 s)')
   })
 
   it('rejects a non-finite syncSafetyNetSeconds (#311)', async () => {
     // An infinite safety net leaves `Date`'s range, so the successful
     // sync's own write would throw.
-    await expect(loadModuleConfig({ syncSafetyNetSeconds: Number.POSITIVE_INFINITY })).rejects.toThrow('syncSafetyNetSeconds must be finite and at least one tick of the sync schedule')
+    await expect(loadModuleConfig({ syncSafetyNetSeconds: Number.POSITIVE_INFINITY })).rejects.toThrow('syncSafetyNetSeconds must be between one tick of the sync schedule (30 s) and one day (86400 s)')
+  })
+
+  it.each([86_401, 1e13])('rejects a syncSafetyNetSeconds of %s, over one day (#311, R3)', async (seconds) => {
+    // 1e13 s passed a finite-only check, then put the successful sync's
+    // `next_sync_at` out of `Date`'s range, so every connected sync threw.
+    await expect(loadModuleConfig({ syncSafetyNetSeconds: seconds })).rejects.toThrow('syncSafetyNetSeconds must be between one tick of the sync schedule (30 s) and one day (86400 s)')
+  })
+
+  it('accepts a syncSafetyNetSeconds of exactly one day (#311)', async () => {
+    const sync = await withFixtureNuxt(options => options.runtimeConfig.galaxy.sync, { galaxy: { syncSafetyNetSeconds: 86_400 } })
+    expect(sync.safetyNetSeconds).toBe(86_400)
   })
 
   it('accepts a syncSafetyNetSeconds of exactly one tick (#311)', async () => {

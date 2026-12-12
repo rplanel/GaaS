@@ -25,6 +25,14 @@ export class SyncAnalysisError extends Data.TaggedError('SyncAnalysisError')<{
 export const SYNC_BACKOFF_BASE_MS = 30_000
 
 /**
+ * The longest safety net the task accepts (#311): one day. Setup in
+ * `src/module.ts` refuses the same bound, written there as `86_400`: change
+ * them together. A longer net is no net, and one long enough would put
+ * `next_sync_at` out of `Date`'s range.
+ */
+export const SYNC_SAFETY_NET_MAX_SECONDS = 86_400
+
+/**
  * How long after a sync its completion follow-up is due (#308, ADR 0012).
  * Galaxy 26.1 announces no event when an invocation ends, and measured on
  * galaxy-dev it ends about 3 s after its last job, so a sync that finds every
