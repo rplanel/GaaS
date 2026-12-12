@@ -375,7 +375,7 @@ function summaryOf(key: string, name: string, type: string): ColumnSummary {
  * query to the table being dropped.
  */
 function dropSummaries() {
-  const connections = [...summaries.values()].map(summary => summary.kind === 'numbers' ? summary.histogram : summary.categories)
+  const connections = [...summaries.values()].map(connectionOf)
   summaries.clear()
   for (const connection of connections)
     connection.pause()
@@ -383,14 +383,65 @@ function dropSummaries() {
     connection.destroy()
 }
 
+/** The connection of a column summary, whichever its kind. */
+function connectionOf(summary: ColumnSummary) {
+  return summary.kind === 'numbers' ? summary.histogram : summary.categories
+}
+
+/** The key of the summary each observed header holds. */
+const observedKeys = new WeakMap<Element, string>()
+
+/**
+ * Pauses each column summary while its header is out of view, so that a
+ * filter change sends it no query; back in view, it catches up (#305). With
+ * no root, the observer also counts what `UTable`'s root clips as the rows
+ * scroll sideways. Where there is none to use, every summary answers.
+ */
+const headerObserver = typeof IntersectionObserver === 'undefined'
+  ? undefined
+  : new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const key = observedKeys.get(entry.target)
+        const summary = key === undefined ? undefined : summaries.get(key)
+        if (!summary)
+          continue
+        if (entry.isIntersecting)
+          connectionOf(summary).resume()
+        else
+          connectionOf(summary).pause()
+      }
+    })
+onBeforeUnmount(() => headerObserver?.disconnect())
+
+/**
+ * A function ref observing the header of the summary `key`: made once per
+ * header, so that each draw of it does not observe it anew.
+ */
+function observeHeader(key: string) {
+  let observed: Element | undefined
+  return (element: unknown) => {
+    const next = element instanceof Element ? element : undefined
+    if (next === observed)
+      return
+    if (observed)
+      headerObserver?.unobserve(observed)
+    observed = next
+    if (next) {
+      observedKeys.set(next, key)
+      headerObserver?.observe(next)
+    }
+  }
+}
+
 function headerOf(name: string, type: string) {
   const key = `${tableName.value}:${name}`
   const made = headers.get(key)
   if (made)
     return made
+  const observe = observeHeader(key)
   const header = () => {
     const summary = summaryOf(key, name, type)
-    return h('div', { class: 'flex flex-col gap-1' }, [
+    return h('div', { ref: observe, class: 'flex flex-col gap-1' }, [
       h(UButton, {
         'color': 'neutral',
         'variant': 'ghost',

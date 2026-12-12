@@ -2,13 +2,13 @@ import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-cor
 import type { ExprNode, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import type { PageEngine } from '../usePageEngine'
-import { MosaicClient } from '@uwdata/mosaic-core'
 import { cast, column, count, isNull, literal, or, Query, sql } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, readonly, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
 import { isTextType } from './columnTypes'
 import { errorText } from './errorText'
+import { SummaryClient } from './summaryClient'
 
 /**
  * How many of a column's most frequent values get a labelled segment of their
@@ -62,6 +62,11 @@ export interface ColumnCategories {
   filtered: ShallowRef<number[]>
   /** What the column is filtered on, if anything. */
   picked: Ref<CategoryPick | undefined>
+  /**
+   * Whether the filters changed while the summary was paused, and it has
+   * not drawn what they leave yet: its filtered layer is of before.
+   */
+  updating: Readonly<Ref<boolean>>
   error: Readonly<Ref<Error | undefined>>
   /** Filter the rows on `pick`, or clear the column's filter with undefined. */
   pick: (pick: CategoryPick | undefined) => void
@@ -138,9 +143,7 @@ export function connectColumnCategories(params: {
     return sql`CASE WHEN ${empty} THEN ${literal(EMPTY)} ELSE coalesce(${ranked}, CASE WHEN ${value} IN (SELECT value_text FROM ${derived} WHERE NOT labelled AND row_count > 1) THEN ${literal(TAIL)} ELSE ${literal(UNIQUE)} END) END`
   }
 
-  class CategoriesClient extends MosaicClient {
-    destroyed = false
-
+  class CategoriesClient extends SummaryClient {
     // Mosaic does not catch a failed `prepare()`. One that fails after the
     // table is gone, its summary unmounted, has nothing to tell anyone.
     override async prepare() {
@@ -247,11 +250,6 @@ export function connectColumnCategories(params: {
     reset() {
       picked.value = undefined
     }
-
-    override destroy() {
-      this.destroyed = true
-      super.destroy()
-    }
   }
 
   const client = new CategoriesClient(selection)
@@ -300,6 +298,7 @@ export function connectColumnCategories(params: {
     distinct,
     filtered,
     picked,
+    updating: readonly(client.updating),
     error,
     pick: (pick) => {
       picked.value = pick
@@ -307,15 +306,8 @@ export function connectColumnCategories(params: {
     },
     tailValueAt: offset => readTailValue(`rows_before_next > ${beforeTail + Math.max(0, Math.floor(offset))}`),
     tailValueRanked: rank => readTailValue('TRUE', Math.max(0, Math.floor(rank))),
-    // A disabled Mosaic client answers no filter change, and queries once
-    // enabled again if one came meanwhile.
-    pause: () => {
-      client.enabled = false
-    },
-    resume: () => {
-      if (!client.destroyed)
-        client.enabled = true
-    },
+    pause: () => client.pause(),
+    resume: () => client.resume(),
     destroy: () => {
       // Its clause goes with it, so no filter is left that nothing shows.
       if (picked.value)

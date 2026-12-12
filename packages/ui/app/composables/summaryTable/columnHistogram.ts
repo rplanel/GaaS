@@ -1,13 +1,14 @@
 import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-core'
 import type { ExprNode, ExprValue, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
-import { clauseInterval, MosaicClient } from '@uwdata/mosaic-core'
+import { clauseInterval } from '@uwdata/mosaic-core'
 import { and, cast, column, count, float64, floor, isBetween, isNotNull, isNull, literal, max, min, mul, or, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, readonly, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
 import { isBigIntegerType, isFloatingType } from './columnTypes'
 import { errorText } from './errorText'
+import { SummaryClient } from './summaryClient'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
 export const HISTOGRAM_BINS = 18
@@ -66,6 +67,11 @@ export interface ColumnHistogram {
   rangeText: Ref<{ from: string, to: string }>
   /** Whether the column summary has drawn: its total is read. */
   ready: Ref<boolean>
+  /**
+   * Whether the filters changed while the histogram was paused, and it has
+   * not drawn what they leave yet: its filtered layer is of before.
+   */
+  updating: Readonly<Ref<boolean>>
   error: Readonly<Ref<Error | undefined>>
   /**
    * Filter the rows to values from `range[0]` to `range[1]`, or clear the
@@ -212,9 +218,7 @@ export function connectColumnHistogram(params: {
       .groupby(literal(1))
   }
 
-  class HistogramClient extends MosaicClient {
-    destroyed = false
-
+  class HistogramClient extends SummaryClient {
     // Mosaic does not catch a failed `prepare()`. One that fails after the
     // table is gone, its histogram unmounted, has nothing to tell anyone.
     override async prepare() {
@@ -293,11 +297,6 @@ export function connectColumnHistogram(params: {
       rangedBy = undefined
       brush.value = undefined
       rangeText.value = { from: '', to: '' }
-    }
-
-    override destroy() {
-      this.destroyed = true
-      super.destroy()
     }
   }
 
@@ -414,6 +413,7 @@ export function connectColumnHistogram(params: {
     brush,
     rangeText,
     ready,
+    updating: readonly(client.updating),
     error,
     keptBy: async (range) => {
       const predicate = intervalClause(range).predicate
@@ -460,15 +460,8 @@ export function connectColumnHistogram(params: {
       if (current && rangedBy !== 'bounds')
         selection.activate(intervalClause([current.min, current.max]))
     },
-    // A disabled Mosaic client answers no filter change, and queries once
-    // enabled again if one came meanwhile.
-    pause: () => {
-      client.enabled = false
-    },
-    resume: () => {
-      if (!client.destroyed)
-        client.enabled = true
-    },
+    pause: () => client.pause(),
+    resume: () => client.resume(),
     destroy: () => {
       // Its clauses go with it, so no filter is left that nothing shows. The
       // brush's is cleared even when unset, as before typed bounds: made
