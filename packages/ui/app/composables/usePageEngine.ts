@@ -238,13 +238,18 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   // pick in the same column, which the tables would answer at once, pays for
   // its queries again. A brush keeps them: it builds on hover, and its many
   // moves read the tables.
+  //
+  // A selection that is reset ("Clear filters") has no active clause, and
+  // Mosaic answers it with null and keeps its tables: the brush's next move,
+  // its source unchanged, would read tables filtered by what was just
+  // cleared (#313). They are cleared here too.
   const { preaggregator } = coordinator
   const request = preaggregator.request.bind(preaggregator)
   preaggregator.request = (client, selection, clause) => {
-    if (clause?.meta?.type === 'point') {
+    if (!clause || clause.meta?.type === 'point') {
       // As Mosaic does when another clause becomes the active one: tables
-      // built for a brush before this pick do not filter by it, and must not
-      // answer that brush's next move.
+      // built for a brush before this pick or reset were filtered by what
+      // was set then, and must not answer that brush's next move.
       preaggregator.clear()
       return null
     }
