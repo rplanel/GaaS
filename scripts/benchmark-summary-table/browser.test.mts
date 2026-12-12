@@ -339,6 +339,8 @@ describe('runOnce', () => {
     pickQueries?: number
     /** How many requests scrolling the rows to their last column posts DuckDB: the summaries coming into view catch up. */
     scrollQueries?: number
+    /** How long after the scroll, in ms of wall time, the summaries hear of it, as an `IntersectionObserver` is told a frame or more later. */
+    scrollHeardAfter?: number
     /** How many requests the search leaves in flight for good, if any: it freezes. */
     stuckSearch?: number
     /** Whether the page's main thread is blocked: it answers no `evaluate`. */
@@ -355,7 +357,7 @@ describe('runOnce', () => {
    * from its source, in the page's own context, as Playwright does: a
    * function the page runs can use none of this module's names.
    */
-  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, scrollQueries = 3, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
+  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, scrollQueries = 3, scrollHeardAfter = 0, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
     const ok = status >= 200 && status < 300
     const clock = { now: 0 }
     const inPage = vm.createContext({ performance: { now: () => clock.now } })
@@ -432,14 +434,15 @@ describe('runOnce', () => {
           },
         }
       }
-      if (selector === '[data-slot="root"]:has(> table[data-slot="base"])') {
+      if (selector === 'thead th') {
         return {
-          // Run in the page, it would scroll the rows to their last column.
-          evaluate: async (scroll: (root: { scrollLeft: number, scrollWidth: number }) => void) => {
-            const root = { scrollLeft: 0, scrollWidth: 4000 }
-            scroll(root)
+          count: async () => 4,
+          // The last header cell: scrolled into view, the summaries it passes catch up.
+          scrollIntoViewIfNeeded: async () => {
             seen.atScroll = { filtered, clearing }
-            if (root.scrollLeft === root.scrollWidth)
+            if (scrollHeardAfter)
+              setTimeout(() => work(scrollQueries, 500), scrollHeardAfter)
+            else
               work(scrollQueries, 500)
           },
         }
@@ -468,7 +471,7 @@ describe('runOnce', () => {
       evaluate: async (check: (arg: unknown) => unknown, arg?: unknown) => blocked
         ? new Promise<never>(() => {})
         : (vm.runInContext(`(${check.toString()})`, inPage) as (arg: unknown) => unknown)(arg),
-      locator: (selector: string) => ({ first: () => element(selector) }),
+      locator: (selector: string) => ({ first: () => element(selector), last: () => element(selector) }),
       getByRole: (role: string, { name }: { name: string }) => {
         if (role === 'button' && name === 'Clear filters') {
           return {
@@ -562,12 +565,36 @@ describe('runOnce', () => {
     assert.ok(seen.closed)
   })
 
+  it('times the catch-up after the scroll though the summaries hear of it later', async () => {
+    const { browser } = fakeBrowser({ scrollHeardAfter: 150 })
+    const outcomes = await runOnce({ browser, url, timeoutMs: 2000 })
+    assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 3 })
+  })
+
+  it('times a scroll nothing reacts to as no time and no query', async () => {
+    const { browser } = fakeBrowser({ scrollQueries: 0 })
+    const outcomes = await runOnce({ browser, url, timeoutMs })
+    assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 0 })
+  })
+
   // A broken timeout would hang here: the test fails at its own limit instead.
   it('reports a step still busy at the timeout as frozen, saying what is in flight', { timeout: 5000 }, async () => {
     const { browser } = fakeBrowser({ stuckSearch: 3 })
     const outcomes = await runOnce({ browser, url, timeoutMs })
     assert.deepEqual(outcomes.search, { failed: 'froze: still busy after 0 s, with 3 DuckDB requests in flight, the last activity 0.0 s before' })
     assert.deepEqual(outcomes.pick, { ms: 450, queries: 2 })
+  })
+
+  it('times the catch-up after the scroll though the summaries hear of it later', async () => {
+    const { browser } = fakeBrowser({ scrollHeardAfter: 150 })
+    const outcomes = await runOnce({ browser, url, timeoutMs: 2000 })
+    assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 3 })
+  })
+
+  it('times a scroll nothing reacts to as no time and no query', async () => {
+    const { browser } = fakeBrowser({ scrollQueries: 0 })
+    const outcomes = await runOnce({ browser, url, timeoutMs })
+    assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 0 })
   })
 
   // A broken timeout would hang here: the test fails at its own limit instead.

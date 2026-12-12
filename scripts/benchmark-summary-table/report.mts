@@ -18,7 +18,7 @@ export const STEPS = [
   { key: 'brushReady', title: 'Hover before a brush', measures: 'from the pointer entering a histogram, which has Mosaic pre-aggregate for a brush, until DuckDB is idle' },
   { key: 'brush', title: 'Redraw after a brush', measures: 'from the pointer pressed on that histogram, dragged over 35% of its width and released, until every summary and the rows are redrawn and the range inputs show what the brush keeps' },
   { key: 'pick', title: 'Redraw after a pick', measures: 'from Enter pressed on the most frequent value of the first column of categories (a click, from the keyboard), filters cleared, until every summary and the rows are redrawn' },
-  { key: 'scrollAfterPick', title: 'Scroll sideways after a pick', measures: 'from the rows scrolled to their last column, the pick still set, until every column summary that came into view is redrawn and DuckDB is idle' },
+  { key: 'scrollAfterPick', title: 'Scroll sideways after a pick', measures: 'from the last column scrolled into view, the pick still set, until every column summary that came into view is redrawn and DuckDB is idle' },
   { key: 'search', title: 'Search', measures: 'from the first query the search box sends (after its 250 ms pause for typing), filters cleared, until every summary and the rows are redrawn' },
 ] as const
 

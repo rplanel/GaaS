@@ -109,9 +109,6 @@ export interface Probe {
 /** The id `UDashboardPanel` gives the panel of `/test/summary-table`. */
 const PANEL = 'dashboard-panel-summary-table-test-page'
 
-/** The element that scrolls the summary table's rows and headers: `UTable`'s root. */
-const ROWS_ROOT = '[data-slot="root"]:has(> table[data-slot="base"])'
-
 /**
  * Installed before any script of the page runs, handed `settledAt` and
  * `pageError` by `probeScript`.
@@ -327,12 +324,18 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
       })
     }, () => clearFilters(page, timeoutMs))
 
-    // The pick still set: the summaries that come into view catch up (#305).
+    // The pick still set: the summaries that come into view catch up
+    // (#305). Scrolling the last header cell into view scrolls whichever
+    // element holds the columns, the table's or the page's.
+    const lastColumn = page.locator('thead th').last()
     await step('scrollAfterPick', async () => {
+      if (!await lastColumn.count())
+        throw new StepFailed('no column')
       const start = await now(page)
-      await page.locator(ROWS_ROOT).first().evaluate((root: Element) => {
-        root.scrollLeft = root.scrollWidth
-      })
+      await lastColumn.scrollIntoViewIfNeeded()
+      // The summaries hear of the scroll a frame or more later: settled at
+      // once, the page would be idle with their catch-up not started yet.
+      await activitySince(page, start, QUIET_MS)
       return settled(page, start, timeoutMs)
     })
 
@@ -366,6 +369,22 @@ async function clearFilters(page: Page, timeoutMs: number) {
     const start = await now(page)
     await button.click()
     await settled(page, start, timeoutMs)
+  }
+}
+
+/**
+ * Wait until the page has changed or asked DuckDB anything since `since`
+ * (page clock), for at most `ms` of wall time: a page that does not react
+ * is not waited for longer.
+ */
+async function activitySince(page: Page, since: number, ms: number) {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    const active = await orLate(page.evaluate(since =>
+      (window as unknown as { __benchmark: Probe }).__benchmark.lastActivity > since, since), deadline - Date.now(), false)
+    if (active)
+      return
+    await new Promise(resolve => setTimeout(resolve, 20))
   }
 }
 
