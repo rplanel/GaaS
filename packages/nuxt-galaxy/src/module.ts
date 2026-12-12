@@ -2,6 +2,7 @@ import process from 'node:process'
 import {
   addImports,
   addImportsDir,
+  addPlugin,
   addServerHandler,
   addServerImportsDir,
   addServerPlugin,
@@ -468,6 +469,11 @@ export default defineNuxtModule<ModuleOptions>({
         from: resolver.resolve(composable.path), // path of composable
       })
     }
+
+    // A failed query keeps its `Error` in the Pinia Colada cache, which the
+    // server puts into the payload; devalue cannot serialise an `Error`, so
+    // without this plugin the whole page answers 500 (#302).
+    addPlugin(resolver.resolve('./runtime/app/plugins/errorPayload'))
 
     // Query imports from pinia-colada
     addImportsDir(resolver.resolve('./runtime/app/queries'))
