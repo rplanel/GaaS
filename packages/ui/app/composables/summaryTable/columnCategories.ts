@@ -269,15 +269,19 @@ export function connectColumnCategories(params: {
     return { source: client, clients: new Set([client]), meta: { type: 'point' }, fields: [value], value: pick ?? null, predicate }
   }
 
-  /** The first of the tail's values, ordered by count, that `where` keeps, past `skip` of them. */
+  /**
+   * The first of the tail's values, ordered by count, that `where` keeps, past
+   * `skip` of them. None once the summary is destroyed: its caller picks the
+   * value read, which would set a filter no summary draws (#312).
+   */
   async function readTailValue(where: string, skip = 0): Promise<TailValue | undefined> {
-    if (!derivedTable)
+    if (!derivedTable || client.destroyed)
       return undefined
     const [row] = (await coordinator.query(`
       SELECT value_text, row_count FROM ${derivedTable}
       WHERE NOT labelled AND row_count > 1 AND ${where}
       ORDER BY value_rank LIMIT 1 OFFSET ${skip}`) as FlechetteTable).toArray()
-    if (!row)
+    if (!row || client.destroyed)
       return undefined
     const tailValue = String(row.value_text)
     const left = await coordinator.query(
@@ -286,6 +290,8 @@ export function connectColumnCategories(params: {
       Query.from(table).select({ count: count() }).where(sql`${value} = ${literal(tailValue)}`, selection.predicate(client, true) ?? []),
       { cache: false },
     ) as FlechetteTable
+    if (client.destroyed)
+      return undefined
     return { value: tailValue, rows: Number(row.row_count), left: Number(left.toArray()[0]?.count ?? 0) }
   }
 

@@ -22,6 +22,9 @@ vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (!url.startsWith(STORAGE))
     return realFetch(input, init)
+  // 25 values twice each: the 20 most frequent are labelled, 5 are the tail.
+  if (url.endsWith('-tail.csv'))
+    return new Response(`id,name\n${Array.from({ length: 50 }, (_, i) => `${i},v${i % 25 + 1}`).join('\n')}\n`)
   return new Response('id,name,score\n1,Thoeris,0.5\n2,Gabija,1.5\n3,,\n')
 })
 
@@ -43,11 +46,12 @@ afterEach(async () => {
     await usePageEngine().drop(name)
 })
 
-async function loadTable() {
+/** A loaded table: `id,name,score` over three rows, or `id,name` with a tail of values. */
+async function loadTable(rows: 'small' | 'tail' = 'small') {
   const engine = usePageEngine()
   const name = engine.newTableName()
   loadedNames.push(name)
-  await engine.load(name, { url: `${STORAGE}${name}.csv`, format: 'csv' })
+  await engine.load(name, { url: `${STORAGE}${name}${rows === 'tail' ? '-tail' : ''}.csv`, format: 'csv' })
   return name
 }
 
@@ -74,10 +78,11 @@ function watchCoordinator() {
 
 /**
  * The page's coordinator, but `destroyNow` is called once its `answers`-th
- * query answers (from 1), before the summary reading it goes on. `destroyNow`
- * notes in `destroyedAt` how many of `sent` had been sent by then.
+ * query answers (from 1), before the summary reading it goes on, counting
+ * only the answers that come while `counting()` holds. `destroyNow` notes in
+ * `destroyedAt` how many of `sent` had been sent by then.
  */
-function destroyingAfter(sent: string[], answers: number, destroy: () => void) {
+function destroyingAfter(sent: string[], answers: number, destroy: () => void, counting = () => true) {
   const { coordinator } = usePageEngine()
   const state: { destroyedAt?: number } = {}
   function destroyNow() {
@@ -87,7 +92,7 @@ function destroyingAfter(sent: string[], answers: number, destroy: () => void) {
   let answered = 0
   const destroying = Object.create(coordinator) as typeof coordinator
   destroying.query = ((sql, options) => coordinator.query(sql, options).then((result) => {
-    if (++answered === answers)
+    if (counting() && ++answered === answers)
       destroyNow()
     return result
   })) as typeof coordinator.query
@@ -134,13 +139,18 @@ describe('a column summary destroyed while it reads its totals', { timeout: 30_0
   })
 
   // A column of decimals reads its range, then its infinities, then its
-  // counts: destroyed after the range (1) or the infinities (2).
-  it.each([1, 2])('sends no query once a histogram is destroyed after %i of its reads', async (answers) => {
+  // counts: destroyed after the range (1) or the infinities (2). A column of
+  // integers reads no infinities: its counts follow its range.
+  it.each([
+    { column: 'score', type: 'DOUBLE', answers: 1 },
+    { column: 'score', type: 'DOUBLE', answers: 2 },
+    { column: 'id', type: 'BIGINT', answers: 1 },
+  ])('sends no query once a histogram of $type is destroyed after $answers of its reads', async ({ column, type, answers }) => {
     const name = await loadTable()
     const { sent, connected } = watchCoordinator()
     let histogram: ColumnHistogram | undefined
     const { coordinator, state } = destroyingAfter(sent, answers, () => histogram!.destroy())
-    histogram = connectColumnHistogram({ coordinator, table: name, column: 'score', type: 'DOUBLE', selection: Selection.crossfilter() })
+    histogram = connectColumnHistogram({ coordinator, table: name, column, type, selection: Selection.crossfilter() })
 
     await vi.waitFor(() => expect(state.destroyedAt).toBeDefined())
     await connected[0]!.pending
@@ -159,5 +169,51 @@ describe('a column summary destroyed while it reads its totals', { timeout: 30_0
     expect(sent.length).toBeGreaterThanOrEqual(3)
     expect(histogram.ready.value).toBe(true)
     expect(histogram.emptyTotal.value).toBe(1)
+  })
+
+  // A value of the tail is read by two queries: the value, then its rows the
+  // other filters leave. Its caller picks it once read, so a value read for a
+  // destroyed summary would set a filter nothing draws.
+  it.each([1, 2])('reads no tail value once a summary of categories is destroyed after %i of its queries', async (answers) => {
+    const engine = usePageEngine()
+    const name = await loadTable('tail')
+    const { sent, connected } = watchCoordinator()
+    let categories: ColumnCategories | undefined
+    let armed = false
+    const { coordinator, state } = destroyingAfter(sent, answers, () => categories!.destroy(), () => armed)
+    categories = connectColumnCategories({ engine: { ...engine, coordinator }, table: name, column: 'name', type: 'VARCHAR', selection: Selection.crossfilter() })
+    summaries.push(categories)
+    await vi.waitFor(() => expect(connected[0]?.initialized).toBe(true))
+    expect(categories.segments.value.at(-1)).toMatchObject({ segment: 'tail', values: 5 })
+
+    armed = true
+    expect(await categories.tailValueRanked(0)).toBeUndefined()
+    expect(state.destroyedAt).toBeDefined()
+    expect(sent.slice(state.destroyedAt)).toEqual([])
+  })
+
+  it('reads no tail value of a summary of categories already destroyed', async () => {
+    const engine = usePageEngine()
+    const name = await loadTable('tail')
+    const { sent, connected } = watchCoordinator()
+    const categories = connectColumnCategories({ engine, table: name, column: 'name', type: 'VARCHAR', selection: Selection.crossfilter() })
+    await vi.waitFor(() => expect(connected[0]?.initialized).toBe(true))
+
+    categories.destroy()
+    const destroyedAt = sent.length
+    expect(await categories.tailValueRanked(0)).toBeUndefined()
+    expect(sent.slice(destroyedAt)).toEqual([])
+  })
+
+  it('reads a tail value of a summary of categories that is not destroyed', async () => {
+    const engine = usePageEngine()
+    const name = await loadTable('tail')
+    const { connected } = watchCoordinator()
+    const categories = connectColumnCategories({ engine, table: name, column: 'name', type: 'VARCHAR', selection: Selection.crossfilter() })
+    summaries.push(categories)
+    await vi.waitFor(() => expect(connected[0]?.initialized).toBe(true))
+
+    // Ties read alphabetically, so the tail holds v5 to v9.
+    expect(await categories.tailValueRanked(0)).toEqual({ value: 'v5', rows: 2, left: 2 })
   })
 })
