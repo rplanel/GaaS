@@ -228,7 +228,9 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   // Each table built is noted against the loaded tables it reads, so that
   // dropping one table leaves every other table's brush its own.
   //
-  // A pick (a point clause) is answered by plain queries instead (#304).
+  // A pick (a point clause: a category or the ∅ bar picked in a summary, or
+  // a point filter a sibling plot sets) is answered by plain queries instead
+  // (#304).
   // Mosaic would build one table per other summary at the moment of the pick,
   // one at a time, holding every other query back. On a table of 45 columns
   // and 2 million rows, the builds took 19.7 s of a 20 s redraw, and the

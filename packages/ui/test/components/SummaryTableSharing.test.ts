@@ -176,6 +176,15 @@ class RowCounter extends MosaicClient {
   }
 }
 
+/** The tables Mosaic pre-aggregated into, in its own schema, read uncached. */
+async function preaggregatedTables() {
+  const result = await usePageEngine().coordinator.query(
+    `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'mosaic'`,
+    { cache: false },
+  )
+  return result.toArray().map(row => String(row.name))
+}
+
 function connectSibling<T extends MosaicClient>(sibling: T): T {
   siblings.push(sibling)
   usePageEngine().coordinator.connect(sibling)
@@ -216,6 +225,25 @@ describe('a summary table sharing its filters with sibling plots', { timeout: 60
     await segment(w, 'system', 'Gabija').trigger('keydown', { key: 'Enter' })
     await vi.waitFor(() => expect(rowCount(w)).toBe('1 of 5 rows'), { timeout: 15_000 })
     await vi.waitFor(() => expect(sibling.count).toBe(1), { timeout: 15_000 })
+  })
+
+  // A sibling's point filter is a pick like the table's own: the column
+  // summaries redraw by plain queries, not pre-aggregates (#304, R4).
+  it('redraws its column summaries without pre-aggregating for a sibling\'s point filter', async () => {
+    const selection = Selection.crossfilter()
+    const { w, names } = await mountTable({ selection })
+    await untilLoaded(w, '5 rows')
+    const sibling = connectSibling(new RowCounter(await loadedName(names), selection))
+    await vi.waitFor(() => expect(sibling.count).toBe(5), { timeout: 15_000 })
+    const before = await preaggregatedTables()
+
+    selection.update(clausePoint('system', 'Thoeris', { source: sibling }))
+
+    await vi.waitFor(() => {
+      expect(rowCount(w)).toBe('2 of 5 rows')
+      expect(filteredValues(w, 'accession')).toEqual(['NP_A', 'NP_D'])
+    }, { timeout: 15_000 })
+    expect(await preaggregatedTables()).toEqual(before)
   })
 
   it('keeps its filters to itself when the page hands it no filter state', async () => {
