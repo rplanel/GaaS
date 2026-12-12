@@ -287,6 +287,57 @@ describe('a pick and pre-aggregation', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(w.text()).toMatch(/(?<![\d,])0 of 100 rows/), { timeout: 10_000 })
     expect(bodyRows(w)).toEqual([])
   })
+
+  // Clearing a pick is a point clause too, with no filter: the tables built
+  // for the second brush, filtered to Avs, must not answer the next one (R1).
+  it('counts every family in a brush moved after the pick is cleared', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    await untilHistogram(w, 'id')
+    await brush(w, 'id', 0, 100)
+    await untilLoaded(w, '52 of 100 rows')
+    await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Avs'))
+    await untilLoaded(w, '3 of 100 rows')
+    await brush(w, 'id', 150, 190)
+    await vi.waitFor(() => expect(w.text()).toMatch(/(?<![\d,])0 of 100 rows/), { timeout: 10_000 })
+
+    await clearButton(w, 'family').trigger('click')
+    await untilLoaded(w, '21 of 100 rows')
+    await brush(w, 'id', 120, 195)
+
+    await untilLoaded(w, '39 of 100 rows')
+  })
+
+  it('redraws the other summaries without pre-aggregating when ∅ is picked', async () => {
+    const w = await mountTypedEmpties()
+    await untilLoaded(w, '5 rows')
+    await untilHistogram(w, 'score')
+    await untilSegmented(w, 'name')
+    const before = await preaggregatedTables()
+
+    await emptyBar(w, 'score', 'total').trigger('click')
+
+    await untilLoaded(w, '3 of 5 rows')
+    await vi.waitFor(() => expect(sum(segments(w, 'name', 'filtered').map(s => s.width)) / sum(segments(w, 'name', 'total').map(s => s.width))).toBeCloseTo(3 / 5, 1), { timeout: 10_000 })
+    expect(await preaggregatedTables()).toEqual(before)
+  })
+
+  // A hover still readies a brush after a pick: its builds are not put off
+  // to the brush's first move.
+  it('pre-aggregates for a brush on hover after a pick', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    await untilHistogram(w, 'id')
+    await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Thoeris'))
+    await untilLoaded(w, '30 of 100 rows')
+    const before = await preaggregatedTables()
+
+    summaryOf(w, 'id').find('svg').element.dispatchEvent(new PointerEvent('pointerenter', { pointerId: 1 }))
+
+    await vi.waitFor(async () => expect((await preaggregatedTables()).length).toBeGreaterThan(before.length), { timeout: 10_000 })
+  })
 })
 
 describe('picking another segment', { timeout: 30_000 }, () => {
