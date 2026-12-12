@@ -297,7 +297,9 @@ export function connectColumnHistogram(params: {
   /**
    * The source of the clause on the empty rows. It is not the client, whose
    * interval clause Mosaic pre-aggregates by pixel: a clause of another shape
-   * from the same source would be read as an interval. It filters every
+   * from the same source would be read as an interval. The page engine keeps
+   * point clauses away from pre-aggregation (#304), so this one would not be
+   * today, but the two stay apart rather than rely on it. It filters every
    * summary but this one, as the interval does.
    */
   const emptySource = {
