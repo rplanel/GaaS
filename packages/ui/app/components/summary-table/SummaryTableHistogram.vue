@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ColumnHistogram, HistogramBins } from '../../composables/summaryTable/columnHistogram'
+import { format as d3Format } from 'd3'
 import { HISTOGRAM_WIDTH } from '../../composables/summaryTable/columnHistogram'
 
 /**
@@ -62,9 +63,18 @@ const totalBars = computed(() => bars(histogram.total.value))
 // Once drawn, an error is a failed filtered query: its counts are stale.
 const filteredBars = computed(() => error.value ? [] : bars(histogram.filtered.value))
 
+/** A value from 10⁹ up, as a label shows it: `1.7e+18`. */
+const scientific = d3Format('.3~e')
+
+/**
+ * A value as the caption, a bin's name and the range inputs' placeholders
+ * show it. The range inputs themselves keep every digit.
+ */
 function format(value: number) {
   if (!Number.isFinite(value))
     return value > 0 ? '∞' : '−∞'
+  if (Math.abs(value) >= 1e9)
+    return scientific(value)
   if (Number.isInteger(value))
     return value.toLocaleString('en')
   return Math.abs(value) >= 1
