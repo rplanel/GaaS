@@ -341,6 +341,8 @@ describe('runOnce', () => {
     scrollQueries?: number
     /** How long after the scroll, in ms of wall time, the summaries hear of it, as an `IntersectionObserver` is told a frame or more later. */
     scrollHeardAfter?: number
+    /** Whether the scroll brings no summary into view: the page neither queries nor changes. */
+    scrollIgnored?: boolean
     /** How many requests the search leaves in flight for good, if any: it freezes. */
     stuckSearch?: number
     /** Whether the page's main thread is blocked: it answers no `evaluate`. */
@@ -357,7 +359,7 @@ describe('runOnce', () => {
    * from its source, in the page's own context, as Playwright does: a
    * function the page runs can use none of this module's names.
    */
-  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, scrollQueries = 3, scrollHeardAfter = 0, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
+  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, scrollQueries = 3, scrollHeardAfter = 0, scrollIgnored = false, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
     const ok = status >= 200 && status < 300
     const clock = { now: 0 }
     const inPage = vm.createContext({ performance: { now: () => clock.now } })
@@ -440,6 +442,8 @@ describe('runOnce', () => {
           // The last header cell: scrolled into view, the summaries it passes catch up.
           scrollIntoViewIfNeeded: async () => {
             seen.atScroll = { filtered, clearing }
+            if (scrollIgnored)
+              return
             if (scrollHeardAfter)
               setTimeout(() => work(scrollQueries, 500), scrollHeardAfter)
             else
@@ -571,10 +575,19 @@ describe('runOnce', () => {
     assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 3 })
   })
 
-  it('times a scroll nothing reacts to as no time and no query', async () => {
+  it('times a scroll that redraws with no query', async () => {
     const { browser } = fakeBrowser({ scrollQueries: 0 })
     const outcomes = await runOnce({ browser, url, timeoutMs })
     assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 0 })
+  })
+
+  // R3 on !312: a wait for activity that never comes would hang here; the
+  // test fails at its own limit instead.
+  it('times a scroll nothing reacts to as no time and no query, once the quiet time has passed', { timeout: 5000 }, async () => {
+    const { browser } = fakeBrowser({ scrollIgnored: true })
+    const outcomes = await runOnce({ browser, url, timeoutMs })
+    assert.deepEqual(outcomes.scrollAfterPick, { ms: 0, queries: 0 })
+    assert.deepEqual(outcomes.search, { ms: 700, queries: 1 })
   })
 
   // A broken timeout would hang here: the test fails at its own limit instead.
@@ -583,18 +596,6 @@ describe('runOnce', () => {
     const outcomes = await runOnce({ browser, url, timeoutMs })
     assert.deepEqual(outcomes.search, { failed: 'froze: still busy after 0 s, with 3 DuckDB requests in flight, the last activity 0.0 s before' })
     assert.deepEqual(outcomes.pick, { ms: 450, queries: 2 })
-  })
-
-  it('times the catch-up after the scroll though the summaries hear of it later', async () => {
-    const { browser } = fakeBrowser({ scrollHeardAfter: 150 })
-    const outcomes = await runOnce({ browser, url, timeoutMs: 2000 })
-    assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 3 })
-  })
-
-  it('times a scroll nothing reacts to as no time and no query', async () => {
-    const { browser } = fakeBrowser({ scrollQueries: 0 })
-    const outcomes = await runOnce({ browser, url, timeoutMs })
-    assert.deepEqual(outcomes.scrollAfterPick, { ms: 500, queries: 0 })
   })
 
   // A broken timeout would hang here: the test fails at its own limit instead.
