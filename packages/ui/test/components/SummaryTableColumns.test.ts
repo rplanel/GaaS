@@ -36,7 +36,8 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * -05). DuckDB-WASM, here as in the browser, loads no ICU, so it writes a
  * zoned timestamp in UTC. `times.parquet`: 3 rows of `id`, `day` (2024-01-15,
  * 44 BC and 100 BC, whose text sorts against their time order) and `at_ns`
- * (a TIMESTAMP_NS, NULL in row 3).
+ * (a TIMESTAMP_NS, NULL in row 3) and `span` (an INTERVAL: 2 days, 10 days,
+ * NULL).
  *
  * `empties.parquet`: 7 rows. `name` is NULL in row 2 and an empty string in
  * row 3; `score` is NULL in row 2 and NaN in row 3.
@@ -325,14 +326,14 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     }
   })
 
-  it('sorts dates by time, not by the text drawn for them', async () => {
+  it('sorts dates and durations by time, not by the text drawn for them', async () => {
     const w = await mountTable({ source: { bucket: 'analysis_files', path: 'times.parquet' } })
     await untilLoaded(w, '3 rows')
 
     expect(bodyRows(w)).toEqual([
-      ['1', '2024-01-15', '2024-01-15 10:30:00.123456789'],
-      ['2', '0044-03-15 (BC)', '2023-12-31 23:59:59.5'],
-      ['3', '0100-01-01 (BC)', ''],
+      ['1', '2024-01-15', '2024-01-15 10:30:00.123456789', '2 days'],
+      ['2', '0044-03-15 (BC)', '2023-12-31 23:59:59.5', '10 days'],
+      ['3', '0100-01-01 (BC)', '', ''],
     ])
 
     // As text, 0044 BC would come before 0100 BC.
@@ -347,6 +348,13 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     await untilIds(w, ['2', '1', '3'])
     await sortBy(w, 'at_ns')
     await untilIds(w, ['1', '2', '3'])
+    await sortBy(w, 'at_ns')
+
+    // As text, 10 days would come before 2 days.
+    await sortBy(w, 'span')
+    await untilIds(w, ['1', '2', '3'])
+    await sortBy(w, 'span')
+    await untilIds(w, ['2', '1', '3'])
   })
 
   it('offers to clear a filter the shared filter state held before the table loaded', async () => {

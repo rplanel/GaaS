@@ -28,14 +28,14 @@ export function isTextType(type: string) {
 }
 
 /**
- * Whether a column of this DuckDB type holds dates or times (DATE, TIME,
- * TIMESTAMP and their variants, `TIMESTAMP_NS` or `WITH TIME ZONE`), whose
- * cells read as DuckDB writes them as text. Arrow would hand them over as
- * instants or counts, which the browser shows in the reader's time zone or
- * as a bare number.
+ * Whether a column of this DuckDB type holds dates, times or durations (DATE,
+ * TIME, TIMESTAMP and their variants, `TIMESTAMP_NS` or `WITH TIME ZONE`, and
+ * INTERVAL), whose cells read as DuckDB writes them as text. Arrow would hand
+ * them over as instants or counts, which the browser shows in the reader's
+ * time zone or as bare numbers.
  */
 export function isTemporalType(type: string) {
-  return /^(?:DATE|TIME)/i.test(type)
+  return /^(?:DATE|TIME|INTERVAL)/i.test(type)
 }
 
 /**
