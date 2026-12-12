@@ -309,6 +309,27 @@ describe('a pick and pre-aggregation', { timeout: 30_000 }, () => {
     await untilLoaded(w, '39 of 100 rows')
   })
 
+  // "Clear filters" sends no clause at all, so nothing marks the tables built
+  // for the second brush, filtered to Avs, as stale (#313).
+  it('counts every family in a brush moved after "Clear filters"', async () => {
+    const w = await mountTable('categories.csv')
+    await untilLoaded(w, '100 rows')
+    await untilSegmented(w, 'family')
+    await untilHistogram(w, 'id')
+    await brush(w, 'id', 0, 100)
+    await untilLoaded(w, '52 of 100 rows')
+    await pointAt(w, 'family', 'click', middleOf(w, 'family', 'Avs'))
+    await untilLoaded(w, '3 of 100 rows')
+    await brush(w, 'id', 150, 190)
+    await vi.waitFor(() => expect(w.text()).toMatch(/(?<![\d,])0 of 100 rows/), { timeout: 10_000 })
+
+    await clearFiltersButton(w).trigger('click')
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 100 rows'), { timeout: 10_000 })
+    await brush(w, 'id', 120, 195)
+
+    await untilLoaded(w, '39 of 100 rows')
+  })
+
   it('redraws the other summaries without pre-aggregating when ∅ is picked', async () => {
     const w = await mountTypedEmpties()
     await untilLoaded(w, '5 rows')
