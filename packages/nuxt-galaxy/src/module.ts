@@ -2,6 +2,7 @@ import process from 'node:process'
 import {
   addImports,
   addImportsDir,
+  addPlugin,
   addServerHandler,
   addServerImportsDir,
   addServerPlugin,
@@ -468,6 +469,9 @@ export default defineNuxtModule<ModuleOptions>({
         from: resolver.resolve(composable.path), // path of composable
       })
     }
+
+    // Lets a failed query's `Error` through the payload (#302, see `reduceError`).
+    addPlugin(resolver.resolve('./runtime/app/plugins/errorPayload'))
 
     // Query imports from pinia-colada
     addImportsDir(resolver.resolve('./runtime/app/queries'))
