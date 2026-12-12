@@ -2,11 +2,11 @@ import type { Coordinator, Selection } from '@uwdata/mosaic-core'
 import type { FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import { MosaicClient } from '@uwdata/mosaic-core'
-import { asc, column, count, desc, Query } from '@uwdata/mosaic-sql'
+import { asc, cast, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
-import { isEmptyCell } from './columnTypes'
+import { isEmptyCell, isTemporalType } from './columnTypes'
 import { errorText } from './errorText'
 
 /** Rows fetched per query as the reader scrolls. */
@@ -121,16 +121,19 @@ export function connectSummaryTableRows(params: {
       // Empty cells last either way: NULL, and an empty string or NaN, which
       // DuckDB would sort among the values. Rows that tie stay in file order,
       // by the row column: DuckDB picks tied rows afresh for each page, so
-      // without it one page repeats rows another leaves out.
+      // without it one page repeats rows another leaves out. The sort names
+      // its column with the table: an ORDER BY reads a bare name as the
+      // select's alias first, which for a date or time is its text.
       const sort = this.#sort
       const sorted = sort && columns.value.find(({ name }) => name === sort.column)
       return Query.from(table)
-        .select(columns.value.map(column => column.name))
+        // A date or time cell as DuckDB writes it, under its own name (#296).
+        .select(...columns.value.map(({ name, type }) => isTemporalType(type) ? { [name]: cast(column(name), 'VARCHAR') } : name))
         .where(filter ?? [])
         .orderby(sort && sorted
           ? [
-              asc(isEmptyCell(column(sort.column), sorted.type)),
-              (sort.descending ? desc : asc)(column(sort.column)),
+              asc(isEmptyCell(column(sort.column, table), sorted.type)),
+              (sort.descending ? desc : asc)(column(sort.column, table)),
               ...rowColumn ? [asc(column(rowColumn))] : [],
             ]
           : [])

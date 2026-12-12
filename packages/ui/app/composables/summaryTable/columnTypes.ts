@@ -28,6 +28,17 @@ export function isTextType(type: string) {
 }
 
 /**
+ * Whether a column of this DuckDB type holds dates or times (DATE, TIME,
+ * TIMESTAMP and their variants, `TIMESTAMP_NS` or `WITH TIME ZONE`), whose
+ * cells read as DuckDB writes them as text. Arrow would hand them over as
+ * instants or counts, which the browser shows in the reader's time zone or
+ * as a bare number.
+ */
+export function isTemporalType(type: string) {
+  return /^(?:DATE|TIME)/i.test(type)
+}
+
+/**
  * Whether `value`, a cell of a column of DuckDB type `type`, is empty: NULL,
  * an empty string in a column of text, or NaN in a column of floating-point
  * numbers.
