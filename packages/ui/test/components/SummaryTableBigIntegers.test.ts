@@ -317,6 +317,55 @@ describe('a summary table over integers past 2⁵³', { timeout: 30_000 }, () =>
     }
   })
 
+  // 2⁵³ + 3 is no double: it reads as 2⁵³ + 4, which a brush shows and a
+  // reader may type back. Compared exactly, that bound would drop it (R1).
+  it('keeps, typed back, the value a brush shows for an integer that is no double', async () => {
+    const { coordinator } = usePageEngine()
+    await coordinator.exec(`CREATE OR REPLACE TABLE odd_big_values AS SELECT * FROM (VALUES (9007199254740995::BIGINT), (12::BIGINT)) AS t(big)`)
+    const selection = Selection.crossfilter()
+    const histogram = connectColumnHistogram({ coordinator, table: 'odd_big_values', column: 'big', type: 'BIGINT', selection })
+    /** The rows the column's filter leaves, as another summary counts them. */
+    const kept = async () => {
+      const result = await coordinator.query(
+        Query.from('odd_big_values').select({ n: count() }).where(selection.predicate({} as never) as never),
+        { cache: false },
+      )
+      return Number(result.toArray()[0]!.n)
+    }
+    try {
+      await vi.waitFor(() => expect(histogram.bins.value).toBeDefined(), { timeout: 10_000 })
+      const shown = await histogram.keptBy([histogram.bins.value!.min, histogram.bins.value!.max])
+      expect(shown?.map(String)).toEqual(['12', '9007199254740996'])
+
+      histogram.filterBetween(shown![1], undefined)
+      expect(await kept()).toBe(1)
+      histogram.filterBetween(undefined, shown![1])
+      expect(await kept()).toBe(2)
+    }
+    finally {
+      histogram.destroy()
+      await coordinator.exec('DROP TABLE odd_big_values')
+    }
+  })
+
+  // Decision 7 holds in every column of numbers, from 10⁹ exactly (R2).
+  it('labels a decimal column in scientific notation from 10⁹ up, and as before below it', async () => {
+    const { coordinator } = usePageEngine()
+    await coordinator.exec(`CREATE OR REPLACE TABLE threshold_values AS SELECT * FROM (VALUES (999999999.5::DOUBLE), (1e9::DOUBLE)) AS t(score)`)
+    const histogram = connectColumnHistogram({ coordinator, table: 'threshold_values', column: 'score', type: 'DOUBLE', selection: Selection.crossfilter() })
+    try {
+      wrapper = await mountSuspended(SummaryTableHistogram, { props: { histogram, column: 'score' } })
+      const w = wrapper
+      await vi.waitFor(() => expect(w.find('figcaption').text()).toBe('999,999,999.5 to 1e+9'), { timeout: 10_000 })
+    }
+    finally {
+      wrapper?.unmount()
+      wrapper = undefined
+      histogram.destroy()
+      await coordinator.exec('DROP TABLE threshold_values')
+    }
+  })
+
   it('keeps the rows, their count and the other summaries when one column summary fails', async () => {
     const logged = spy(vi.spyOn(log, 'error').mockImplementation(() => {}))
     const { coordinator } = usePageEngine()
