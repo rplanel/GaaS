@@ -6,7 +6,7 @@ import { asc, cast, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
-import { isEmptyCell, isTemporalType } from './columnTypes'
+import { isBigIntegerType, isEmptyCell, isTemporalType } from './columnTypes'
 import { errorText } from './errorText'
 
 /** Rows fetched per query as the reader scrolls. */
@@ -123,12 +123,14 @@ export function connectSummaryTableRows(params: {
       // by the row column: DuckDB picks tied rows afresh for each page, so
       // without it one page repeats rows another leaves out. The sort names
       // its column with the table: an ORDER BY reads a bare name as the
-      // select's alias first, which for a date, time or duration is its text.
+      // select's alias first, which for a date, time, duration or big
+      // integer is its text.
       const sort = this.#sort
       const sorted = sort && columns.value.find(({ name }) => name === sort.column)
       return Query.from(table)
-        // A date, time or duration cell as DuckDB writes it, under its own name (#296).
-        .select(...columns.value.map(({ name, type }) => isTemporalType(type) ? { [name]: cast(column(name), 'VARCHAR') } : name))
+        // A date, time or duration cell as DuckDB writes it, under its own
+        // name (#296), and a 64- or 128-bit integer too, exactly (#294).
+        .select(...columns.value.map(({ name, type }) => isTemporalType(type) || isBigIntegerType(type) ? { [name]: cast(column(name), 'VARCHAR') } : name))
         .where(filter ?? [])
         .orderby(sort && sorted
           ? [

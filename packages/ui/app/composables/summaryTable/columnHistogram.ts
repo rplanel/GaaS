@@ -2,11 +2,11 @@ import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-cor
 import type { ExprNode, ExprValue, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import { clauseInterval, MosaicClient } from '@uwdata/mosaic-core'
-import { and, column, count, float64, floor, isBetween, isNotNull, isNull, literal, max, min, mul, or, Query, sql, sub } from '@uwdata/mosaic-sql'
+import { and, cast, column, count, float64, floor, isBetween, isNotNull, isNull, literal, max, min, mul, or, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
 import { isRetriedByMosaic } from '../usePageEngine'
-import { isFloatingType } from './columnTypes'
+import { isBigIntegerType, isFloatingType } from './columnTypes'
 import { errorText } from './errorText'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
@@ -162,6 +162,10 @@ export function connectColumnHistogram(params: {
 }): ColumnHistogram {
   const { coordinator, table, selection } = params
   const field = column(params.column)
+  // The column as its histogram reads it: a 64- or 128-bit integer is
+  // binned, filtered and read back as a DOUBLE, rounded past 2⁵³, since
+  // Mosaic cannot hand it over as a number (#294, #299).
+  const summarised = isBigIntegerType(params.type) ? cast(field, 'DOUBLE') : field
   // NaN is no number: it counts as empty with NULL. An infinity is a value,
   // drawn in an end bin, though the bins span the finite values alone.
   const floating = isFloatingType(params.type)
@@ -200,7 +204,7 @@ export function connectColumnHistogram(params: {
 
   /** Rows per bin, the empty rows in a bin of their own. */
   function countsQuery(current: HistogramBins | undefined, filter?: FilterExpr | null) {
-    const bin = current ? binOf(field, current, floating) : literal(0)
+    const bin = current ? binOf(summarised, current, floating) : literal(0)
     return Query.from(table)
       .select({ bin: sql`CASE WHEN ${valued} THEN ${bin} ELSE ${literal(EMPTY_BIN)} END`, count: count() })
       .where(filter ?? [])
@@ -229,10 +233,10 @@ export function connectColumnHistogram(params: {
       const finite = floating ? sql`isfinite(${field})` : isNotNull(field)
       const range = await coordinator.query(
         Query.from(table).select({
-          min: sql`min(${field}) FILTER (WHERE ${finite})`,
-          max: sql`max(${field}) FILTER (WHERE ${finite})`,
-          lowest: min(field),
-          highest: max(field),
+          min: sql`min(${summarised}) FILTER (WHERE ${finite})`,
+          max: sql`max(${summarised}) FILTER (WHERE ${finite})`,
+          lowest: min(summarised),
+          highest: max(summarised),
         }).where(valued),
       ) as FlechetteTable
       if (this.destroyed)
@@ -345,13 +349,13 @@ export function connectColumnHistogram(params: {
     const [from, to] = bounds ?? []
     const kept: ExprValue[] = [valued]
     if (from !== undefined)
-      kept.push(sql`${field} >= ${literal(from)}`)
+      kept.push(sql`${summarised} >= ${literal(from)}`)
     if (to !== undefined)
-      kept.push(sql`${field} <= ${literal(to)}`)
+      kept.push(sql`${summarised} <= ${literal(to)}`)
     return {
       source: boundsSource,
       clients: new Set([client]),
-      fields: [field],
+      fields: [summarised],
       value: bounds,
       predicate: bounds ? and(...kept) : null,
     }
@@ -383,9 +387,9 @@ export function connectColumnHistogram(params: {
   function intervalClause(range: [number, number] | null): SelectionClause {
     const current = bins.value
     if (!range || !current)
-      return clauseInterval(field, null, { source: client })
+      return clauseInterval(summarised, null, { source: client })
     const domain: [number, number] = [current.start, current.start + current.count * current.step]
-    const clause = clauseInterval(field, range, {
+    const clause = clauseInterval(summarised, range, {
       source: client,
       scale: pixelBinnable ? { type: 'linear', domain, range: [0, HISTOGRAM_WIDTH] } : undefined,
       pixelSize: 1,
@@ -396,7 +400,7 @@ export function connectColumnHistogram(params: {
     // orders above every number, is never kept.
     const scale = HISTOGRAM_WIDTH / (domain[1] - domain[0])
     const pixel = (value: ExprValue) => floor(mul(float64(scale), sub(value, float64(domain[0]))))
-    const placed = sql`LEAST(GREATEST(${pixel(field)}, 0), ${literal(HISTOGRAM_WIDTH)})`
+    const placed = sql`LEAST(GREATEST(${pixel(summarised)}, 0), ${literal(HISTOGRAM_WIDTH)})`
     return { ...clause, predicate: and(valued, isBetween(placed, [pixel(literal(range[0])), pixel(literal(range[1]))])) }
   }
 
@@ -416,7 +420,7 @@ export function connectColumnHistogram(params: {
       if (!predicate)
         return undefined
       const [row] = (await coordinator.query(
-        Query.from(table).select({ low: min(field), high: max(field) }).where(predicate),
+        Query.from(table).select({ low: min(summarised), high: max(summarised) }).where(predicate),
       ) as FlechetteTable).toArray()
       if (row?.low === null || row?.low === undefined)
         return undefined
