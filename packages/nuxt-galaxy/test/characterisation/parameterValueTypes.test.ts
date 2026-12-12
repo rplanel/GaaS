@@ -329,22 +329,24 @@ function admitSelectParameterValue(
 /**
  * One recorded integer or float parameter's `value`.
  *
- * Here to keep them **string**, which is what they are on both releases:
- * `IntegerToolParameter`'s doctest asserts `('value', u'10')` and
+ * Here to keep a declared value a **string**, which is what it is on every
+ * release: `IntegerToolParameter`'s doctest asserts `('value', u'10')` and
  * `FloatToolParameter`'s `('value', u'3.141592')`, byte-identical at 22.05 and
  * 26.1, and the 26.1 recording carries `dist_thresh: "4000"`. They inherit
  * `TextToolParameter`, which 26.1 did not change the way it changed
  * `BooleanToolParameter` — so this is the assertion that would notice if a
  * later release changed them too, rather than a reader finding out (#110).
+ * Or `null`, for a parameter with no value to send: ClipKIT's optional float
+ * `gaps` declares none and is recorded so at 26.1 (#273).
  */
 function admitNumericParameterValue(
   where: string,
   value: unknown,
 ): GalaxyIntegerToolParameter['value'] | GalaxyFloatToolParameter['value'] {
-  if (typeof value === 'string') {
+  if (value === null || typeof value === 'string') {
     return value
   }
-  throw new TypeError(`${where}: an integer or float parameter's declared value is a string, not ${preview(value)}`)
+  throw new TypeError(`${where}: an integer or float parameter's declared value is a string or null, not ${preview(value)}`)
 }
 
 /**
@@ -622,13 +624,7 @@ describe('the saved tool state of every recorded step is a WorkflowToolParameter
  * Compared whole rather than filtered out, so a refusal that changes wording
  * or stops happening fails here too: the fix for one removes its entry.
  */
-const KNOWN_REFUSALS: Partial<Record<string, string[]>> = {
-  // #273: Galaxy 26.1 sends `value: null` for a number parameter that
-  // declares no value, and the declared type says string.
-  'tool-availability': [
-    'toolshed.g2.bx.psu.edu/repos/iuc/clipkit/clipkit/2.16.2+galaxy0@2.16.2+galaxy0 · gaps: an integer or float parameter\'s declared value is a string, not null',
-  ],
-}
+const KNOWN_REFUSALS: Partial<Record<string, string[]>> = {}
 
 describe('the value of every recorded parameter is one its declared type admits', () => {
   for (const slug of Object.values(FIXTURES)) {
@@ -674,6 +670,20 @@ describe('a text parameter recorded as `text`', () => {
     const { textPlaced } = walkDeclaredValues(Object.values(FIXTURES).map(loadFixture))
 
     expect(textPlaced).toBe(8)
+  })
+})
+
+describe('an integer or float parameter', () => {
+  it('declares a string or null, and anything else is refused', () => {
+    // `'10'` is the doctests' declared value; `null` is ClipKIT's `gaps`,
+    // which declares none (#273). A number, a list, `undefined` and a
+    // boolean are shapes no release's serializer writes for a number
+    // parameter, so they must throw rather than pass in silence.
+    expect(admitNumericParameterValue('one number parameter', '10')).toBe('10')
+    expect(admitNumericParameterValue('one number parameter', null)).toBeNull()
+    for (const bad of [10, ['10'], undefined, true]) {
+      expect(() => admitNumericParameterValue('one number parameter', bad)).toThrow(TypeError)
+    }
   })
 })
 
