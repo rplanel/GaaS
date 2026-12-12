@@ -299,20 +299,22 @@ export interface GalaxyFloatToolParameter extends BaseToolParameter {
    * `to_dict` writes `value_to_basic(get_initial_value(…))`, and
    * `get_initial_value` converts a non-empty declared value to a number and
    * answers `None` otherwise (`basic.py:453` / `:527` at 22.05, `:541` /
-   * `:614` at 26.1). The serializer then writes a number back as a string —
-   * `u'10'` and `u'3.141592'` in the doctests, never a number — and `None`
-   * as follows:
+   * `:614` at 26.1). The serializer then writes that number back as a
+   * string — `u'10'` and `u'3.141592'` in the doctests, never a number, and
+   * not always as the tool wrote it (a float's `value="1"` comes back
+   * `"1.0"`) — and `None` as follows:
    *
    * - 22.05 refuses at load a parameter neither `optional` nor declaring a
    *   value ("the attribute 'value' must be set for non optional
    *   parameters", `:410-411` / `:486-487`), so a `null` there is an
    *   optional parameter's. One written `value=""` loads, and its `None` is
    *   written as `""` (`SimpleTextToolParameter.to_json`, `:335-341`).
-   * - 24.1 dropped that check but kept that `to_json` (`:369-375`), so a
-   *   required parameter declaring no value answers `""`, and an optional
-   *   one `null`.
-   * - 26.1 dropped the override too, so `ToolParameter.to_json`'s bare
-   *   `unicodify(value)` writes `None` as `null`, required or not.
+   * - 23.2 dropped that check but kept that `to_json` until 24.1
+   *   (`:369-375`), so there a required parameter declaring no value
+   *   answers `""`, and an optional one `null`.
+   * - From 24.2 `to_json` is a bare `unicodify(value)`, which writes `None`
+   *   as `null`, required or not; 26.1 inherits it from `ToolParameter`
+   *   (`:279-281`).
    *
    * Recorded: `dist_thresh: "4000"` at 26.1, and ClipKIT's optional float
    * `gaps`, declaring none, as `null` at 26.1. The widgets read the step's

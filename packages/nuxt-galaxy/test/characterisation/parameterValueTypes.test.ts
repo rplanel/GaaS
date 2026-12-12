@@ -327,17 +327,18 @@ function admitSelectParameterValue(
 }
 
 /**
- * One recorded integer or float parameter's `value`.
+ * One recorded integer or float parameter's `value`: a string, or `null`
+ * for a parameter with no value to send.
  *
- * Here to keep a declared value a **string**, which is what it is on every
+ * Here to keep a declared value a **string**, never a number, on every
  * release: `IntegerToolParameter`'s doctest asserts `('value', u'10')` and
  * `FloatToolParameter`'s `('value', u'3.141592')`, byte-identical at 22.05 and
  * 26.1, and the 26.1 recording carries `dist_thresh: "4000"`. They inherit
  * `TextToolParameter`, which 26.1 did not change the way it changed
  * `BooleanToolParameter` — so this is the assertion that would notice if a
  * later release changed them too, rather than a reader finding out (#110).
- * Or `null`, for a parameter with no value to send: ClipKIT's optional float
- * `gaps` declares none and is recorded so at 26.1 (#273).
+ * The `null` is ClipKIT's optional float `gaps`, which declares no value and
+ * is recorded so at 26.1 (#273).
  */
 function admitNumericParameterValue(
   where: string,
@@ -623,6 +624,8 @@ describe('the saved tool state of every recorded step is a WorkflowToolParameter
  *
  * Compared whole rather than filtered out, so a refusal that changes wording
  * or stops happening fails here too: the fix for one removes its entry.
+ * Empty since #273 removed the last; a new recording that brings a refusal
+ * owed elsewhere adds it here, naming its issue.
  */
 const KNOWN_REFUSALS: Partial<Record<string, string[]>> = {}
 
@@ -676,12 +679,14 @@ describe('a text parameter recorded as `text`', () => {
 describe('an integer or float parameter', () => {
   it('declares a string or null, and anything else is refused', () => {
     // `'10'` is the doctests' declared value; `null` is ClipKIT's `gaps`,
-    // which declares none (#273). A number, a list, `undefined` and a
-    // boolean are shapes no release's serializer writes for a number
-    // parameter, so they must throw rather than pass in silence.
+    // which declares none (#273); `''` is what 22.05 to 24.1 write for a
+    // required one with nothing to send. A number, a list, an object,
+    // `undefined` and a boolean are shapes no release's serializer writes
+    // for a number parameter, so they must throw rather than pass in silence.
     expect(admitNumericParameterValue('one number parameter', '10')).toBe('10')
     expect(admitNumericParameterValue('one number parameter', null)).toBeNull()
-    for (const bad of [10, ['10'], undefined, true]) {
+    expect(admitNumericParameterValue('one number parameter', '')).toBe('')
+    for (const bad of [10, ['10'], {}, undefined, true]) {
       expect(() => admitNumericParameterValue('one number parameter', bad)).toThrow(TypeError)
     }
   })
