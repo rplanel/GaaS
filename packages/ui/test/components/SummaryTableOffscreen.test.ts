@@ -12,7 +12,7 @@ import { createNodeDuckDB } from '../nodeDuckDB'
 /**
  * A column summary scrolled out of view sends no query when a filter
  * changes, and catches up when it comes back into view, saying it is
- * updating until then (#305). Mounted over a real file in a real DuckDB
+ * redrawing until then (#305). Mounted over a real file in a real DuckDB
  * (`test/nodeDuckDB.ts`); Storage is faked, and so is the
  * `IntersectionObserver` that tells the table which headers are in view,
  * since happy-dom lays nothing out.
@@ -216,7 +216,7 @@ describe('a column summary out of view', { timeout: 60_000 }, () => {
     // Thoeris's rows are ids 1 and 4, accessions NP_A and NP_D.
     { column: 'accession', kind: 'summary of categories', before: ['NP_A', 'NP_B', 'NP_C', 'NP_D', 'NP_E'], after: ['NP_A', 'NP_D'], filtered: filteredValues },
     { column: 'id', kind: 'histogram', before: [0, 1, 2, 3, 4], after: [0, 3], filtered: filteredBins },
-  ])('sends a $kind no query on a filter change, and back in view shows it is updating until it draws the current filter', async ({ column, before, after, filtered }) => {
+  ])('sends a $kind no query on a filter change, and back in view shows it is redrawing until it draws the current filter', async ({ column, before, after, filtered }) => {
     const w = await mountTable()
     await untilLoaded(w)
     // Drawn, a summary's coloured layer waits for its first query.
@@ -236,10 +236,10 @@ describe('a column summary out of view', { timeout: 60_000 }, () => {
     scroll(w, column, true)
     await w.vm.$nextTick()
     expect(summaryOf(w, column).attributes('aria-busy')).toBe('true')
-    expect(summaryOf(w, column).text()).toContain('Updating')
+    expect(summaryOf(w, column).text()).toContain('Redrawing')
     await vi.waitFor(() => expect(summaryOf(w, column).attributes('aria-busy')).toBeUndefined(), { timeout: 15_000 })
     expect(filtered(w, column)).toEqual(after)
-    expect(summaryOf(w, column).text()).not.toContain('Updating')
+    expect(summaryOf(w, column).text()).not.toContain('Redrawing')
     expect(sent.filter(sql => isSummaryQuery(sql, column))).toHaveLength(1)
   })
 
@@ -288,7 +288,7 @@ describe('a column summary out of view', { timeout: 60_000 }, () => {
     expect(summaryOf(w, 'accession').attributes('aria-busy')).toBeUndefined()
   })
 
-  it('shows a summary that stayed in view as current, never updating', async () => {
+  it('shows a summary that stayed in view as current, never redrawing', async () => {
     const w = await mountTable()
     await untilLoaded(w)
     await pickThoeris(w)

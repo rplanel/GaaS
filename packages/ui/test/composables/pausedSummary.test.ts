@@ -9,7 +9,7 @@ import { createNodeDuckDB } from '../nodeDuckDB'
 
 /**
  * A column summary paused, as one scrolled out of view is, answers no filter
- * change; resumed, it reads the current one, and says it is updating until
+ * change; resumed, it reads the current one, and says it is redrawing until
  * that answer is drawn (#305).
  */
 
@@ -101,7 +101,7 @@ const KINDS = [
 ] as const
 
 describe('a paused column summary', { timeout: 30_000 }, () => {
-  it.each(KINDS)('sends no query on a filter change while a $kind is paused, and is updating once resumed until it draws the current one', async ({ connect, filter }) => {
+  it.each(KINDS)('sends no query on a filter change while a $kind is paused, and is redrawing once resumed until it draws the current one', async ({ connect, filter }) => {
     const name = await loadTable()
     const { sent, connected } = watchCoordinator()
     const selection = Selection.crossfilter()
@@ -110,25 +110,25 @@ describe('a paused column summary', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(connected[0]?.initialized).toBe(true))
     await connected[0]!.pending
     expect(left()).toBe(3)
-    expect(summary.updating.value).toBe(false)
+    expect(summary.redrawing.value).toBe(false)
 
     summary.pause()
     const pausedAt = sent.length
     filter(selection)
     await connected[0]!.pending
     expect(sent.slice(pausedAt)).toEqual([])
-    expect(summary.updating.value).toBe(true)
+    expect(summary.redrawing.value).toBe(true)
 
     summary.resume()
     // Its query is sent, and has not answered: the old layer is not current.
     expect(sent.length).toBeGreaterThan(pausedAt)
-    expect(summary.updating.value).toBe(true)
+    expect(summary.redrawing.value).toBe(true)
     expect(left()).toBe(3)
-    await vi.waitFor(() => expect(summary.updating.value).toBe(false))
+    await vi.waitFor(() => expect(summary.redrawing.value).toBe(false))
     expect(left()).toBe(1)
   })
 
-  it.each(KINDS)('is not updating and sends no query once a $kind resumes with no filter changed meanwhile', async ({ connect }) => {
+  it.each(KINDS)('is not redrawing and sends no query once a $kind resumes with no filter changed meanwhile', async ({ connect }) => {
     const name = await loadTable()
     const { sent, connected } = watchCoordinator()
     const { summary } = connect(name, Selection.crossfilter())
@@ -141,10 +141,10 @@ describe('a paused column summary', { timeout: 30_000 }, () => {
     summary.resume()
     await connected[0]!.pending
     expect(sent.slice(pausedAt)).toEqual([])
-    expect(summary.updating.value).toBe(false)
+    expect(summary.redrawing.value).toBe(false)
   })
 
-  it('stays updating when paused again before its answer, and a filter changes then', async () => {
+  it('stays redrawing when paused again before its answer, and a filter changes then', async () => {
     const name = await loadTable()
     const { connected } = watchCoordinator()
     const selection = Selection.crossfilter()
@@ -162,10 +162,10 @@ describe('a paused column summary', { timeout: 30_000 }, () => {
     // Gabija's answer is drawn, but is not what the filters leave now.
     await answered
     expect(left()).toBe(1)
-    expect(summary.updating.value).toBe(true)
+    expect(summary.redrawing.value).toBe(true)
 
     summary.resume()
-    await vi.waitFor(() => expect(summary.updating.value).toBe(false))
+    await vi.waitFor(() => expect(summary.redrawing.value).toBe(false))
     // Thoeris's row: one row left, its score in the first bin.
     expect(summary.filtered.value[0]).toBe(1)
   })

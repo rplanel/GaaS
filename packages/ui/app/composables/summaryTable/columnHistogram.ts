@@ -71,7 +71,7 @@ export interface ColumnHistogram {
    * Whether the filters changed while the histogram was paused, and it has
    * not drawn what they leave yet: its filtered layer is of before.
    */
-  updating: Readonly<Ref<boolean>>
+  redrawing: Readonly<Ref<boolean>>
   error: Readonly<Ref<Error | undefined>>
   /**
    * Filter the rows to values from `range[0]` to `range[1]`, or clear the
@@ -415,7 +415,7 @@ export function connectColumnHistogram(params: {
     brush,
     rangeText,
     ready,
-    updating: readonly(client.updating),
+    redrawing: readonly(client.redrawing),
     error,
     keptBy: async (range) => {
       const predicate = intervalClause(range).predicate

@@ -8,13 +8,13 @@ import { ref } from 'vue'
  *
  * A paused client answers no filter change: Mosaic keeps its request and
  * sends it once the client is enabled again. Until that answer is drawn,
- * the summary shows the filters of before, and says it is updating.
+ * the summary shows the filters of before, and says it is redrawing.
  */
 export class SummaryClient extends MosaicClient {
   destroyed = false
 
   /** Whether a filter changed while the summary was paused, and its answer is not drawn yet. */
-  readonly updating = ref(false)
+  readonly redrawing = ref(false)
 
   /** Whether the summary is drawn: a hidden column's is not. */
   #drawn = true
@@ -24,7 +24,7 @@ export class SummaryClient extends MosaicClient {
   // Mosaic calls it for every filter change, and keeps it while paused.
   override requestQuery(query?: Query) {
     if (!this.enabled && !this.destroyed)
-      this.updating.value = true
+      this.redrawing.value = true
     return super.requestQuery(query)
   }
 
@@ -54,12 +54,12 @@ export class SummaryClient extends MosaicClient {
     // Enabled, it sends the request kept while paused, whose answer
     // `pending` is then.
     this.enabled = enabled
-    if (enabled && this.updating.value)
+    if (enabled && this.redrawing.value)
       this.#settle()
   }
 
   /**
-   * Clear `updating` once the latest query has answered: a later one sent
+   * Clear `redrawing` once the latest query has answered: a later one sent
    * meanwhile is waited for in turn. Paused again first, the summary is not
    * current, and it waits again once enabled.
    */
@@ -70,7 +70,7 @@ export class SummaryClient extends MosaicClient {
         return
       if (this.pending !== pending)
         return this.#settle()
-      this.updating.value = false
+      this.redrawing.value = false
     })
   }
 

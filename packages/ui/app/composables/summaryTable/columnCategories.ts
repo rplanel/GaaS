@@ -66,7 +66,7 @@ export interface ColumnCategories {
    * Whether the filters changed while the summary was paused, and it has
    * not drawn what they leave yet: its filtered layer is of before.
    */
-  updating: Readonly<Ref<boolean>>
+  redrawing: Readonly<Ref<boolean>>
   error: Readonly<Ref<Error | undefined>>
   /** Filter the rows on `pick`, or clear the column's filter with undefined. */
   pick: (pick: CategoryPick | undefined) => void
@@ -300,7 +300,7 @@ export function connectColumnCategories(params: {
     distinct,
     filtered,
     picked,
-    updating: readonly(client.updating),
+    redrawing: readonly(client.redrawing),
     error,
     pick: (pick) => {
       picked.value = pick
