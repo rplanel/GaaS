@@ -153,6 +153,8 @@ export function connectColumnCategories(params: {
       }
     }
 
+    // A summary destroyed while it reads sends nothing more: its table may
+    // be dropped by then, and every query to it would fail for nothing (#312).
     async #readTotal() {
       // Ordered by count, then by value, so that ties read alphabetically.
       const order = 'row_count DESC, value_text'
@@ -169,9 +171,13 @@ export function connectColumnCategories(params: {
             count(*) OVER () AS distinct_values
           FROM (SELECT ${value} AS value_text, count(*) AS row_count FROM ${table} WHERE NOT (${empty}) GROUP BY ALL)
         )`)
+      if (this.destroyed)
+        return
       const top = await coordinator.query(
         `SELECT value_text, row_count FROM ${derived} WHERE labelled ORDER BY value_rank`,
       ) as FlechetteTable
+      if (this.destroyed)
+        return
       const [rest] = (await coordinator.query(`
         SELECT count(*) AS distinct_values,
           count(*) FILTER (WHERE NOT labelled AND row_count > 1) AS tail_values,
@@ -179,6 +185,8 @@ export function connectColumnCategories(params: {
           count(*) FILTER (WHERE NOT labelled AND row_count = 1) AS unique_values,
           coalesce(sum(row_count) FILTER (WHERE NOT labelled AND row_count = 1), 0) AS unique_rows
         FROM ${derived}`) as FlechetteTable).toArray()
+      if (this.destroyed)
+        return
       const emptyRows = await coordinator.query(
         Query.from(table).select({ count: count() }).where(empty),
       ) as FlechetteTable
