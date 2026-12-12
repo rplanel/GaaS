@@ -65,6 +65,42 @@ describe('stepRunner', () => {
     assert.deepEqual(outcomes, { firstSummary: { ms: 912 }, ready: { ms: 1831 } })
   })
 
+  it('counts the DuckDB queries the page posted during each timed step', async () => {
+    let posted = 4
+    const { outcomes, step } = stepRunner(() => false, async () => posted)
+    await step('pick', async () => {
+      posted += 3
+      return 450
+    })
+    await step('search', async () => 700)
+    assert.deepEqual(outcomes, { pick: { ms: 450, queries: 3 }, search: { ms: 700, queries: 0 } })
+  })
+
+  it('counts and times from after the step\'s preparation, which fails the step when it fails', async () => {
+    let posted = 0
+    const { outcomes, step } = stepRunner(() => false, async () => posted)
+    await step('pick', async () => {
+      posted += 2
+      return 450
+    }, async () => {
+      posted += 5
+    })
+    await step('search', async () => 700, async () => {
+      throw new StepFailed('froze: still busy after 180 s')
+    })
+    assert.deepEqual(outcomes, { pick: { ms: 450, queries: 2 }, search: { failed: 'froze: still busy after 180 s' } })
+  })
+
+  it('times a step whose queries cannot be counted, leaving its count out', async () => {
+    let readable = true
+    const { outcomes, step } = stepRunner(() => false, async () => readable ? 4 : undefined)
+    await step('pick', async () => {
+      readable = false
+      return 450
+    })
+    assert.deepEqual(outcomes, { pick: { ms: 450 } })
+  })
+
   it('runs no step after one fails, and says which failed and how', async () => {
     const { outcomes, step } = stepRunner(() => false)
     const ran: string[] = []
@@ -301,6 +337,8 @@ describe('runOnce', () => {
     brushQueries?: number
     /** How many requests a pick posts DuckDB; with none, the pick misses and nothing changes. */
     pickQueries?: number
+    /** How many requests scrolling the rows to their last column posts DuckDB: the summaries coming into view catch up. */
+    scrollQueries?: number
     /** How many requests the search leaves in flight for good, if any: it freezes. */
     stuckSearch?: number
     /** Whether the page's main thread is blocked: it answers no `evaluate`. */
@@ -317,7 +355,7 @@ describe('runOnce', () => {
    * from its source, in the page's own context, as Playwright does: a
    * function the page runs can use none of this module's names.
    */
-  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
+  function fakeBrowser({ status = 200, statusText = 'OK', loadQueries = 6, brushQueries = 2, pickQueries = 2, scrollQueries = 3, stuckSearch = 0, blocked = false, crashOnPick = false }: Scenario = {}) {
     const ok = status >= 200 && status < 300
     const clock = { now: 0 }
     const inPage = vm.createContext({ performance: { now: () => clock.now } })
@@ -366,7 +404,7 @@ describe('runOnce', () => {
     let probed = false
     /** What the page was showing when the pick and the search were made. */
     interface State { filtered: boolean, clearing: boolean }
-    const seen = { searched: undefined as string | undefined, closed: false, atPick: undefined as State | undefined, atSearch: undefined as State | undefined }
+    const seen = { searched: undefined as string | undefined, closed: false, atPick: undefined as State | undefined, atScroll: undefined as State | undefined, atSearch: undefined as State | undefined }
 
     function element(selector: string) {
       if (selector.includes('figure[data-summary="histogram"]')) {
@@ -391,6 +429,18 @@ describe('runOnce', () => {
               filtered = true
               work(pickQueries, 450)
             }
+          },
+        }
+      }
+      if (selector === '[data-slot="root"]:has(> table[data-slot="base"])') {
+        return {
+          // Run in the page, it would scroll the rows to their last column.
+          evaluate: async (scroll: (root: { scrollLeft: number, scrollWidth: number }) => void) => {
+            const root = { scrollLeft: 0, scrollWidth: 4000 }
+            scroll(root)
+            seen.atScroll = { filtered, clearing }
+            if (root.scrollLeft === root.scrollWidth)
+              work(scrollQueries, 500)
           },
         }
       }
@@ -494,14 +544,18 @@ describe('runOnce', () => {
   it('times each step, each from its own start, and searches the value it picked', async () => {
     const { browser, seen } = fakeBrowser()
     assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
-      firstSummary: { ms: 900 },
-      ready: { ms: 1800 },
-      brushReady: { ms: 300 },
-      brush: { ms: 640 },
-      pick: { ms: 450 },
-      search: { ms: 700 },
+      firstSummary: { ms: 900, queries: 6 },
+      ready: { ms: 1800, queries: 0 },
+      brushReady: { ms: 300, queries: 1 },
+      brush: { ms: 640, queries: 2 },
+      // Not the query clearing the brush sends before it.
+      pick: { ms: 450, queries: 2 },
+      scrollAfterPick: { ms: 500, queries: 3 },
+      search: { ms: 700, queries: 1 },
     })
     assert.equal(seen.searched, 'CAS_Class1')
+    // The scroll with the pick still set.
+    assert.deepEqual(seen.atScroll, { filtered: true, clearing: false })
     // Each from a page with no filter set, its redraw done.
     assert.deepEqual(seen.atPick, { filtered: false, clearing: false })
     assert.deepEqual(seen.atSearch, { filtered: false, clearing: false })
@@ -513,7 +567,7 @@ describe('runOnce', () => {
     const { browser } = fakeBrowser({ stuckSearch: 3 })
     const outcomes = await runOnce({ browser, url, timeoutMs })
     assert.deepEqual(outcomes.search, { failed: 'froze: still busy after 0 s, with 3 DuckDB requests in flight, the last activity 0.0 s before' })
-    assert.deepEqual(outcomes.pick, { ms: 450 })
+    assert.deepEqual(outcomes.pick, { ms: 450, queries: 2 })
   })
 
   // A broken timeout would hang here: the test fails at its own limit instead.
@@ -541,6 +595,7 @@ describe('runOnce', () => {
       brushReady: stopped,
       brush: stopped,
       pick: stopped,
+      scrollAfterPick: stopped,
       search: stopped,
     })
     assert.ok(seen.closed)
@@ -550,11 +605,12 @@ describe('runOnce', () => {
     const { browser } = fakeBrowser({ loadQueries: 0 })
     const stopped = { failed: 'not run: ready the probe saw no DuckDB query' }
     assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
-      firstSummary: { ms: 900 },
+      firstSummary: { ms: 900, queries: 0 },
       ready: { failed: 'the probe saw no DuckDB query' },
       brushReady: stopped,
       brush: stopped,
       pick: stopped,
+      scrollAfterPick: stopped,
       search: stopped,
     })
   })
@@ -563,11 +619,12 @@ describe('runOnce', () => {
     const { browser } = fakeBrowser({ brushQueries: 0 })
     const stopped = { failed: 'not run: brush the brush sent no query' }
     assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
-      firstSummary: { ms: 900 },
-      ready: { ms: 1800 },
-      brushReady: { ms: 300 },
+      firstSummary: { ms: 900, queries: 6 },
+      ready: { ms: 1800, queries: 0 },
+      brushReady: { ms: 300, queries: 1 },
       brush: { failed: 'the brush sent no query' },
       pick: stopped,
+      scrollAfterPick: stopped,
       search: stopped,
     })
   })
@@ -575,11 +632,12 @@ describe('runOnce', () => {
   it('fails the pick when it sent DuckDB no query, rather than time a redraw that never came', async () => {
     const { browser } = fakeBrowser({ pickQueries: 0 })
     assert.deepEqual(await runOnce({ browser, url, timeoutMs }), {
-      firstSummary: { ms: 900 },
-      ready: { ms: 1800 },
-      brushReady: { ms: 300 },
-      brush: { ms: 640 },
+      firstSummary: { ms: 900, queries: 6 },
+      ready: { ms: 1800, queries: 0 },
+      brushReady: { ms: 300, queries: 1 },
+      brush: { ms: 640, queries: 2 },
       pick: { failed: 'the pick sent no query' },
+      scrollAfterPick: { failed: 'not run: pick the pick sent no query' },
       search: { failed: 'not run: pick the pick sent no query' },
     })
   })
