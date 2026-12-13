@@ -285,7 +285,7 @@ through `useLogger(useRequestEvent())`:
 | Field | Meaning |
 |---|---|
 | `ssrQueryErrors[].key` | The query's key, as Pinia Colada holds it. |
-| `ssrQueryErrors[].name` | The error's `name` (`Error`, `FetchError`, `NuxtError`), or the value's `typeof` when the query rejected with something other than an `Error`. |
+| `ssrQueryErrors[].name` | The error's `name` (`Error`, `FetchError`), or the value's `typeof` when the query rejected with something other than an `Error`. A `NuxtError` is h3's `H3Error`, which sets no name of its own, so it is logged as `Error`, with its `statusCode` and `statusMessage`. |
 | `ssrQueryErrors[].message` | The error's message, or the value as a string. A `FetchError`'s names the method and URL it failed on. |
 | `ssrQueryErrors[].statusCode` | The error's `statusCode`, when it carries a number there. |
 | `ssrQueryErrors[].statusMessage` | The error's `statusMessage`, when it carries a string there. |

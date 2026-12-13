@@ -5,8 +5,12 @@
  * outside a Nuxt render there is no request event to hand it.
  */
 import type { H3Event } from 'h3'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { PiniaColada, useQueryCache } from '@pinia/colada'
 import { createRequestLogger } from 'evlog'
+import { createError } from 'h3'
 import { createPinia } from 'pinia'
 import { describe, expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
@@ -121,6 +125,58 @@ describe('the server-rendering query errors plugin (#316)', () => {
     expect(log.emit({ status: 200 })?.ssrQueryErrors).toEqual([
       { key: ['datasets', 'count'], name: 'string', message: 'connection refused' },
     ])
+  })
+
+  it('lists a query once per failed fetch: one a layout and its page both fetch, failing twice, is listed twice', async () => {
+    // The rule LOGGING-SPEC states (!315 R1, R2): each entry is a request
+    // that failed, so the same key can appear more than once.
+    const log = createRequestLogger({ method: 'GET', path: '/workflows' })
+    const queryCache = await renderPage(log)
+    const failing = async () => {
+      throw new Error('Supabase query failed: TypeError: fetch failed')
+    }
+
+    await runQuery(queryCache, ['supabase', 'workflows', 'list'], failing)
+    await runQuery(queryCache, ['supabase', 'workflows', 'list'], failing)
+
+    expect(log.emit({ status: 200 })?.ssrQueryErrors).toEqual([
+      { key: ['supabase', 'workflows', 'list'], name: 'Error', message: 'Supabase query failed: TypeError: fetch failed' },
+      { key: ['supabase', 'workflows', 'list'], name: 'Error', message: 'Supabase query failed: TypeError: fetch failed' },
+    ])
+  })
+
+  it('writes a query that rejects with a NuxtError by the same four fields, under the name h3 gives it (!315 R3, R5)', async () => {
+    const log = createRequestLogger({ method: 'GET', path: '/analyses/7' })
+    const queryCache = await renderPage(log)
+    // As Nuxt's `createError` builds it: h3's error, marked as Nuxt's.
+    const nuxtError = Object.defineProperty(
+      createError({ statusCode: 404, statusMessage: 'Analysis not found', data: { analysisId: 7 } }),
+      '__nuxt_error',
+      { value: true },
+    )
+
+    await runQuery(queryCache, ['supabase', 'analyses', '7'], async () => {
+      throw nuxtError
+    })
+
+    expect(log.emit({ status: 200 })?.ssrQueryErrors).toEqual([
+      { key: ['supabase', 'analyses', '7'], name: 'Error', message: 'Analysis not found', statusCode: 404, statusMessage: 'Analysis not found' },
+    ])
+  })
+
+  it('runs after the plugin that sets up Pinia Colada, by the name that plugin registers (!315 R4)', async () => {
+    // Set up first, the plugin's `useQueryCache()` would find no Pinia Colada
+    // options and every server-rendered page would fail. The name is read
+    // from `@pinia/colada-nuxt`'s own plugin, so an upstream rename fails here.
+    const coladaPluginSource = readFileSync(
+      join(dirname(createRequire(import.meta.url).resolve('@pinia/colada-nuxt')), 'runtime/plugin.js'),
+      'utf8',
+    )
+    const coladaPluginName = /defineNuxtPlugin\(\{\s*name: "([^"]+)"/.exec(coladaPluginSource)?.[1]
+    const { default: plugin } = await import('../../../src/runtime/app/plugins/ssrQueryErrors.server')
+
+    expect(coladaPluginName).toBeTypeOf('string')
+    expect((plugin as unknown as { dependsOn?: string[] }).dependsOn).toContain(coladaPluginName)
   })
 
   it('writes nothing, and throws nothing, when the request has no evlog logger', async () => {
