@@ -153,6 +153,10 @@ export default defineEventHandler<{ body: AnalysisBody }>(
           // which is Galaxy being unwell rather than this server being wrong
           CreateGalaxyHistoryError: 503,
           CheckGalaxyHealthError: 503,
+          // Galaxy took the invocation and answered the read of it with
+          // something that is not one, a maintenance page above all (#261):
+          // the same unwell Galaxy, after the run was asked for
+          NotAnInvocationError: 503,
         },
       }),
       onSuccess: value => value,

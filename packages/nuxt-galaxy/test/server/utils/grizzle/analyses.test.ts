@@ -21,6 +21,7 @@ import {
   isInvocationTerminalState,
   markAnalysisSyncRequested,
   MarkSyncRequestedError,
+  NotAnInvocationError,
   runAnalysis,
 } from '../../../../src/runtime/server/utils/grizzle/analyses'
 import { AnalysisFiles, RemoveAnalysisFilesError } from '../../../../src/runtime/server/utils/grizzle/analysisFiles'
@@ -140,6 +141,94 @@ describe('runAnalysis', () => {
     expect(drizzle.mock.insert).toHaveBeenCalledWith(analyses)
     const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
     expect(analysisValues).toMatchObject({ workflowId: 1, workflowRevision: 3 })
+  })
+})
+
+/**
+ * #261. The start stores the invocation it reads back on the fresh analysis
+ * row, and every later sync reads it. #260 refused an answer that is not an
+ * invocation on the sync's path; the start stored whatever came back, so a
+ * maintenance page Galaxy answered at that moment sat in
+ * `analyses.invocation` from the analysis's first second.
+ */
+describe('runAnalysis: the invocation it stores', () => {
+  function start(invocationAnswer: unknown, drizzle: ReturnType<typeof createMockDrizzle>, messages: string[] = []) {
+    // the invoke is answered with an invocation either way: what is refused is
+    // the answer to the read that follows, `api/invocations/<id>`
+    const galaxy = createBodyRecordingGalaxyLayer(url => url.startsWith('api/invocations/') ? invocationAnswer : mockGalaxyInvocation)
+    return runAnalysis(
+      'Test Analysis',
+      'galaxy-history-1',
+      { galaxyId: 'galaxy-wf-1', revision: 3 },
+      1,
+      1,
+      'owner-uuid-1',
+      {},
+      {},
+      {},
+    ).pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxy.layer),
+      Effect.provide(createLogCaptureLayer(messages)),
+      Effect.runPromiseExit,
+    )
+  }
+
+  /** The one error line the refusal wrote. */
+  function refusalLog(messages: string[]) {
+    const errors = messages.filter(message => message.startsWith('[ERROR]'))
+    expect(errors).toHaveLength(1)
+    return errors[0]!
+  }
+
+  // The caller reads the error's message, so it says what failed in the
+  // caller's words; what Galaxy sent is for the log.
+  it('refuses a text body, writes no analysis row, and logs what came back', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const page = '<html>\n  <body>Galaxy is down for maintenance</body>\n</html>'
+    const messages: string[] = []
+
+    const exit = await start(page, drizzle, messages)
+
+    expectFailureOf(exit, NotAnInvocationError, (error) => {
+      expect(error.message).toBe('Galaxy did not confirm that the analysis started')
+    })
+    expect(drizzle.mock.insert).not.toHaveBeenCalled()
+    const log = refusalLog(messages)
+    expect(log).toContain('invocation answer is not an invocation')
+    expect(log).toContain(`galaxyInvocationId="${mockGalaxyInvocation.id}"`)
+    expect(log).toContain(
+      `galaxyAnswer=${JSON.stringify(`a text body of ${page.length} characters: "<html> <body>Galaxy is down for maintenance</body> </html>"`)}`,
+    )
+  })
+
+  it.each([
+    ['no steps', { ...mockGalaxyInvocation, steps: undefined }, 'an object whose state is "scheduled" and whose steps are none'],
+    ['a state Galaxy never sends', { ...mockGalaxyInvocation, state: 'Service Unavailable' }, 'an object whose state is "Service Unavailable" and whose steps are an array'],
+  ])('refuses an object with %s and writes no analysis row', async (_, answer, description) => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const messages: string[] = []
+
+    const exit = await start(answer, drizzle, messages)
+
+    expectFailureOf(exit, NotAnInvocationError, () => {})
+    expect(drizzle.mock.insert).not.toHaveBeenCalled()
+    expect(refusalLog(messages)).toContain(`galaxyAnswer=${JSON.stringify(description)}`)
+  })
+
+  // Read without `step_details`, right after the invoke: 26.1 schedules the
+  // steps later, so `steps` is there and empty, and the state is `new`.
+  it('stores an invocation Galaxy has not scheduled yet', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const fresh = { ...mockGalaxyInvocation, state: 'new', steps: [] }
+
+    expectSuccess(await start(fresh, drizzle), () => {})
+
+    const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
+    expect(analysisValues).toMatchObject({ invocation: fresh })
   })
 })
 
