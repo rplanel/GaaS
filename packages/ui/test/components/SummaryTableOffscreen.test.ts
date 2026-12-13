@@ -215,6 +215,21 @@ function dimmed(w: VueWrapper, column: string) {
   return dim[0]
 }
 
+/** Drag across the histogram of `column` from `from` to `to` px. */
+async function drag(w: VueWrapper, column: string, from: number, to: number) {
+  const svg = summaryOf(w, column).find('svg').element
+  for (const [type, x] of [['pointerdown', from], ['pointermove', (from + to) / 2], ['pointermove', to], ['pointerup', to]] as const) {
+    svg.dispatchEvent(new PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }))
+    await nextTick()
+  }
+}
+
+/** The classes of a histogram's coloured layer outside its brush, and of the one under it. */
+function brushLayers(w: VueWrapper, column: string) {
+  const svg = summaryOf(w, column).find('svg')
+  return { outside: svg.find('[data-layer="filtered"]').classes(), under: svg.find('[data-layer="brushed"]').classes() }
+}
+
 /** Pick Thoeris in the `system` column, from the keyboard. */
 async function pickThoeris(w: VueWrapper) {
   await summaryOf(w, 'system').find('[data-layer="total"] rect[data-value="Thoeris"]').trigger('keydown', { key: 'Enter' })
@@ -255,6 +270,36 @@ describe('a column summary out of view', { timeout: 60_000 }, () => {
     expect(summaryOf(w, column).text()).not.toContain('Redrawing')
     expect(dimmed(w, column)).toBe(false)
     expect(sent.filter(sql => isSummaryQuery(sql, column))).toHaveLength(1)
+  })
+
+  // Under a brush the bars outside it are dimmed already (#300): redrawing
+  // fades them further, and the bars under it as it fades any (!317 R1).
+  it('shows a brushed histogram is redrawing, inside its brush and out', async () => {
+    const w = await mountTable()
+    await untilLoaded(w)
+    await vi.waitFor(() => expect(filteredBins(w, 'id')).toEqual([0, 1, 2, 3, 4]), { timeout: 15_000 })
+    // Ids 1 to 3, of 40 px each.
+    await drag(w, 'id', 0, 115)
+    await vi.waitFor(() => expect(rowCount(w)).toBe('3 of 5 rows'), { timeout: 15_000 })
+    expect(brushLayers(w, 'id').outside).toContain('opacity-30')
+    expect(brushLayers(w, 'id').outside).not.toContain('opacity-12')
+    expect(brushLayers(w, 'id').under).not.toContain('opacity-40')
+    scroll(w, 'id', false)
+
+    // Thoeris's rows are ids 1 and 4: the brush leaves id 1.
+    await pickThoeris(w)
+    await vi.waitFor(() => expect(rowCount(w)).toBe('1 of 5 rows'), { timeout: 15_000 })
+    scroll(w, 'id', true)
+    await w.vm.$nextTick()
+    expect(summaryOf(w, 'id').attributes('aria-busy')).toBe('true')
+    expect(brushLayers(w, 'id').outside).toContain('opacity-12')
+    expect(brushLayers(w, 'id').under).toContain('opacity-40')
+
+    await vi.waitFor(() => expect(summaryOf(w, 'id').attributes('aria-busy')).toBeUndefined(), { timeout: 15_000 })
+    expect(filteredBins(w, 'id')).toEqual([0, 3])
+    expect(brushLayers(w, 'id').outside).toContain('opacity-30')
+    expect(brushLayers(w, 'id').outside).not.toContain('opacity-12')
+    expect(brushLayers(w, 'id').under).not.toContain('opacity-40')
   })
 
   it('keeps a summary out of view paused when the columns configuration makes it anew, of another kind', async () => {

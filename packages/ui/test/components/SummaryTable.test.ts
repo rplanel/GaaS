@@ -561,26 +561,35 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
     await untilSummarised(w)
-    const id = () => summaryOf(w, 'id').find('svg')
-    expect(id().find('[data-layer="filtered"]').classes()).not.toContain('opacity-30')
-    expect(id().find('[data-layer="brushed"]').exists()).toBe(false)
+    const svgOf = (column: string) => summaryOf(w, column).find('svg')
+    const clipOf = (column: string) => svgOf(column).find('[data-layer="brushed"]').attributes('clip-path')!.match(/^url\(#(.+)\)$/)![1]!
+    expect(svgOf('id').find('[data-layer="filtered"]').classes()).not.toContain('opacity-30')
+    expect(svgOf('id').find('[data-layer="brushed"]').exists()).toBe(false)
 
+    // A brush on score first, so that id's coloured layer is narrower than
+    // its total: the bars under id's brush are the rows the filters leave.
+    await drag(w, 'score', 0, 100)
+    await vi.waitFor(() => expect(barHeights(w, 'id', 'filtered')).not.toEqual(barHeights(w, 'id', 'total')), { timeout: 10_000 })
     await drag(w, 'id', 100, 150)
-    await untilLoaded(w, '65 of 250 rows')
 
-    expect(id().find('[data-layer="filtered"]').classes()).toContain('opacity-30')
-    const brushed = id().find('[data-layer="brushed"]')
-    expect(barHeights(w, 'id', 'brushed')).toEqual(barHeights(w, 'id', 'filtered'))
-    const clipId = brushed.attributes('clip-path')!.match(/^url\(#(.+)\)$/)![1]!
-    const clip = id().find(`clipPath[id="${clipId}"] rect`)
-    expect([Number(clip.attributes('x')), Number(clip.attributes('width'))]).toEqual([100, 50])
+    await vi.waitFor(() => {
+      expect(svgOf('id').find('[data-layer="filtered"]').classes()).toContain('opacity-30')
+      expect(barHeights(w, 'id', 'brushed')).toEqual(barHeights(w, 'id', 'filtered'))
+    }, { timeout: 10_000 })
+    expect(barHeights(w, 'id', 'brushed')).not.toEqual(barHeights(w, 'id', 'total'))
+    // The clip spans the brush, the chart's whole height.
+    const clip = svgOf('id').find(`clipPath[id="${clipOf('id')}"] rect`)
+    expect([clip.attributes('x'), clip.attributes('width'), clip.attributes('y'), clip.attributes('height')].map(Number)).toEqual([100, 50, 0, 48])
+    // Each histogram clips to its own brush: an id names one element.
+    expect(clipOf('id')).not.toBe(clipOf('score'))
+    for (const column of ['id', 'score'])
+      expect(w.findAll(`[id="${clipOf(column)}"]`)).toHaveLength(1)
 
     // A click outside it clears the brush, and the bars are drawn as before.
     await point(w, 'id', 'pointerdown', 20)
     await point(w, 'id', 'pointerup', 20)
-    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
-    expect(id().find('[data-layer="filtered"]').classes()).not.toContain('opacity-30')
-    expect(id().find('[data-layer="brushed"]').exists()).toBe(false)
+    await vi.waitFor(() => expect(svgOf('id').find('[data-layer="brushed"]').exists()).toBe(false), { timeout: 10_000 })
+    expect(svgOf('id').find('[data-layer="filtered"]').classes()).not.toContain('opacity-30')
   })
 
   it('narrows the rows to a brushed range, listing exactly the rows it counts', async () => {

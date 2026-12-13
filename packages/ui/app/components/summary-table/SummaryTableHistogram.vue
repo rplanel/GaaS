@@ -42,10 +42,13 @@ const redrawing = histogram.redrawing
 const brush = histogram.brush
 
 /**
- * How the coloured bars outside the brush are drawn: dimmed under a brush,
- * which they would otherwise hide (#300), faded while redrawing.
+ * How the coloured bars outside the brush are drawn: dimmed to 30 % under a
+ * brush, which they would otherwise hide (#300), and faded to 40 % of that
+ * while redrawing, as the bars under it are (!312 R5).
  */
-const outsideBrush = computed(() => ({ 'opacity-30': !!brush.value, 'opacity-40': redrawing.value && !brush.value }))
+const outsideBrush = computed(() => brush.value
+  ? (redrawing.value ? 'opacity-12' : 'opacity-30')
+  : (redrawing.value ? 'opacity-40' : ''))
 
 const bins = histogram.bins
 const error = histogram.error
