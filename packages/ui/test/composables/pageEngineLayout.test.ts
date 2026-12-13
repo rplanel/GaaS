@@ -36,13 +36,19 @@ afterEach(async () => {
 })
 
 /** Load `text` as a TSV file laid out as `layout`, and answer what `load` answered. */
-async function loadTsv(text: string, layout: SummaryTableLayout) {
+async function loadTsv(text: string, layout: SummaryTableLayout, numbers?: string[]) {
   const engine = usePageEngine()
   const name = engine.newTableName()
   loadedNames.push(name)
   files.set(`${name}.tsv`, text)
-  const loaded = await engine.load(name, { url: `${STORAGE}${name}.tsv`, format: 'tsv', layout })
+  const loaded = await engine.load(name, { url: `${STORAGE}${name}.tsv`, format: 'tsv', layout, numbers })
   return { name, loaded }
+}
+
+/** The values of `column` of table `name`, in file order, as DuckDB writes them. */
+async function valuesOf(name: string, column: string) {
+  const answer = await usePageEngine().coordinator.query(`SELECT "${column}"::VARCHAR AS v FROM ${name} ORDER BY __gaas_row`, { cache: false })
+  return (answer.toArray() as { v: string | null }[]).map(row => row.v)
 }
 
 /** The file's own columns of table `name`, with their DuckDB types. */
@@ -77,11 +83,18 @@ describe('a layout whose types do not fit the file', { timeout: 30_000 }, () => 
   })
 
   // As Python's `float()` reads them, which Galaxy's own guess uses: numbers,
-  // and none of them whole, as `1e20` is past the whole numbers DuckDB holds.
-  it('reads infinities, NaN and numbers past the whole range as decimal numbers', async () => {
+  // and the infinities and NaN no whole ones.
+  it('reads infinities and NaN among whole numbers as decimal numbers', async () => {
     const { name } = await loadTsv('a\t1\nb\tinf\nc\t-inf\nd\tnan\ne\t1e20\n', { types: ['text'] })
 
     expect(await columnsOf(name)).toEqual([['c1', 'VARCHAR'], ['c2', 'DOUBLE']])
+  })
+
+  // DuckDB reads `1e20` as a whole number, as it reads `1e3` as 1000.
+  it('reads numbers past 2¹²⁷ as decimal numbers, and 1e20 as a whole one', async () => {
+    const { name } = await loadTsv('1e20\t1e20\n7\t1e40\n', { types: ['text'] })
+
+    expect(await columnsOf(name)).toEqual([['c1', 'HUGEINT'], ['c2', 'DOUBLE']])
   })
 
   it('keeps a header row\'s columns as text in a file with no row', async () => {
@@ -128,5 +141,71 @@ describe('a layout that fits the file', { timeout: 30_000 }, () => {
 
     expect(await columnsOf(name)).toEqual([['gene', 'VARCHAR'], ['count', 'BIGINT']])
     expect(loaded.mismatches).toEqual([])
+  })
+})
+
+/**
+ * A column of whole numbers is stored as `BIGINT`, as `HUGEINT` when one of
+ * its values does not fit `BIGINT`, and as `DOUBLE` when one does not fit
+ * `HUGEINT`, so no value that is a number reads as empty (#317). It becomes
+ * one by a layout's `integer` type, by the types its cells read as (#295),
+ * or by `EngineSource.numbers`.
+ */
+describe('a column of whole numbers past 2⁶³', { timeout: 30_000 }, () => {
+  /** Unsigned 64-bit hashes, half of which are past 2⁶³ (#317). */
+  const HASHES = ['18446744073709551615', '9223372036854775808', '9007199254740993', '12']
+  /** 2¹²⁸, past `HUGEINT`, and −(2⁶³ + 1). */
+  const PAST_HUGEINT = ['340282366920938463463374607431768211456', '-9223372036854775809', '12']
+  const tsv = (values: string[]) => `hash\n${values.join('\n')}\n`
+
+  /** Each way a column becomes whole numbers, loading `values` under the header `hash`. */
+  const paths = [
+    ['a layout types it integer', (values: string[]) => loadTsv(tsv(values), { headerRow: 'first', types: ['integer'] })],
+    ['its cells read as whole numbers (#295)', (values: string[]) => loadTsv(tsv(values), { headerRow: 'first', types: ['text', 'text'] })],
+    ['it is text made numbers', (values: string[]) => loadTsv(tsv(values), { headerRow: 'first', types: ['text'] }, ['hash'])],
+  ] as const
+
+  it.each(paths)('is stored as HUGEINT and read exactly when %s', async (_, load) => {
+    const { name } = await load(HASHES)
+
+    expect(await columnsOf(name)).toEqual([['hash', 'HUGEINT']])
+    expect(await valuesOf(name, 'hash')).toEqual(HASHES)
+  })
+
+  it.each(paths)('is stored as DOUBLE, with no value empty, past HUGEINT when %s', async (_, load) => {
+    const { name } = await load(PAST_HUGEINT)
+
+    expect(await columnsOf(name)).toEqual([['hash', 'DOUBLE']])
+    expect(await valuesOf(name, 'hash')).toEqual(['3.402823669209385e+38', '-9.223372036854776e+18', '12.0'])
+  })
+
+  it.each(paths)('stays BIGINT when every value fits it and %s', async (_, load) => {
+    const { name } = await load(['9223372036854775807', '-9223372036854775808', '9007199254740993'])
+
+    expect(await columnsOf(name)).toEqual([['hash', 'BIGINT']])
+    expect(await valuesOf(name, 'hash')).toEqual(['9223372036854775807', '-9223372036854775808', '9007199254740993'])
+  })
+
+  // What is no whole number in a column a layout types integer reads as it
+  // did: a word, an infinity and NaN as empty, which widens nothing; `3.5`
+  // rounded, as DuckDB casts it.
+  it('reads words, infinities and NaN in a column a layout types integer as empty, and widens nothing for them', async () => {
+    const { name } = await loadTsv(tsv(['none', 'inf', 'nan', '3.5', '7']), { headerRow: 'first', types: ['integer'] })
+
+    expect(await columnsOf(name)).toEqual([['hash', 'BIGINT']])
+    expect(await valuesOf(name, 'hash')).toEqual([null, null, null, '4', '7'])
+  })
+
+  it('reads an infinity as empty in a column a layout types integer, stored as DOUBLE past HUGEINT', async () => {
+    const { name } = await loadTsv(tsv(['340282366920938463463374607431768211456', 'inf', '7']), { headerRow: 'first', types: ['integer'] })
+
+    expect(await columnsOf(name)).toEqual([['hash', 'DOUBLE']])
+    expect(await valuesOf(name, 'hash')).toEqual(['3.402823669209385e+38', null, '7.0'])
+  })
+
+  it('keeps a column a layout types integer BIGINT in a file with no row', async () => {
+    const { name } = await loadTsv('# nothing found\n', { titles: ['hash'], types: ['integer'] })
+
+    expect(await columnsOf(name)).toEqual([['hash', 'BIGINT']])
   })
 })

@@ -26,7 +26,8 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  *
  * `decimals.tsv` and `whole.tsv`: 3 rows of `id` and a text `score`, which
  * holds 2, 3.5 and 0x10, or 2, 1e20 and 0x10. DuckDB reads 0x10 as the
- * BIGINT 16 but as no DOUBLE, so as no number, and 1e20 as no BIGINT.
+ * BIGINT 16 but as no DOUBLE, so as no number, and 1e20 as no BIGINT but as
+ * the HUGEINT 10²⁰ (#317).
  *
  * `sniffed.csv`: 3 rows of `id` and `count` (12, NA, 7), which DuckDB detects
  * as text. `dates.csv`: 2 rows of `id` and `day`, which it detects as dates.
@@ -234,7 +235,7 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     expect(bodyRows(w).map(cells => cells[1])).toEqual(['2', '3.5', ''])
   })
 
-  it('reads a value too large for a whole number as a decimal one, and 0x10 as no number', async () => {
+  it('reads a whole number past 2⁶³ exactly, and 0x10 as no number (#317)', async () => {
     const w = await mountTable({
       source: { bucket: 'analysis_files', path: 'whole.tsv', layout: { headerRow: 'first' } },
       columns: { score: { kind: 'numbers' } },
