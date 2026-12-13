@@ -17,6 +17,7 @@ export function createMockRequestLogger() {
     trace: vi.fn(),
     emit: vi.fn(() => null),
     getContext: vi.fn(() => ({})),
+    discard: vi.fn(),
     audit,
   }
   // Pin the double to the real interface here, so a new required member on

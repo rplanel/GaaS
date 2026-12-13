@@ -1,32 +1,26 @@
 import { useRuntimeConfig } from '#imports'
 import { createFsDrain } from 'evlog/fs'
 import { defineNitroPlugin } from 'nitropack/runtime'
-import { initEvlogFileDrain, injectEvlogFileDrain } from '../utils/evlog-drain'
+import { initEvlogFileDrain } from '../utils/evlog-drain'
 
-export default defineNitroPlugin(() => {
+export default defineNitroPlugin((nitroApp) => {
   const file = useRuntimeConfig().galaxy?.logs?.file
   if (!file)
     return
 
   const drain = createFsDrain(file)
 
-  // evlog's own Nitro plugin calls initLogger() without a drain once its
-  // async config resolution settles — a microtask after this un-awaited
-  // plugin loop — and `initLogger` assigns `state.drain` unconditionally, so
-  // evlog's call lands last and clears the drain any synchronous call set. A
-  // standalone logger (the sync task's) drains only through that global
-  // state. The fs drain therefore goes into evlog's file-config slot, which
-  // evlog's plugin reads and carries into its own initLogger through
-  // `evlogFileConfigPlugins()` — the last call, applying the fully merged
-  // config with the drain in it, and the app's own
-  // `evlog.config.ts` settings untouched. The request-side `evlog:drain`
-  // hook is gone with it: the runner drains request events too, and both
-  // paths firing would write each request event to the file twice.
-  injectEvlogFileDrain(drain)
-
-  // evlog's call lands only after the plugin loop, so this immediate call
-  // covers the standalone loggers that emit during it — the migrations
-  // plugin's startup warning. It is the same partial initLogger `main` had;
-  // evlog's later call re-applies the full config over it.
+  // Standalone loggers (the sync task's, the migrations plugin's start-up
+  // warning) drain only through initLogger's global drain. evlog's own Nitro
+  // plugin calls initLogger again once its async config resolution settles,
+  // and since evlog 2.36.0 it carries the drain already set into that call
+  // (https://github.com/evloghq/evlog/issues/1033), so setting it here, synchronously, covers both the
+  // plugin loop and everything after it.
   initEvlogFileDrain(drain)
+
+  // Request events never reach the global drain: evlog's Nitro plugin defers
+  // their drain and runs it through the `evlog:drain` hook (and the plugins of
+  // the app's `evlog.config.ts`). The same drain serves both paths, so each
+  // event is written to the file once.
+  nitroApp.hooks.hook('evlog:drain', drain)
 })
