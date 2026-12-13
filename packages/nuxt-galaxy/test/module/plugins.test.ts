@@ -17,4 +17,12 @@ describe('module app plugins', () => {
     // the reviver exists (!308 R7).
     expect(typeof ours === 'string' ? undefined : ours?.order).toBeUndefined()
   })
+
+  it('registers, on the server only, the plugin that logs a query failing while a page renders (#316)', async () => {
+    // Its own test runs it by hand, and cannot see it go missing from an app.
+    const plugins = await withFixtureNuxt(options => options.plugins)
+    const ours = plugins.find(plugin => (typeof plugin === 'string' ? plugin : plugin.src).includes('plugins/ssrQueryErrors'))
+    expect(ours).toBeDefined()
+    expect(typeof ours === 'string' ? undefined : ours?.mode).toBe('server')
+  })
 })

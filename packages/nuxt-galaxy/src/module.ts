@@ -472,6 +472,9 @@ export default defineNuxtModule<ModuleOptions>({
 
     // Lets a failed query's `Error` through the payload (#302, see `reduceError`).
     addPlugin(resolver.resolve('./runtime/app/plugins/errorPayload'))
+    // Logs a query that fails while a page renders on the server, onto the
+    // page request's wide event (#316, see the plugin).
+    addPlugin({ src: resolver.resolve('./runtime/app/plugins/ssrQueryErrors.server'), mode: 'server' })
 
     // Query imports from pinia-colada
     addImportsDir(resolver.resolve('./runtime/app/queries'))
