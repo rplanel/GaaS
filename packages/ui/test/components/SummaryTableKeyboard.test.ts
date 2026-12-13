@@ -386,6 +386,12 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     expect(drawn[0]).toBeCloseTo(100, 0)
     expect(drawn[1]).toBeGreaterThan(150)
     expect(drawn[1]).toBeLessThan(151)
+    // Drawn as a dragged brush is, over dimmed bars (#300).
+    const svg = summaryOf(w, 'id').find('svg')
+    expect(svg.find('[data-layer="filtered"]').classes()).toContain('opacity-30')
+    const clip = svg.find('clipPath rect')
+    expect(Number(clip.attributes('x'))).toBe(drawn[0])
+    expect(Number(clip.attributes('x')) + Number(clip.attributes('width'))).toBe(drawn[1])
 
     // The bounds a brush showed keep, typed, the rows it kept.
     await to.setValue('191')

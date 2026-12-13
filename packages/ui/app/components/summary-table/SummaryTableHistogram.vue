@@ -6,8 +6,9 @@ import { HISTOGRAM_WIDTH } from '../../composables/summaryTable/columnHistogram'
 /**
  * The column summary of a column of numbers: a histogram of its total in
  * grey, under the rows the other columns' filters leave in colour. Brushing a
- * range filters the table to it; the brush moves when dragged from inside, is
- * resized from an edge, and a click outside it clears it.
+ * range filters the table to it, and dims the bars outside it; the brush
+ * moves when dragged from inside, is resized from an edge, and a click
+ * outside it clears it.
  *
  * The histogram it draws is its table's (`connectColumnHistogram`), not its
  * own: a column hidden and shown again draws the filter it kept.
@@ -39,6 +40,15 @@ const redrawing = histogram.redrawing
 
 /** The brushed range, in pixels from the chart's left edge. */
 const brush = histogram.brush
+
+/**
+ * How the coloured bars outside the brush are drawn: dimmed to 30 % under a
+ * brush, which they would otherwise hide (#300), and faded to 40 % of that
+ * while redrawing, as the bars under it are (!312 R5).
+ */
+const outsideBrush = computed(() => brush.value
+  ? (redrawing.value ? 'opacity-12' : 'opacity-30')
+  : (redrawing.value ? 'opacity-40' : ''))
 
 const bins = histogram.bins
 const error = histogram.error
@@ -187,6 +197,8 @@ function brushedValues(from: number, to: number): [number, number] {
 /** Whether the "Filter range" inputs are open. */
 const rangeOpen = ref(false)
 const rangeId = useId()
+/** The brushed range's clip, under which the bars are drawn undimmed. */
+const clipId = useId()
 /** The range inputs' text: an empty one leaves its end of the range open. */
 const rangeText = histogram.rangeText
 
@@ -374,7 +386,20 @@ function onPointerUp(event: PointerEvent) {
             :height="bar.height"
           />
         </g>
-        <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing }" aria-hidden="true">
+        <!--
+          A column's own filter never narrows its own bars, so a brush over
+          them in their colour would not show (#300): the bars are dimmed, and
+          those under the brush drawn again in full, clipped to it.
+        -->
+        <defs v-if="brush">
+          <clipPath :id="clipId">
+            <rect :x="brush[0]" :width="brush[1] - brush[0]" y="0" :height="HEIGHT" />
+          </clipPath>
+        </defs>
+        <g data-layer="filtered" class="fill-primary" :class="outsideBrush" aria-hidden="true">
+          <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
+        </g>
+        <g v-if="brush" data-layer="brushed" class="fill-primary" :class="{ 'opacity-40': redrawing }" :clip-path="`url(#${clipId})`" aria-hidden="true">
           <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
         </g>
         <rect
@@ -409,7 +434,8 @@ function onPointerUp(event: PointerEvent) {
         <g data-layer="total" class="fill-(--ui-border-accented)" aria-hidden="true">
           <rect x="1" :y="HEIGHT - emptyHeights.total" :width="EMPTY_WIDTH - 2" :height="emptyHeights.total" />
         </g>
-        <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing }" aria-hidden="true">
+        <!-- A brush keeps no empty row: the ∅ bar is outside it. -->
+        <g data-layer="filtered" class="fill-primary" :class="outsideBrush" aria-hidden="true">
           <rect x="1" :y="HEIGHT - emptyHeights.filtered" :width="EMPTY_WIDTH - 2" :height="emptyHeights.filtered" />
         </g>
         <rect
