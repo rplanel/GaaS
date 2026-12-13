@@ -58,10 +58,26 @@ const engine = usePageEngine()
 // `selection` the parent swaps for another later is not followed.
 const selection = props.selection ?? Selection.crossfilter()
 
+/** The table of rows, whose root is the element that scrolls them. */
+const rowsTable = useTemplateRef<{ $el?: HTMLElement }>('rowsTable')
+
+/**
+ * Show the first row again. The rows start again from the first one when
+ * the filters or the sort change, and the view of them does too: left where
+ * the reader had scrolled to, it would show the last of the rows now
+ * fetched, and fetch every page on its way there.
+ */
+function scrollToFirstRow() {
+  const root = rowsTable.value?.$el
+  if (root)
+    root.scrollTop = 0
+}
+
 /** Whether any filter narrows the rows. */
 const filtering = ref(false)
 function onFilterChange() {
   filtering.value = selection.clauses.some(clause => clause.predicate)
+  scrollToFirstRow()
 }
 // A shared filter state may hold filters already.
 onFilterChange()
@@ -278,9 +294,6 @@ const drawnColumns = computed(() => {
       : (b.order === undefined ? -1 : a.order - b.order || a.position - b.position))
 })
 
-/** The table of rows, whose root is the element that scrolls them. */
-const rowsTable = useTemplateRef<{ $el?: HTMLElement }>('rowsTable')
-
 /** How the rows are sorted, if they are: by one column at a time. */
 const sort = ref<SummaryTableSort>()
 
@@ -304,10 +317,7 @@ function cycleSort(name: string) {
     ? { column: name, descending: false }
     : state === 'ascending' ? { column: name, descending: true } : undefined
   tableRows.value?.sortBy(sort.value)
-  // The rows start again from the first sorted one: so does the view of them.
-  const root = rowsTable.value?.$el
-  if (root)
-    root.scrollTop = 0
+  scrollToFirstRow()
 }
 
 // A column the configuration hides, once drawn no more, sorts nothing.
