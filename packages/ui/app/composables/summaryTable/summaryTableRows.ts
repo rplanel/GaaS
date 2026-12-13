@@ -3,10 +3,10 @@ import type { FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import type { FlechetteTable } from './summaryClient'
 import { MosaicClient } from '@uwdata/mosaic-core'
-import { asc, cast, column, count, desc, Query } from '@uwdata/mosaic-sql'
+import { asc, cast, column, count, desc, Query, sql } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
-import { isEmptyCell, isReadAsItIs, isSingleFloatType } from './columnTypes'
+import { isEmptyCell, isFloatingType, isReadAsItIs, isSingleFloatType } from './columnTypes'
 import { errorText } from './errorText'
 import { isRetriedByMosaic } from './summaryClient'
 
@@ -53,6 +53,12 @@ export interface SummaryTableRows {
   loadMore: () => void
   /** Sort the rows as `sort` says, or in table order with none, from the first row again. */
   sortBy: (sort: SummaryTableSort | undefined) => void
+  /**
+   * Draw the columns named as made categories (`kind: 'categories'`): a
+   * floating-point one as the text its column summary names its values by.
+   * The rows are read again, from the first, only when that changes a cell.
+   */
+  drawAsCategories: (categoryColumns: string[]) => void
   destroy: () => void
 }
 
@@ -71,8 +77,17 @@ interface Failure {
  * (`isReadAsItIs`), or, where that would not reach the page as the value it
  * is, the text DuckDB writes of it. A 32-bit float is read back from that
  * text as the 64-bit number it writes (`isSingleFloatType`).
+ *
+ * A floating-point column made categories is read as that text too, which
+ * is what its column summary names its values by: 5 as `5.0`, 10²⁰ as
+ * `1e+20`, infinity as `inf` (#318). NaN, which the summary counts as empty,
+ * is read as no value.
  */
-function cellOf({ name, type }: SummaryTableColumn) {
+function cellOf({ name, type }: SummaryTableColumn, categoryColumns: ReadonlySet<string>) {
+  if (categoryColumns.has(name) && isFloatingType(type)) {
+    const cell = column(name)
+    return { [name]: sql`CASE WHEN ${isEmptyCell(cell, type)} THEN NULL ELSE ${cast(cell, 'VARCHAR')} END` }
+  }
   if (isReadAsItIs(type))
     return name
   const text = cast(column(name), 'VARCHAR')
@@ -95,6 +110,8 @@ export function connectSummaryTableRows(params: {
    * page, and a sorted table can draw a row twice and another never.
    */
   rowColumn?: string
+  /** The names of the columns made categories (`kind: 'categories'`), as of now. */
+  categoryColumns?: string[]
   selection: Selection
 }): SummaryTableRows {
   const { coordinator, table, searchColumn, rowColumn, selection } = params
@@ -129,6 +146,7 @@ export function connectSummaryTableRows(params: {
     /** The offset of each query sent and not answered yet, oldest first. */
     #sent: number[] = []
     #sort: SummaryTableSort | undefined
+    #categoryColumns: ReadonlySet<string> = new Set(params.categoryColumns)
 
     // A page of rows cannot be pre-aggregated; saying so also keeps Mosaic
     // from calling `query()` for anything but a query it sends.
@@ -158,7 +176,7 @@ export function connectSummaryTableRows(params: {
       const sort = this.#sort
       const sorted = sort && columns.value.find(({ name }) => name === sort.column)
       return Query.from(table)
-        .select(...columns.value.map(cellOf))
+        .select(...columns.value.map(cell => cellOf(cell, this.#categoryColumns)))
         .where(filter ?? [])
         .orderby(sort && sorted
           ? [
@@ -194,6 +212,18 @@ export function connectSummaryTableRows(params: {
 
     sortBy(sort: SummaryTableSort | undefined) {
       this.#sort = sort
+      this.#nextOffset = 0
+      void this.requestQuery()
+    }
+
+    drawAsCategories(categoryColumns: string[]) {
+      const next = new Set(categoryColumns)
+      // Only a floating-point column's cells are drawn otherwise as categories.
+      const changes = columns.value.some(({ name, type }) =>
+        isFloatingType(type) && next.has(name) !== this.#categoryColumns.has(name))
+      this.#categoryColumns = next
+      if (!changes)
+        return
       this.#nextOffset = 0
       void this.requestQuery()
     }
@@ -253,6 +283,7 @@ export function connectSummaryTableRows(params: {
     errorFiltered,
     loadMore: () => rowsClient.loadMore(),
     sortBy: sort => rowsClient.sortBy(sort),
+    drawAsCategories: categoryColumns => rowsClient.drawAsCategories(categoryColumns),
     destroy: () => {
       rowsClient.destroy()
       countClient.destroy()

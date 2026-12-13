@@ -3,9 +3,9 @@ import type { ExprNode, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import type { PageEngine } from '../usePageEngine'
 import type { FlechetteTable, SummaryConnection } from './summaryClient'
-import { cast, column, count, isNull, literal, or, Query, sql } from '@uwdata/mosaic-sql'
+import { cast, column, count, literal, Query, sql } from '@uwdata/mosaic-sql'
 import { ref, shallowRef } from 'vue'
-import { isTextType } from './columnTypes'
+import { isEmptyCell, isTextType } from './columnTypes'
 import { SummaryClient } from './summaryClient'
 
 /**
@@ -92,9 +92,11 @@ export function connectColumnCategories(params: {
   const coordinator: Coordinator = engine.coordinator
   const field = column(params.column)
   // Every filter of this column is written over this one node, which its
-  // point clause names as its field.
+  // point clause names as its field, but ∅'s, which reads the cell itself.
   const value: ExprNode = isTextType(params.type) ? field : cast(field, 'VARCHAR')
-  const empty: ExprNode = isTextType(params.type) ? or(isNull(value), sql`${value} = ''`) : isNull(value)
+  // NaN, in a floating-point column, is empty as NULL is: a cell draws
+  // neither (#318), and a histogram counts both as ∅.
+  const empty: ExprNode = isEmptyCell(field, params.type)
 
   const segments = shallowRef<CategorySegment[]>([])
   const distinct = ref<number>()
