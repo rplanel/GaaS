@@ -1,13 +1,12 @@
 import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-core'
 import type { ExprNode, ExprValue, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
+import type { FlechetteTable, SummaryConnection } from './summaryClient'
 import { clauseInterval } from '@uwdata/mosaic-core'
 import { and, cast, column, count, float64, floor, isBetween, isNotNull, isNull, literal, max, min, mul, or, Query, sql, sub } from '@uwdata/mosaic-sql'
-import { log } from 'evlog/client'
-import { computed, readonly, ref, shallowRef } from 'vue'
+import { ref, shallowRef } from 'vue'
 import { isBigIntegerType, isFloatingType } from './columnTypes'
-import { errorText } from './errorText'
-import { isRetriedByMosaic, SummaryClient } from './summaryClient'
+import { SummaryClient } from './summaryClient'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
 export const HISTOGRAM_BINS = 18
@@ -41,7 +40,7 @@ export interface HistogramBins {
   highest: number
 }
 
-export interface ColumnHistogram {
+export interface ColumnHistogram extends SummaryConnection {
   /** The bins, once the column's range is read; undefined for a column with no value. */
   bins: ShallowRef<HistogramBins | undefined>
   /** Rows per bin over the whole column, read once. */
@@ -67,12 +66,6 @@ export interface ColumnHistogram {
   /** Whether the column summary has drawn: its total is read. */
   ready: Ref<boolean>
   /**
-   * Whether the filters changed while the histogram was paused, and it has
-   * not drawn what they leave yet: its filtered layer is of before.
-   */
-  redrawing: Readonly<Ref<boolean>>
-  error: Readonly<Ref<Error | undefined>>
-  /**
    * Filter the rows to values from `range[0]` to `range[1]`, or clear the
    * filter with null. A range replaces a filter on the empty rows.
    */
@@ -95,18 +88,6 @@ export interface ColumnHistogram {
    * summaries before the first move rather than on it.
    */
   activate: () => void
-  /** Stop querying while the histogram is not drawn; its filter stays. */
-  pause: () => void
-  /** Query again once the histogram is drawn, reading what changed while it was not. */
-  resume: () => void
-  /** Say whether its header is in view: out of it, it sends no query (#305). */
-  showInView: (inView: boolean) => void
-  destroy: () => void
-}
-
-/** The part of a Mosaic query result, a Flechette table, read here. */
-interface FlechetteTable {
-  toArray: () => Record<string, unknown>[]
 }
 
 /** The bin of the empty rows in a `bin, count` result. */
@@ -187,11 +168,6 @@ export function connectColumnHistogram(params: {
   const brush = ref<[number, number]>()
   const rangeText = ref({ from: '', to: '' })
   const ready = ref(false)
-  // A failed `prepare()` leaves no bins, so the queries after it succeed
-  // with nothing to count: only a query's error is cleared by the next answer.
-  const prepareError = ref<Error>()
-  const queryError = ref<Error>()
-  const error = computed(() => prepareError.value ?? queryError.value)
   /**
    * Whether Mosaic can pre-aggregate by this column's pixels. Its binning
    * casts each value's pixel to an integer, which fails on NaN or infinity.
@@ -202,12 +178,6 @@ export function connectColumnHistogram(params: {
    * typed bounds', exact. Setting any filter of the column clears it first.
    */
   let rangedBy: 'brush' | 'bounds' | undefined
-
-  function fail(into: Ref<Error | undefined>, cause: Error) {
-    const message = errorText(cause)
-    into.value = new Error(message)
-    log.error({ action: 'summary_table:histogram_failed', tag: 'connectColumnHistogram', table, column: params.column, error: message })
-  }
 
   /** Rows per bin, the empty rows in a bin of their own. */
   function countsQuery(current: HistogramBins | undefined, filter?: FilterExpr | null) {
@@ -220,21 +190,9 @@ export function connectColumnHistogram(params: {
   }
 
   class HistogramClient extends SummaryClient {
-    // Mosaic does not catch a failed `prepare()`. One that fails after the
-    // table is gone, its histogram unmounted, has nothing to tell anyone.
-    override async prepare() {
-      try {
-        await this.#readTotal()
-      }
-      catch (cause) {
-        if (!this.destroyed)
-          fail(prepareError, cause as Error)
-      }
-    }
-
     // A histogram destroyed while it reads sends nothing more: its table may
     // be dropped by then, and every query to it would fail for nothing (#312).
-    async #readTotal() {
+    protected override async readTotal() {
       const finite = floating ? sql`isfinite(${field})` : isNotNull(field)
       const range = await coordinator.query(
         Query.from(table).select({
@@ -276,21 +234,12 @@ export function connectColumnHistogram(params: {
       return countsQuery(bins.value, filter)
     }
 
-    override queryResult(data: unknown) {
-      if (ready.value) {
-        const counts = countsOf(data as FlechetteTable, bins.value?.count ?? 0)
-        filtered.value = counts.counts
-        emptyFiltered.value = counts.empty
-      }
-      queryError.value = undefined
-      return this
-    }
-
-    // A failed pre-aggregated query is followed by the standard one.
-    override queryError(cause: Error) {
-      if (!isRetriedByMosaic(coordinator, cause))
-        fail(queryError, cause)
-      return this
+    protected override draw(data: FlechetteTable) {
+      if (!ready.value)
+        return
+      const counts = countsOf(data, bins.value?.count ?? 0)
+      filtered.value = counts.counts
+      emptyFiltered.value = counts.empty
     }
 
     /** Called by `Selection.reset()`, which clears every filter of the page. */
@@ -301,7 +250,7 @@ export function connectColumnHistogram(params: {
     }
   }
 
-  const client = new HistogramClient(selection)
+  const client = new HistogramClient(selection, coordinator, { action: 'summary_table:histogram_failed', tag: 'connectColumnHistogram', table, column: params.column })
   coordinator.connect(client)
 
   /**
@@ -414,8 +363,7 @@ export function connectColumnHistogram(params: {
     brush,
     rangeText,
     ready,
-    redrawing: readonly(client.redrawing),
-    error,
+    ...client.connection(),
     keptBy: async (range) => {
       const predicate = intervalClause(range).predicate
       if (!predicate)
@@ -461,9 +409,6 @@ export function connectColumnHistogram(params: {
       if (current && rangedBy !== 'bounds')
         selection.activate(intervalClause([current.min, current.max]))
     },
-    pause: () => client.pause(),
-    resume: () => client.resume(),
-    showInView: inView => client.showInView(inView),
     destroy: () => {
       // Its clauses go with it, so no filter is left that nothing shows. The
       // brush's is cleared even when unset, as before typed bounds: made

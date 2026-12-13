@@ -1,6 +1,7 @@
 import type { Coordinator, Selection } from '@uwdata/mosaic-core'
 import type { FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
+import type { FlechetteTable } from './summaryClient'
 import { MosaicClient } from '@uwdata/mosaic-core'
 import { asc, cast, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
@@ -28,11 +29,6 @@ export interface SummaryTableColumn {
 export interface SummaryTableSort {
   column: string
   descending: boolean
-}
-
-/** The part of a Mosaic query result, a Flechette table, read here. */
-interface FlechetteTable {
-  toArray: () => SummaryTableRow[]
 }
 
 export interface SummaryTableRows {
