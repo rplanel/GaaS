@@ -39,14 +39,20 @@ export function isTextType(type: string) {
 }
 
 /**
- * Whether a column of this DuckDB type holds dates, times or durations (DATE,
- * TIME, TIMESTAMP and their variants, `TIMESTAMP_NS` or `WITH TIME ZONE`, and
- * INTERVAL), whose cells read as DuckDB writes them as text. Arrow would hand
- * them over as instants or counts, which the browser shows in the reader's
- * time zone or as bare numbers.
+ * Whether a cell of a column of this DuckDB type reaches the page as the
+ * value it is: text, true/false, a floating-point number, or an integer of
+ * 32 bits or fewer. A cell of any other type is read as DuckDB writes it as
+ * text, since what Arrow hands over is drawn as another value, or as none:
+ *
+ * - a date, time or duration as an instant or a count, which the browser
+ *   shows in the reader's time zone or as a bare number (#296);
+ * - a 64- or 128-bit integer, or a decimal, as a JavaScript number, rounded
+ *   past 2⁵³ (#294) and without its trailing zeros;
+ * - a list, a struct, a map or a blob as an object, drawn `a,b`,
+ *   `[object Object]` or `97,98`, where its column summary says `[a, b]`.
  */
-export function isTemporalType(type: string) {
-  return /^(?:DATE|TIME|INTERVAL)/i.test(type)
+export function isReadAsItIs(type: string) {
+  return /^(?:VARCHAR|BOOLEAN|FLOAT|DOUBLE|REAL|U?(?:TINYINT|SMALLINT|INTEGER))$/i.test(type)
 }
 
 /**

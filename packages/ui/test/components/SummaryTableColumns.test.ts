@@ -38,7 +38,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * zoned timestamp in UTC. `times.parquet`: 3 rows of `id`, `day` (2024-01-15,
  * 44 BC and 100 BC, whose text sorts against their time order) and `at_ns`
  * (a TIMESTAMP_NS, NULL in row 3) and `span` (an INTERVAL: 2 days, 10 days,
- * NULL).
+ * NULL). `nested.parquet`: 3 rows of `id`, `systems` (a list of text), `hit`
+ * (a STRUCT of `gene` and `pos`), `price` (a DECIMAL(10,2)), `wide` (a
+ * DECIMAL(38,0), past 2⁵³ in row 1) and `bytes` (a BLOB), all NULL in row 3.
  *
  * `empties.parquet`: 7 rows. `name` is NULL in row 2 and an empty string in
  * row 3; `score` is NULL in row 2 and NaN in row 3.
@@ -113,6 +115,7 @@ beforeAll(async () => {
       [signedUrl('ties.parquet')]: fixture('ties.parquet'),
       [signedUrl('text_columns.parquet')]: fixture('text_columns.parquet'),
       [signedUrl('times.parquet')]: fixture('times.parquet'),
+      [signedUrl('nested.parquet')]: fixture('nested.parquet'),
     }),
   })
 }, 30_000)
@@ -325,6 +328,23 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
       await sortBy(w, title)
       await untilIds(w, ['1', '2', '3'])
     }
+  })
+
+  it('draws a list, a struct, a decimal and a blob cell as DuckDB writes them, as their column summary names them', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'nested.parquet' } })
+    await untilLoaded(w, '3 rows')
+
+    // Not as JavaScript writes what Arrow hands over: `Thoeris,Gabija`,
+    // `[object Object]`, 1.1, 1.2345678901234568e+22 and `97,98`.
+    expect(bodyRows(w)).toEqual([
+      ['1', '[Thoeris, Gabija]', '{\'gene\': thsA, \'pos\': 12}', '1.10', '12345678901234567890123', 'ab'],
+      ['2', '[Zorya]', '{\'gene\': zorA, \'pos\': 3}', '2.50', '5', 'cd'],
+      ['3', '', '', '', '', ''],
+    ])
+    // The text a cell draws is the one its column summary labels and picks.
+    const systems = w.findAll('thead th')[1]!
+    expect(systems.findAll('[data-layer="total"] rect[data-value]').map(rect => rect.attributes('data-value')))
+      .toEqual(['[Thoeris, Gabija]', '[Zorya]'])
   })
 
   it('sorts dates and durations by time, not by the text drawn for them', async () => {
