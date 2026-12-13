@@ -31,6 +31,10 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `huge_integers.parquet`: `id` 1 to 4 and a UBIGINT `hash`: 2⁶⁴ − 1,
  * 2⁵³ + 1, NULL and 12.
  *
+ * `hashes.tabular`: one column of unsigned 64-bit hashes, 2⁶⁴ − 1, 2⁶³,
+ * 2⁵³ + 1 and 12, which Galaxy types `int` (#317). `hashes.tsv`: the same
+ * under the header `hash`.
+ *
  * `huge_integers.csv`: `id` 1 to 3 and `total`, which DuckDB detects as
  * HUGEINT: 2¹²⁷ − 1, −(2⁵³ + 1) and 12. Parquet holds no HUGEINT (DuckDB
  * writes one as DOUBLE), so a CSV is where one comes from.
@@ -225,6 +229,42 @@ describe('a summary table over integers past 2⁵³', { timeout: 30_000 }, () =>
     // scientific notation.
     expect(caption(w, 'c1')).toBe('7 to 9.007e+15')
     expect(caption(w, 'c2')).toBe('0.25 to 1.5')
+    expect(histogramFailures(logged)).toEqual([])
+  })
+
+  it('keeps, summarises and brushes a Galaxy int column\'s values past 2⁶³ (#317)', async () => {
+    const logged = spy(vi.spyOn(log, 'error'))
+    const w = await mountTable(galaxyDatasetSource(dataset('hashes.tabular', { column_types: ['int'], column_names: [] })))
+    await untilLoaded(w, '4 rows')
+
+    expect(bodyRows(w)).toEqual([['18446744073709551615'], ['9223372036854775808'], ['9007199254740993'], ['12']])
+    await untilHistogram(w, 'c1')
+    expect(caption(w, 'c1')).toBe('12 to 1.845e+19')
+    // No value read as empty, so the histogram draws no ∅ bar.
+    expect(summaryOf(w, 'c1').find('[data-segment="empty"]').exists()).toBe(false)
+
+    // The first bin's pixels hold 12 and 2⁵³ + 1, far below 2⁶³.
+    await drag(w, 'c1', 0, 5)
+    await untilLoaded(w, '2 of 4 rows')
+    expect(bodyRows(w)).toEqual([['9007199254740993'], ['12']])
+    expect(histogramFailures(logged)).toEqual([])
+  })
+
+  it('keeps, summarises and filters by typed bounds the values past 2⁶³ of a column a layout types integer (#317)', async () => {
+    const logged = spy(vi.spyOn(log, 'error'))
+    const w = await mountTable({ bucket: 'analysis_files', path: 'hashes.tsv', layout: { headerRow: 'first', types: ['integer'] } })
+    await untilLoaded(w, '4 rows')
+
+    expect(bodyRows(w)).toEqual([['18446744073709551615'], ['9223372036854775808'], ['9007199254740993'], ['12']])
+    await untilHistogram(w, 'hash')
+    expect(caption(w, 'hash')).toBe('12 to 1.845e+19')
+    expect(summaryOf(w, 'hash').find('[data-segment="empty"]').exists()).toBe(false)
+
+    // 2⁶³ is a double, so typed as the lower bound it keeps itself.
+    const { from } = await openRange(w, 'hash')
+    await from.setValue('9223372036854775808')
+    await untilLoaded(w, '2 of 4 rows')
+    expect(bodyRows(w)).toEqual([['18446744073709551615'], ['9223372036854775808']])
     expect(histogramFailures(logged)).toEqual([])
   })
 

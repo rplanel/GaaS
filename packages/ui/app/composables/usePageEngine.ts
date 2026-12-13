@@ -417,15 +417,18 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     if (cast.length === 0)
       return from
     // Whole numbers when every value that reads as a number is whole
-    // (`isWholeNumber`).
+    // (`isWholeNumber`), stored as wide as they need (`WholeStorage`). Only
+    // a value that reads as a number widens the column: `0x10`, a HUGEINT
+    // but no DOUBLE, reads as empty here, so it widens nothing (!314 R5).
     const asDouble = (name: string) => tryDouble(sqlIdentifier(name))
-    const asBigint = (name: string) => tryBigint(sqlIdentifier(name))
-    const whole = cast.map(name =>
-      `coalesce(bool_and(${asDouble(name)} IS NULL OR ${isWholeNumber(sqlIdentifier(name))}), true) AS ${sqlIdentifier(name)}`)
+    const whole = cast.flatMap((name, i) => [
+      `coalesce(bool_and(${asDouble(name)} IS NULL OR ${isWholeNumber(sqlIdentifier(name))}), true) AS whole_${i}`,
+      `${wholeStorageOf(`CASE WHEN ${asDouble(name)} IS NOT NULL THEN ${sqlIdentifier(name)} END`)} AS storage_${i}`,
+    ])
     const answer = await coordinator.query(`SELECT ${whole.join(', ')} FROM ${from}`, { cache: false })
-    const isWhole = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
-    const replaced = cast.map(name => `${isWhole[name]
-      ? `CASE WHEN ${asDouble(name)} IS NOT NULL THEN ${asBigint(name)} END`
+    const found = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
+    const replaced = cast.map((name, i) => `${found[`whole_${i}`]
+      ? `CASE WHEN ${asDouble(name)} IS NOT NULL THEN ${tryCast(sqlIdentifier(name), found[`storage_${i}`] as WholeStorage)} END`
       : asDouble(name)} AS ${sqlIdentifier(name)}`)
     return `(SELECT * REPLACE (${replaced.join(', ')}) FROM ${from})`
   }
@@ -480,9 +483,11 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     const staged = `${name}_text`
     await coordinator.exec(`CREATE OR REPLACE TEMP TABLE ${staged} AS SELECT * FROM read_csv(${sqlString(file)}, ${options.join(', ')})`)
     try {
-      const types = givenTypes ?? (fits('types') ? undefined : await typesOfCells(staged, cells))
+      const { types, storage } = givenTypes
+        ? { types: givenTypes, storage: await wholeStoragesOf(staged, cells, givenTypes) }
+        : fits('types') ? { types: undefined, storage: [] } : await typesOfCells(staged, cells)
       const select = cells.map((cell, i) =>
-        `${castTo(sqlIdentifier(cell), types?.[i] ?? 'text')} AS ${sqlIdentifier(titles[i]!)}`,
+        `${castTo(sqlIdentifier(cell), types?.[i] ?? 'text', storage[i])} AS ${sqlIdentifier(titles[i]!)}`,
       )
       // Cast from a table, not from `read_csv`: DuckDB 2.0 pushes a cast on
       // the reader's output down into the reader, `TRY_CAST` included, and
@@ -501,9 +506,10 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
    * cells (missing or blank) are left out: a column whose other cells all
    * read as whole numbers is `integer`, one whose other cells all read as
    * numbers is `decimal`, and any other column is `text`, one with no other
-   * cell included.
+   * cell included. Answers too what each `integer` column is stored as
+   * (`WholeStorage`), indexed as `cells`.
    */
-  async function typesOfCells(table: string, cells: string[]): Promise<SummaryTableColumnType[]> {
+  async function typesOfCells(table: string, cells: string[]): Promise<{ types: SummaryTableColumnType[], storage: WholeStorage[] }> {
     const tests = cells.flatMap((cell, i) => {
       const value = sqlIdentifier(cell)
       const empty = `(${value} IS NULL OR trim(${value}) = '')`
@@ -511,13 +517,32 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
         `count(*) FILTER (WHERE NOT ${empty}) AS filled_${i}`,
         `coalesce(bool_and(${empty} OR ${tryDouble(value)} IS NOT NULL), true) AS number_${i}`,
         `coalesce(bool_and(${empty} OR ${isWholeNumber(value)}), true) AS whole_${i}`,
+        `${wholeStorageOf(value)} AS storage_${i}`,
       ]
     })
     const answer = await coordinator.query(`SELECT ${tests.join(', ')} FROM ${table}`, { cache: false })
     const found = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
-    return cells.map((_, i) => !Number(found[`filled_${i}`]) || !found[`number_${i}`]
-      ? 'text'
-      : found[`whole_${i}`] ? 'integer' : 'decimal')
+    return {
+      types: cells.map((_, i) => !Number(found[`filled_${i}`]) || !found[`number_${i}`]
+        ? 'text'
+        : found[`whole_${i}`] ? 'integer' : 'decimal'),
+      storage: cells.map((_, i) => found[`storage_${i}`] as WholeStorage),
+    }
+  }
+
+  /**
+   * What each `integer` column is stored as (`WholeStorage`), for the text
+   * columns `cells` of `table` typed `types`, indexed as `cells`. A column
+   * of another type gets nothing; with no `integer` column, nothing is
+   * queried.
+   */
+  async function wholeStoragesOf(table: string, cells: string[], types: SummaryTableColumnType[]): Promise<(WholeStorage | undefined)[]> {
+    const tests = cells.flatMap((cell, i) => types[i] === 'integer' ? [`${wholeStorageOf(sqlIdentifier(cell))} AS storage_${i}`] : [])
+    if (tests.length === 0)
+      return []
+    const answer = await coordinator.query(`SELECT ${tests.join(', ')} FROM ${table}`, { cache: false })
+    const found = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
+    return cells.map((_, i) => found[`storage_${i}`] as WholeStorage | undefined)
   }
 
   return {
@@ -821,24 +846,64 @@ function tryDouble(value: string) {
   return `TRY_CAST(${value} AS DOUBLE)`
 }
 
-/** `value` read as a BIGINT, or NULL. */
-function tryBigint(value: string) {
-  return `TRY_CAST(${value} AS BIGINT)`
+/** `value` read as `type`, or NULL. */
+function tryCast(value: string, type: WholeStorage) {
+  return `TRY_CAST(${value} AS ${type})`
 }
 
 /**
- * Whether `value` reads as a whole number: as the same number as a BIGINT
- * and as a DOUBLE. DuckDB rounds `3.5` to the BIGINT 4, reads `1e20` as no
- * BIGINT, and `0x10` as the BIGINT 16 but as no DOUBLE, so as no number.
+ * `value` read as a HUGEINT, then that HUGEINT read as a DOUBLE through its
+ * digits, or NULL. Through its digits, since DuckDB's cast of a HUGEINT to a
+ * DOUBLE can land on another DOUBLE than its digits read as: the HUGEINT
+ * −4611686018427389440 casts to −4611686018427389000, its digits read as
+ * −4611686018427390000 (!314 R1).
  */
-function isWholeNumber(value: string) {
-  return `coalesce(${tryBigint(value)} = ${tryDouble(value)}, false)`
+function hugeintAsDouble(value: string) {
+  return `TRY_CAST(TRY_CAST(${tryCast(value, 'HUGEINT')} AS VARCHAR) AS DOUBLE)`
 }
 
-/** A text cell read as `type`: one that does not read as it is empty (NULL). */
-function castTo(cell: string, type: SummaryTableColumnType) {
-  if (type === 'integer')
-    return tryBigint(cell)
+/**
+ * Whether `value` reads as a whole number: as the same number as a HUGEINT
+ * and as a DOUBLE (`hugeintAsDouble`). DuckDB rounds `3.5` to the HUGEINT 4,
+ * reads `1e20` as the HUGEINT 10²⁰, 2¹²⁸ as no HUGEINT, and `0x10` as the
+ * HUGEINT 16 but as no DOUBLE, so as no number.
+ */
+function isWholeNumber(value: string) {
+  return `coalesce(${hugeintAsDouble(value)} = ${tryDouble(value)}, false)`
+}
+
+/**
+ * What a column of whole numbers is stored as (#317): `BIGINT`, 8 bytes a
+ * value; `HUGEINT`, 16, when one of its values does not fit `BIGINT`; and
+ * `DOUBLE`, rounded, when one does not fit `HUGEINT` either.
+ */
+type WholeStorage = 'BIGINT' | 'HUGEINT' | 'DOUBLE'
+
+/**
+ * SQL that aggregates the text values `value` of a column of whole numbers
+ * into what it is stored as (`WholeStorage`). Only a value that reads as
+ * a whole number widens it: a word, an infinity or NaN, which reads as no
+ * whole number, reads as empty whatever the column is stored as.
+ */
+function wholeStorageOf(value: string) {
+  const pastBigint = `${tryCast(value, 'BIGINT')} IS NULL AND ${tryCast(value, 'HUGEINT')} IS NOT NULL`
+  const pastHugeint = `${tryCast(value, 'HUGEINT')} IS NULL AND isfinite(${tryDouble(value)})`
+  return `CASE WHEN bool_or(coalesce(${pastHugeint}, false)) THEN 'DOUBLE' WHEN bool_or(coalesce(${pastBigint}, false)) THEN 'HUGEINT' ELSE 'BIGINT' END`
+}
+
+/**
+ * A text cell read as `type`, and an `integer` one as stored as `storage`
+ * (`wholeStorageOf`): a cell that does not read as it is empty (NULL), as
+ * is an infinity or NaN in an `integer` column stored as `DOUBLE`. A cell
+ * that fits `HUGEINT` reads as that HUGEINT whatever the column is stored
+ * as, so `3.5` reads as 4 and `0x10` as 16 in a `DOUBLE` one too (!314 R4).
+ */
+function castTo(cell: string, type: SummaryTableColumnType, storage: WholeStorage = 'BIGINT') {
+  if (type === 'integer') {
+    return storage === 'DOUBLE'
+      ? `coalesce(${hugeintAsDouble(cell)}, CASE WHEN isfinite(${tryDouble(cell)}) THEN ${tryDouble(cell)} END)`
+      : tryCast(cell, storage)
+  }
   if (type === 'decimal')
     return tryDouble(cell)
   return cell
