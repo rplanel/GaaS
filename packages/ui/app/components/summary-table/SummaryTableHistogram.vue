@@ -24,8 +24,12 @@ const props = defineProps<{
 /** The chart's size in SVG units: one unit is one pixel. */
 const WIDTH = HISTOGRAM_WIDTH
 const HEIGHT = 48
-/** How close to a brush's edge, in pixels, a drag resizes it rather than moving it. */
+/**
+ * How close to a brush's edge, in pixels, a drag resizes it rather than
+ * moving it: half the width of the strip drawn over each edge.
+ */
 const EDGE = 4
+const EDGE_NAMES = ['left', 'right'] as const
 
 /** The ∅ bar's width, beside the bins. */
 const EMPTY_WIDTH = 12
@@ -40,6 +44,12 @@ const redrawing = histogram.redrawing
 
 /** The brushed range, in pixels from the chart's left edge. */
 const brush = histogram.brush
+
+/** Whether the brush is wide enough to hold both edge zones apart: a narrower one only moves. */
+function isResizable(range: [number, number] | undefined): range is [number, number] {
+  return !!range && range[1] - range[0] > 3 * EDGE
+}
+const resizable = computed(() => isResizable(brush.value))
 
 /**
  * How the coloured bars outside the brush are drawn: dimmed to 30 % under a
@@ -303,8 +313,7 @@ function onPointerDown(event: PointerEvent) {
   hovered.value = undefined
   const current = brush.value
   let mode: Drag['mode'] = 'new'
-  // A brush too narrow to hold both edges apart only moves.
-  if (current && current[1] - current[0] > 3 * EDGE) {
+  if (isResizable(current)) {
     if (Math.abs(x - current[0]) <= EDGE)
       mode = 'left'
     else if (Math.abs(x - current[1]) <= EDGE)
@@ -411,6 +420,36 @@ function onPointerUp(event: PointerEvent) {
           class="fill-primary/10 stroke-primary cursor-move"
           aria-hidden="true"
         />
+        <!--
+          Its edges, in the text colour, show over full and dimmed bars alike;
+          over each, a strip the width of the zone a drag resizes from shows
+          the resize cursor (#319).
+        -->
+        <g v-if="brush" data-layer="edges" aria-hidden="true">
+          <line
+            v-for="(x, index) in brush"
+            :key="index"
+            :data-edge="EDGE_NAMES[index]"
+            :x1="x"
+            :x2="x"
+            y1="0"
+            :y2="HEIGHT"
+            stroke-width="2"
+            class="stroke-(--ui-text)"
+          />
+          <template v-if="resizable">
+            <rect
+              v-for="(x, index) in brush"
+              :key="index"
+              :data-edge="EDGE_NAMES[index]"
+              :x="x - EDGE"
+              :width="2 * EDGE"
+              y="0"
+              :height="HEIGHT"
+              class="fill-transparent cursor-ew-resize"
+            />
+          </template>
+        </g>
       </svg>
       <svg
         v-if="emptyTotal"
