@@ -2,8 +2,10 @@
  * Benchmark the summary table on the defensefinder wiki's tables (#289), the
  * largest real tables named so far, in Chromium: per file, the time to the
  * first column summary and to a ready table, the redraw after a brush and
- * after a pick, and a search's time. The results go on #278 and #274, with no
- * thresholds; a step that fails or freezes is reported as such.
+ * after a pick, the catch-up of the summaries scrolled into view after it,
+ * and a search's time, each with how many DuckDB queries it sent. The
+ * results go on #278 and #274, with no thresholds; a step that fails or
+ * freezes is reported as such.
  *
  * Run it from the repository root, after `pnpm install`, `pnpm build` and
  * `pnpm dev:prepare`:

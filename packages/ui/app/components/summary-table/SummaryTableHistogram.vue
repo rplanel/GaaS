@@ -31,8 +31,11 @@ const EMPTY_WIDTH = 12
 
 const histogram = props.histogram
 // Not drawn, it sends no query; its table destroys it, filter and all.
+// Drawn out of view, its table pauses it too (#305).
 histogram.resume()
 onBeforeUnmount(() => histogram.pause())
+
+const redrawing = histogram.redrawing
 
 /** The brushed range, in pixels from the chart's left edge. */
 const brush = histogram.brush
@@ -344,7 +347,7 @@ function onPointerUp(event: PointerEvent) {
 </script>
 
 <template>
-  <figure v-if="ready && (bins || emptyTotal)" data-summary="histogram" class="relative flex flex-col gap-0.5 font-normal">
+  <figure v-if="ready && (bins || emptyTotal)" data-summary="histogram" :aria-busy="redrawing || undefined" class="relative flex flex-col gap-0.5 font-normal">
     <div class="flex items-end gap-1">
       <svg
         v-if="bins"
@@ -371,7 +374,7 @@ function onPointerUp(event: PointerEvent) {
             :height="bar.height"
           />
         </g>
-        <g data-layer="filtered" class="fill-primary" aria-hidden="true">
+        <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing }" aria-hidden="true">
           <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
         </g>
         <rect
@@ -406,7 +409,7 @@ function onPointerUp(event: PointerEvent) {
         <g data-layer="total" class="fill-(--ui-border-accented)" aria-hidden="true">
           <rect x="1" :y="HEIGHT - emptyHeights.total" :width="EMPTY_WIDTH - 2" :height="emptyHeights.total" />
         </g>
-        <g data-layer="filtered" class="fill-primary" aria-hidden="true">
+        <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing }" aria-hidden="true">
           <rect x="1" :y="HEIGHT - emptyHeights.filtered" :width="EMPTY_WIDTH - 2" :height="emptyHeights.filtered" />
         </g>
         <rect
@@ -429,6 +432,7 @@ function onPointerUp(event: PointerEvent) {
     </p>
     <figcaption class="flex items-center gap-1 text-xs text-dimmed">
       <span>{{ caption }}</span>
+      <span v-if="redrawing">· Redrawing…</span>
       <UButton
         v-if="bins"
         size="xs"

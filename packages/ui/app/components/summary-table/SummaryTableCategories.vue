@@ -32,8 +32,11 @@ const TAIL_STEPS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRi
 
 const categories = props.categories
 // Not drawn, it sends no query; its table destroys it, filter and all.
+// Drawn out of view, its table pauses it too (#305).
 categories.resume()
 onBeforeUnmount(() => categories.pause())
+
+const redrawing = categories.redrawing
 
 const segments = categories.segments
 const error = categories.error
@@ -294,7 +297,7 @@ function onKeydown(event: KeyboardEvent, segment: CategorySegment) {
 </script>
 
 <template>
-  <figure v-if="segments.length" data-summary="categories" class="relative flex flex-col gap-0.5 font-normal">
+  <figure v-if="segments.length" data-summary="categories" :aria-busy="redrawing || undefined" class="relative flex flex-col gap-0.5 font-normal">
     <svg
       ref="svg"
       :width="WIDTH"
@@ -332,7 +335,7 @@ function onKeydown(event: KeyboardEvent, segment: CategorySegment) {
           @blur="onBlur"
         />
       </g>
-      <g data-layer="filtered" class="fill-primary" aria-hidden="true">
+      <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing }" aria-hidden="true">
         <rect
           v-for="(width, index) in filteredWidths"
           :key="index"
@@ -381,6 +384,7 @@ function onKeydown(event: KeyboardEvent, segment: CategorySegment) {
     </p>
     <figcaption class="flex items-center gap-1 text-xs text-dimmed">
       <span>{{ caption }}</span>
+      <span v-if="redrawing">· Redrawing…</span>
       <template v-if="pickedText">
         <span class="truncate text-highlighted">· {{ pickedText }}</span>
         <UButton

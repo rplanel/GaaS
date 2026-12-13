@@ -1,7 +1,9 @@
 /**
  * One run of the benchmark in Chromium: load a file into the summary table
  * of the playground's `/test/summary-table` page, then brush a histogram,
- * pick a category and search, timing each step (#289).
+ * pick a category, scroll the rows sideways with the pick still set (#305)
+ * and search, timing each step and counting the DuckDB queries it sends
+ * (#289).
  *
  * A step is done when DuckDB has no query in flight and the page has not
  * changed for `QUIET_MS`. Waiting for the DOM alone would end a step whose
@@ -191,21 +193,30 @@ export function probeScript(panelId: string): string {
 export class StepFailed extends Error {}
 
 /**
- * Time steps in turn, each into `outcomes`. Once one fails, the steps after
- * it are not run, and say which failed and how.
+ * Time steps in turn, each into `outcomes`, with how many DuckDB queries the
+ * page posted during each when `posted` can tell (it answers undefined when
+ * it cannot). Once one fails, the steps after it are not run, and say which
+ * failed and how.
  */
-export function stepRunner(crashed: () => boolean) {
+export function stepRunner(crashed: () => boolean, posted: () => Promise<number | undefined> = async () => undefined) {
   const outcomes: Partial<Record<StepKey, Outcome>> = {}
   /** The step that failed, and how. */
   let stopped: string | undefined
-  /** Time one step, or note how it failed. */
-  async function step(key: StepKey, time: () => Promise<number>) {
+  /**
+   * Time one step, or note how it failed. Its `prepare`, if any, runs first,
+   * neither timed nor counted, though its failure is the step's.
+   */
+  async function step(key: StepKey, time: () => Promise<number>, prepare?: () => Promise<void>) {
     if (stopped) {
       outcomes[key] = { failed: `not run: ${stopped}` }
       return
     }
     try {
-      outcomes[key] = { ms: Math.round(await time()) }
+      await prepare?.()
+      const before = await posted()
+      const ms = Math.round(await time())
+      const after = await posted()
+      outcomes[key] = before === undefined || after === undefined ? { ms } : { ms, queries: after - before }
     }
     catch (error) {
       const failed = crashed() ? 'tab crashed' : error instanceof StepFailed ? error.message : `failed: ${firstLine(error)}`
@@ -246,7 +257,8 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
   page.on('crash', () => {
     crashed = true
   })
-  const { outcomes, step } = stepRunner(() => crashed)
+  // A page that answers nothing, or has crashed, has its queries uncounted.
+  const { outcomes, step } = stepRunner(() => crashed, () => orLate(posted(page), Math.min(timeoutMs, 5000), undefined).catch(() => undefined))
 
   try {
     await step('firstSummary', async () => {
@@ -299,7 +311,6 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
     const segment = page.locator('figure[data-summary="categories"] [data-layer="total"] rect[data-segment="value"]').first()
     let searched: string | undefined
     await step('pick', async () => {
-      await clearFilters(page, timeoutMs)
       if (!await segment.count())
         throw new StepFailed('no column of categories')
       searched = await segment.getAttribute('data-value') ?? undefined
@@ -311,10 +322,24 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
         await segment.press('Enter')
         return settled(page, start, timeoutMs)
       })
+    }, () => clearFilters(page, timeoutMs))
+
+    // The pick still set: the summaries that come into view catch up
+    // (#305). Scrolling the last header cell into view scrolls whichever
+    // element holds the columns, the table's or the page's.
+    const lastColumn = page.locator('thead th').last()
+    await step('scrollAfterPick', async () => {
+      if (!await lastColumn.count())
+        throw new StepFailed('no column')
+      const start = await now(page)
+      await lastColumn.scrollIntoViewIfNeeded()
+      // The summaries hear of the scroll a frame or more later: settled at
+      // once, the page would be idle with their catch-up not started yet.
+      await activitySince(page, start, QUIET_MS)
+      return settled(page, start, timeoutMs)
     })
 
     await step('search', async () => {
-      await clearFilters(page, timeoutMs)
       const box = page.getByRole('textbox', { name: 'Search the rows' })
       if (!await box.count() || await box.isDisabled())
         throw new StepFailed('no search box')
@@ -329,7 +354,7 @@ export async function runOnce({ browser, url, timeoutMs }: RunOptions): Promise<
       const start = await until(page, timeoutMs, 'the search sent no query', () =>
         (window as unknown as { __benchmark: Probe }).__benchmark.firstPost)
       return settled(page, start, timeoutMs)
-    })
+    }, () => clearFilters(page, timeoutMs))
   }
   finally {
     await context.close().catch(() => {})
@@ -347,9 +372,25 @@ async function clearFilters(page: Page, timeoutMs: number) {
   }
 }
 
-/** How many requests the page has posted to DuckDB. */
+/**
+ * Wait until the page has changed or asked DuckDB anything since `since`
+ * (page clock), for at most `ms` of wall time: a page that does not react
+ * is not waited for longer.
+ */
+async function activitySince(page: Page, since: number, ms: number) {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    const active = await orLate(page.evaluate(since =>
+      (window as unknown as { __benchmark: Probe }).__benchmark.lastActivity > since, since), deadline - Date.now(), false)
+    if (active)
+      return
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+}
+
+/** How many requests the page has posted to DuckDB: none before it loads. */
 function posted(page: Page): Promise<number> {
-  return page.evaluate(() => (window as unknown as { __benchmark: Probe }).__benchmark.posted)
+  return page.evaluate(() => (window as unknown as { __benchmark?: Probe }).__benchmark?.posted ?? 0)
 }
 
 /** The page's clock, in ms from the start of its load. */

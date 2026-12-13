@@ -68,4 +68,25 @@ describe('summarise', () => {
   it('reports one timed run as its time alone', () => {
     assert.equal(summarise([{ ms: 640 }]), '0.64 s')
   })
+
+  it('gives the range of DuckDB queries the timed runs sent, after their time', () => {
+    assert.equal(summarise([{ ms: 3100, queries: 47 }, { ms: 1200, queries: 45 }, { ms: 2050, queries: 47 }]), '2.05 s (1.20–3.10 s), 45–47 queries')
+  })
+
+  it('gives one count when every timed run sent as many queries, and says a single one in the singular', () => {
+    assert.equal(summarise([{ ms: 640, queries: 3 }, { ms: 660, queries: 3 }]), '0.65 s (0.64–0.66 s), 3 queries')
+    assert.equal(summarise([{ ms: 640, queries: 1 }]), '0.64 s, 1 query')
+    assert.equal(summarise([{ ms: 640, queries: 0 }]), '0.64 s, 0 queries')
+  })
+
+  it('counts the queries of the timed runs only, beside the failures', () => {
+    assert.equal(
+      summarise([{ ms: 1000, queries: 5 }, { failed: 'tab crashed' }]),
+      '1.00 s, 5 queries in 1 of 2 runs; 1 tab crashed',
+    )
+  })
+
+  it('gives no count when a timed run has none, as one whose count could not be read', () => {
+    assert.equal(summarise([{ ms: 1000, queries: 5 }, { ms: 3000 }]), '2.00 s (1.00–3.00 s)')
+  })
 })
