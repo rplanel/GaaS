@@ -44,11 +44,26 @@ export interface SummaryTableRows {
   rowsInTable: Ref<number | undefined>
   /** Why the rows or their count could not be read, while either cannot. */
   error: Readonly<Ref<Error | undefined>>
+  /**
+   * Whether a filter narrowed the query `error` is of when it failed. The
+   * count of the whole table reads no filter, so its failure is never one.
+   */
+  errorFiltered: Readonly<Ref<boolean>>
   /** Fetch the next page of rows, unless one is on its way or none is left. */
   loadMore: () => void
   /** Sort the rows as `sort` says, or in table order with none, from the first row again. */
   sortBy: (sort: SummaryTableSort | undefined) => void
   destroy: () => void
+}
+
+/**
+ * A query that failed: why, and whether a filter narrowed it when it did.
+ * A failure keeps the state it was raised under until its client's next
+ * answer, so clearing the filters does not turn it into another.
+ */
+interface Failure {
+  error: Error
+  filtered: boolean
 }
 
 /**
@@ -90,14 +105,21 @@ export function connectSummaryTableRows(params: {
   const rowsInTable = ref<number>()
   // Each client's answer clears only its own error; a failed count of the
   // whole table is never answered again, so it stays.
-  const rowsError = ref<Error>()
-  const countError = ref<Error>()
-  const tableCountError = ref<Error>()
-  const error = computed(() => rowsError.value ?? tableCountError.value ?? countError.value)
+  const rowsError = ref<Failure>()
+  const countError = ref<Failure>()
+  const tableCountError = ref<Failure>()
+  const failure = computed(() => rowsError.value ?? tableCountError.value ?? countError.value)
+  const error = computed(() => failure.value?.error)
+  const errorFiltered = computed(() => failure.value?.filtered ?? false)
 
-  function fail(into: Ref<Error | undefined>, cause: Error) {
+  /** Whether any filter narrows the queries the selection filters, as of now. */
+  function isFiltering() {
+    return selection.clauses.some(clause => clause.predicate)
+  }
+
+  function fail(into: Ref<Failure | undefined>, cause: Error, filtered: boolean) {
     const message = errorText(cause)
-    into.value = new Error(message)
+    into.value = { error: new Error(message), filtered }
     log.error({ action: 'summary_table:query_failed', tag: 'connectSummaryTableRows', table, error: message })
   }
 
@@ -159,7 +181,7 @@ export function connectSummaryTableRows(params: {
 
     override queryError(cause: Error) {
       this.#sent.shift()
-      fail(rowsError, cause)
+      fail(rowsError, cause, isFiltering())
       return this
     }
 
@@ -189,7 +211,7 @@ export function connectSummaryTableRows(params: {
       }
       catch (cause) {
         if (!this.destroyed)
-          fail(tableCountError, cause as Error)
+          fail(tableCountError, cause as Error, false)
       }
     }
 
@@ -211,7 +233,7 @@ export function connectSummaryTableRows(params: {
     // A failed pre-aggregated query is followed by the standard one.
     override queryError(cause: Error) {
       if (!isRetriedByMosaic(coordinator, cause))
-        fail(countError, cause)
+        fail(countError, cause, isFiltering())
       return this
     }
   }
@@ -228,6 +250,7 @@ export function connectSummaryTableRows(params: {
     total,
     rowsInTable,
     error,
+    errorFiltered,
     loadMore: () => rowsClient.loadMore(),
     sortBy: sort => rowsClient.sortBy(sort),
     destroy: () => {

@@ -888,8 +888,16 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     expect(other.text()).not.toContain('could not be loaded')
     expect(other.findAll('button').map(button => button.text())).toEqual(['Clear filters'])
 
+    // From the click until its rows are read again, the table never says
+    // it could not be loaded, nor offers to load it again.
+    const said = new Set<string>()
+    const sampling = setInterval(() => said.add(other.find('[data-slot="title"]').exists() ? other.find('[data-slot="title"]').text() : ''), 1)
+    onTestFinished(() => clearInterval(sampling))
     await clearFilters(other)
+    said.add(other.find('[data-slot="title"]').exists() ? other.find('[data-slot="title"]').text() : '')
     await untilRows(other, '3 rows', ['1', '2', '3'])
+    clearInterval(sampling)
+    expect([...said].filter(title => title !== '' && title !== 'The rows could not be filtered')).toEqual([])
     await untilRows(w, '8 rows', ALL_ROWS)
     expect((searchBox(w).element as HTMLInputElement).value).toBe('')
     expect(other.text()).not.toContain('could not be')
@@ -976,5 +984,56 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
       expect(w.text()).not.toContain('of 250 rows')
     }, { timeout: 15_000 })
     await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+})
+
+/** The buttons a table that shows no row offers its reader. */
+function buttonsOf(w: VueWrapper) {
+  return w.findAll('button').map(button => button.text())
+}
+
+describe('a loaded table whose rows cannot be read', { timeout: 30_000 }, () => {
+  it('says it could not be loaded, and offers to load it again, when no filter narrows its rows', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    const table = String(w.emitted('tableName')!.at(-1)![0])
+
+    // The table is gone from under its rows: the next page of them, a sort
+    // here, cannot be read.
+    await usePageEngine().coordinator.exec(`DROP TABLE ${table}`)
+    await w.findAll('thead th')[0]!.find('button[data-sort]').trigger('click')
+
+    await vi.waitFor(() => expect(w.text()).toContain('The table could not be loaded'), { timeout: 15_000 })
+    expect(buttonsOf(w)).toEqual(['Retry'])
+
+    await w.find('button').trigger('click')
+    await untilRows(w, '8 rows', ALL_ROWS)
+  })
+
+  it('blames no filter for a failed count of the whole table, which reads none', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    // A sibling's filter stands in the filter state the table is given.
+    const selection = Selection.crossfilter()
+    selection.update(clausePoint('system', 'Thoeris', { source: {} }))
+    const { coordinator } = usePageEngine()
+    const query = coordinator.query.bind(coordinator)
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sql: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+      // The count of the whole table is the one count with no WHERE.
+      if (/^SELECT count\(\*\) AS "count" FROM "summary_table_\d+"$/.test(String(sql).trim()))
+        return Promise.reject(new Error('The count could not be read'))
+      return query(sql as never, options)
+    }) as typeof coordinator.query)
+    onTestFinished(() => spied.mockRestore())
+
+    const w = await mountTable('search.csv', {}, selection)
+
+    await vi.waitFor(() => expect(w.text()).toContain('The count could not be read'), { timeout: 15_000 })
+    expect(w.text()).toContain('The table could not be loaded')
+    expect(buttonsOf(w)).toEqual(['Retry'])
+    // The sibling's filter is left as it is.
+    expect(selection.clauses).toHaveLength(1)
   })
 })

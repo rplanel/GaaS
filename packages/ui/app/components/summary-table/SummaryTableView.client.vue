@@ -120,11 +120,13 @@ function loadAgain() {
 
 /**
  * Why the table shows no row, and what the reader can do about it. A table
- * that could not be loaded is loaded again. A loaded table whose rows cannot
- * be read while a filter narrows them is not: the filter is what its queries
- * fail on (one on a column it lacks, or another table's search, which no
- * reload changes), so its reader is offered to clear the filters instead,
- * and is offered the reload if the rows still cannot be read without any.
+ * that could not be loaded is loaded again. A loaded table whose rows could
+ * not be read while a filter narrowed them is not: the filter is what its
+ * queries fail on (one on a column it lacks, or another table's search,
+ * which no reload changes), so its reader is offered to clear the filters
+ * instead. The failure says so until the rows are read again, the wait
+ * after the filters are cleared included (`SummaryTableRows.errorFiltered`),
+ * and the reload is offered if they still cannot be read with no filter.
  */
 const failure = computed(() => {
   const retry = { label: 'Retry', icon: 'i-lucide-rotate-cw', color: 'neutral' as const, variant: 'outline' as const, onClick: loadAgain }
@@ -133,7 +135,7 @@ const failure = computed(() => {
   const rowsError = tableRows.value?.error.value?.message
   if (rowsError === undefined)
     return undefined
-  if (filtering.value) {
+  if (tableRows.value?.errorFiltered.value) {
     const clear = { label: 'Clear filters', icon: 'i-lucide-filter-x', color: 'neutral' as const, variant: 'outline' as const, onClick: clearFilters }
     return { title: 'The rows could not be filtered', description: rowsError, actions: [clear] }
   }
