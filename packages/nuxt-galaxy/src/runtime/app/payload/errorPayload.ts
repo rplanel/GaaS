@@ -26,10 +26,19 @@ export interface SerializedError {
 export function reduceError(value: unknown): SerializedError | false {
   if (!(value instanceof Error) || isNuxtError(value))
     return false
-  const { statusCode, statusMessage } = value as Partial<Record<'statusCode' | 'statusMessage', unknown>>
+  return serializeError(value)
+}
+
+/**
+ * The fields of an `Error` that may leave the server: the payload sends them
+ * to the browser (`reduceError`) and the server's log writes them for a query
+ * that failed while the page rendered (#316), so the two cannot drift apart.
+ */
+export function serializeError(error: Error): SerializedError {
+  const { statusCode, statusMessage } = error as Partial<Record<'statusCode' | 'statusMessage', unknown>>
   return {
-    name: value.name,
-    message: value.message,
+    name: error.name,
+    message: error.message,
     ...(typeof statusCode === 'number' ? { statusCode } : {}),
     ...(typeof statusMessage === 'string' ? { statusMessage } : {}),
   }

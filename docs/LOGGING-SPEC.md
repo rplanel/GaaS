@@ -6,7 +6,7 @@ For high-level project conventions (stack versions, layer boundaries, testing ru
 
 ## Scope
 
-These conventions apply to the six GaaS logging surfaces:
+These conventions apply to the seven GaaS logging surfaces:
 
 1. **Server API routes and middleware** — `packages/nuxt-galaxy/src/runtime/server/api/**/*.ts` and `packages/nuxt-galaxy/src/runtime/server/middleware/**/*.ts`. Middleware logs as a server route does: `useLogger(event)`, a stable `handler`, and `user.id` once a user is known — a request refused before it reaches a route is the only record that refusal leaves
 2. **Scheduled tasks / scripts** — `packages/nuxt-galaxy/src/runtime/server/tasks/**/*.ts`, `packages/nuxt-galaxy/bin/*.mjs`, and `packages/nuxt-galaxy/src/runtime/server/lib/*.ts`
@@ -14,6 +14,7 @@ These conventions apply to the six GaaS logging surfaces:
 4. **Module lifecycle and build-time scripts** — `packages/nuxt-galaxy/src/module.ts`, `packages/ui/nuxt.config.ts` build-time hooks, and similar module setup code
 5. **Effect programs** — `packages/nuxt-galaxy/src/runtime/server/utils/**/*.ts`
 6. **`blendtype`** — `packages/blendtype/src/**/*.ts`, which logs its lines through Effect's own logger and writes the wide event's Galaxy totals through `evlog/effect` (ADR 0010)
+7. **Queries during server rendering** — a Pinia Colada query that fails while a page renders on the server, logged by `nuxt-galaxy`'s `packages/nuxt-galaxy/src/runtime/app/plugins/ssrQueryErrors.server.ts` onto the page request's wide event. An app logs nothing of its own for these
 
 ## Quick-start API snippets
 
@@ -245,6 +246,71 @@ blendtype's own call wrapper or upload effect, read back from the event and
 rewritten whole in one synchronous step, so totals are exact under concurrent
 calls.
 
+### 7. Queries during server rendering
+
+A query a page runs while it renders on the server can fail and still leave
+the page answering 200: an app that sets Pinia Colada's `ssrCatchError` in its
+`colada.options.ts` keeps the error in the query cache, and the browser shows
+it from the payload (#302). `nuxt-galaxy` logs every such failure, so an app
+on the module does nothing itself (#316).
+
+Its server-only app plugin watches the query cache's `fetch` action and,
+for each query that fails, writes onto the page request's wide event, which
+`evlog/nuxt` opens for every request, pages included, and the plugin reaches
+through `useLogger(useRequestEvent())`:
+
+- `ssrQueryErrors`, a list with one entry per failed fetch, so a page whose
+  three queries fail gives one event with three entries. A query fetched twice
+  in one render — a layout and its page both reading it, the second after the
+  first failed — asked Supabase twice, and is listed twice;
+- the event's level, set to `error` though the page still answers 200. The
+  level is set (`setLevel`) rather than `log.error()` called, which would
+  write the error's stack into the event's own `error` field.
+
+```json
+{
+  "level": "error",
+  "path": "/",
+  "status": 200,
+  "ssrQueryErrors": [
+    {
+      "key": ["datasets", "count"],
+      "name": "Error",
+      "message": "Supabase count query failed: connection refused"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `ssrQueryErrors[].key` | The query's key, as Pinia Colada holds it. |
+| `ssrQueryErrors[].name` | The error's `name` (`Error`, `FetchError`), or the value's `typeof` when the query rejected with something other than an `Error`. A `NuxtError` is h3's `H3Error`, which sets no name of its own, so it is logged as `Error`, with its `statusCode` and `statusMessage`. |
+| `ssrQueryErrors[].message` | The error's message, or the value as a string. A `FetchError`'s names the method and URL it failed on. |
+| `ssrQueryErrors[].statusCode` | The error's `statusCode`, when it carries a number there. |
+| `ssrQueryErrors[].statusMessage` | The error's `statusMessage`, when it carries a string there. |
+
+An `Error`'s entry is built by `serializeError`
+(`packages/nuxt-galaxy/src/runtime/app/payload/errorPayload.ts`), the function
+`reduceError` uses to pick what of an `Error` the payload sends the browser,
+so the log exposes nothing the browser does not already receive: no `cause`,
+no stack, nothing ofetch hangs on a `FetchError` (the request, its options and
+headers, the response body). Two values `reduceError` leaves alone are logged
+all the same: a `NuxtError`, which Nuxt's own reducer sends whole, by the
+same four fields; and a value that is not an `Error` at all, by its `typeof`
+and `String(value)`, which prints an object as `[object Object]`.
+
+- **Whatever `ssrCatchError` says.** An app without it rethrows, answers the
+  page with a 500 and logs the failure there too; that duplicate is accepted.
+- **Server only.** A query that fails in the browser after the page loads is
+  not this surface: see *Client composables and components*.
+- **Only failures that reached the query.** A fetch superseded by a newer one,
+  or cancelled, rejects without setting the query's error, and is not logged.
+- **No wide event, no line.** `evlog/nuxt` hands every request a logger, so
+  on a route the app excludes from evlog, or with its logs off, the plugin
+  writes onto an event that is never emitted. A request with no logger at all
+  (no evlog Nitro plugin) is skipped: no throw, and no console line instead.
+
 ## Expected wide-event shape
 
 Every request-scoped wide event contains at least the following base fields:
@@ -273,6 +339,7 @@ Every request-scoped wide event contains at least the following base fields:
 | Module lifecycle | `@nuxt/kit` logger tag (not a wide event) |
 | Effect programs | flat annotations from `Effect.annotateLogs`, `effectSpans`, `effectCause` |
 | `blendtype` | as for Effect programs (e.g. `historyId`, `datasetId`, `function`); it writes `galaxy.calls` and `galaxy.upload` itself, on the event it runs under |
+| Queries during server rendering | `ssrQueryErrors[]` (`key`, `name`, `message`, `statusCode?`, `statusMessage?`), on the page request's event, whose level it sets to `error` |
 
 A surface is what the code does, not which directory its file sits in. `server/utils/**` code that logs to the request logger after the fold — `toHttpError`'s `"<handler> handler failed"` line — decorates the server-route wide event, so the cause it writes is `cause`. A cause raised inside a running effect reaches the bridge as a `Cause` and is written as `effectCause`, and only when the cause is non-empty, so an event carrying `effectCause` is one where something failed. Two names for two surfaces: a query for one never has to know about the other.
 
