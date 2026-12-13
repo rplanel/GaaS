@@ -417,11 +417,13 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     if (cast.length === 0)
       return from
     // Whole numbers when every value that reads as a number is whole
-    // (`isWholeNumber`), stored as wide as they need (`WholeStorage`).
+    // (`isWholeNumber`), stored as wide as they need (`WholeStorage`). Only
+    // a value that reads as a number widens the column: `0x10`, a HUGEINT
+    // but no DOUBLE, reads as empty here, so it widens nothing (!314 R5).
     const asDouble = (name: string) => tryDouble(sqlIdentifier(name))
     const whole = cast.flatMap((name, i) => [
       `coalesce(bool_and(${asDouble(name)} IS NULL OR ${isWholeNumber(sqlIdentifier(name))}), true) AS whole_${i}`,
-      `${wholeStorageOf(sqlIdentifier(name))} AS storage_${i}`,
+      `${wholeStorageOf(`CASE WHEN ${asDouble(name)} IS NOT NULL THEN ${sqlIdentifier(name)} END`)} AS storage_${i}`,
     ])
     const answer = await coordinator.query(`SELECT ${whole.join(', ')} FROM ${from}`, { cache: false })
     const found = (answer.toArray() as Record<string, unknown>[])[0] ?? {}
@@ -850,13 +852,24 @@ function tryCast(value: string, type: WholeStorage) {
 }
 
 /**
+ * `value` read as a HUGEINT, then that HUGEINT read as a DOUBLE through its
+ * digits, or NULL. Through its digits, since DuckDB's cast of a HUGEINT to a
+ * DOUBLE can land on another DOUBLE than its digits read as: the HUGEINT
+ * −4611686018427389440 casts to −4611686018427389000, its digits read as
+ * −4611686018427390000 (!314 R1).
+ */
+function hugeintAsDouble(value: string) {
+  return `TRY_CAST(TRY_CAST(${tryCast(value, 'HUGEINT')} AS VARCHAR) AS DOUBLE)`
+}
+
+/**
  * Whether `value` reads as a whole number: as the same number as a HUGEINT
- * and as a DOUBLE. DuckDB rounds `3.5` to the HUGEINT 4, reads `1e20` as the
- * HUGEINT 10²⁰, 2¹²⁸ as no HUGEINT, and `0x10` as the HUGEINT 16 but as no
- * DOUBLE, so as no number.
+ * and as a DOUBLE (`hugeintAsDouble`). DuckDB rounds `3.5` to the HUGEINT 4,
+ * reads `1e20` as the HUGEINT 10²⁰, 2¹²⁸ as no HUGEINT, and `0x10` as the
+ * HUGEINT 16 but as no DOUBLE, so as no number.
  */
 function isWholeNumber(value: string) {
-  return `coalesce(${tryCast(value, 'HUGEINT')} = ${tryDouble(value)}, false)`
+  return `coalesce(${hugeintAsDouble(value)} = ${tryDouble(value)}, false)`
 }
 
 /**
@@ -881,12 +894,14 @@ function wholeStorageOf(value: string) {
 /**
  * A text cell read as `type`, and an `integer` one as stored as `storage`
  * (`wholeStorageOf`): a cell that does not read as it is empty (NULL), as
- * is an infinity or NaN in an `integer` column stored as `DOUBLE`.
+ * is an infinity or NaN in an `integer` column stored as `DOUBLE`. A cell
+ * that fits `HUGEINT` reads as that HUGEINT whatever the column is stored
+ * as, so `3.5` reads as 4 and `0x10` as 16 in a `DOUBLE` one too (!314 R4).
  */
 function castTo(cell: string, type: SummaryTableColumnType, storage: WholeStorage = 'BIGINT') {
   if (type === 'integer') {
     return storage === 'DOUBLE'
-      ? `CASE WHEN isfinite(${tryDouble(cell)}) THEN ${tryDouble(cell)} END`
+      ? `coalesce(${hugeintAsDouble(cell)}, CASE WHEN isfinite(${tryDouble(cell)}) THEN ${tryDouble(cell)} END)`
       : tryCast(cell, storage)
   }
   if (type === 'decimal')

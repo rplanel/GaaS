@@ -179,11 +179,54 @@ describe('a column of whole numbers past 2⁶³', { timeout: 30_000 }, () => {
     expect(await valuesOf(name, 'hash')).toEqual(['3.402823669209385e+38', '-9.223372036854776e+18', '12.0'])
   })
 
+  /**
+   * Below −2⁶³ only (!314 R2), the second one a whole number DuckDB's cast of
+   * a HUGEINT to a DOUBLE rounds to another DOUBLE than its digits read as
+   * (!314 R1).
+   */
+  const BELOW_BIGINT = ['-9223372036854775809', '-9223372036854778880', '12']
+
+  it.each(paths)('is stored as HUGEINT and read exactly below −2⁶³ when %s', async (_, load) => {
+    const { name } = await load(BELOW_BIGINT)
+
+    expect(await columnsOf(name)).toEqual([['hash', 'HUGEINT']])
+    expect(await valuesOf(name, 'hash')).toEqual(BELOW_BIGINT)
+  })
+
+  /** Past 2⁶⁴, rounded apart by DuckDB's HUGEINT-to-DOUBLE cast too (!314 R1). */
+  const PAST_UINT64 = ['27670116110564333567', '12']
+
+  it.each(paths)('is stored as HUGEINT and read exactly past 2⁶⁴ when %s', async (_, load) => {
+    const { name } = await load(PAST_UINT64)
+
+    expect(await columnsOf(name)).toEqual([['hash', 'HUGEINT']])
+    expect(await valuesOf(name, 'hash')).toEqual(PAST_UINT64)
+  })
+
+  /** BIGINT's bounds, a value past 2⁵³, and one DuckDB's HUGEINT-to-DOUBLE cast rounds apart (!314 R1). */
+  const IN_BIGINT = ['9223372036854775807', '-9223372036854775808', '9007199254740993', '-4611686018427389440']
+
   it.each(paths)('stays BIGINT when every value fits it and %s', async (_, load) => {
-    const { name } = await load(['9223372036854775807', '-9223372036854775808', '9007199254740993'])
+    const { name } = await load(IN_BIGINT)
 
     expect(await columnsOf(name)).toEqual([['hash', 'BIGINT']])
-    expect(await valuesOf(name, 'hash')).toEqual(['9223372036854775807', '-9223372036854775808', '9007199254740993'])
+    expect(await valuesOf(name, 'hash')).toEqual(IN_BIGINT)
+  })
+
+  it('widens a later column a layout types integer, beside a narrower one (!314 R3)', async () => {
+    const { name } = await loadTsv('a\tb\tc\n1\tx\t18446744073709551615\n', { headerRow: 'first', types: ['integer', 'text', 'integer'] })
+
+    expect(await columnsOf(name)).toEqual([['a', 'BIGINT'], ['b', 'VARCHAR'], ['c', 'HUGEINT']])
+    expect(await valuesOf(name, 'c')).toEqual(['18446744073709551615'])
+  })
+
+  // `0x8000000000000000` reads as a HUGEINT, but as no DOUBLE, so as no
+  // number: it reads as empty, and widens nothing (!314 R5).
+  it('widens nothing for a hex value past 2⁶³ in text made numbers', async () => {
+    const { name } = await loadTsv(tsv(['0x8000000000000000', '7']), { headerRow: 'first', types: ['text'] }, ['hash'])
+
+    expect(await columnsOf(name)).toEqual([['hash', 'BIGINT']])
+    expect(await valuesOf(name, 'hash')).toEqual([null, '7'])
   })
 
   // What is no whole number in a column a layout types integer reads as it
@@ -196,11 +239,13 @@ describe('a column of whole numbers past 2⁶³', { timeout: 30_000 }, () => {
     expect(await valuesOf(name, 'hash')).toEqual([null, null, null, '4', '7'])
   })
 
-  it('reads an infinity as empty in a column a layout types integer, stored as DOUBLE past HUGEINT', async () => {
-    const { name } = await loadTsv(tsv(['340282366920938463463374607431768211456', 'inf', '7']), { headerRow: 'first', types: ['integer'] })
+  // Stored as DOUBLE, a cell reads as it does in a BIGINT column: `3.5`
+  // rounded, `0x10` as 16 (!314 R4), an infinity as empty.
+  it('reads cells as in a BIGINT column in a column a layout types integer, stored as DOUBLE past HUGEINT', async () => {
+    const { name } = await loadTsv(tsv(['340282366920938463463374607431768211456', 'inf', '3.5', '0x10', '7']), { headerRow: 'first', types: ['integer'] })
 
     expect(await columnsOf(name)).toEqual([['hash', 'DOUBLE']])
-    expect(await valuesOf(name, 'hash')).toEqual(['3.402823669209385e+38', null, '7.0'])
+    expect(await valuesOf(name, 'hash')).toEqual(['3.402823669209385e+38', null, '4.0', '16.0', '7.0'])
   })
 
   it('keeps a column a layout types integer BIGINT in a file with no row', async () => {
