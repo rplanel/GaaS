@@ -423,19 +423,20 @@ function onPointerUp(event: PointerEvent) {
         <!--
           Its edges, in the text colour, show over full and dimmed bars alike;
           over each, a strip the width of the zone a drag resizes from shows
-          the resize cursor (#319).
+          the resize cursor (#319). A line at the chart's end is drawn a pixel
+          in, whole; the lines take no pointer, so the brush's cursor shows.
         -->
         <g v-if="brush" data-layer="edges" aria-hidden="true">
           <line
             v-for="(x, index) in brush"
             :key="index"
             :data-edge="EDGE_NAMES[index]"
-            :x1="x"
-            :x2="x"
+            :x1="Math.min(WIDTH - 1, Math.max(1, x))"
+            :x2="Math.min(WIDTH - 1, Math.max(1, x))"
             y1="0"
             :y2="HEIGHT"
             stroke-width="2"
-            class="stroke-(--ui-text)"
+            class="stroke-(--ui-text) pointer-events-none"
           />
           <template v-if="resizable">
             <rect

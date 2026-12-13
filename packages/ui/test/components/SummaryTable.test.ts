@@ -681,6 +681,14 @@ describe('column summaries', { timeout: 30_000 }, () => {
     await drag(w, 'id', 96, 104)
     await vi.waitFor(() => expect(w.text()).not.toContain('65 of 250 rows'), { timeout: 15_000 })
     expect(svg().findAll('line[data-edge]').map(line => Number(line.attributes('x1')))).toEqual([104, 150])
+
+    // At the chart's end, a line is drawn a pixel in, whole: the chart
+    // clips what is past its edge.
+    await drag(w, 'id', 150, 230)
+    await vi.waitFor(() => expect(svg().findAll('line[data-edge]').map(line => Number(line.attributes('x1')))).toEqual([104, 199]), { timeout: 15_000 })
+    // The lines take no pointer: the cursor is the brush's or a strip's.
+    for (const line of svg().findAll('line[data-edge]'))
+      expect(line.classes()).toContain('pointer-events-none')
   })
 
   // A brush too narrow to hold both edge zones apart only moves (#319).

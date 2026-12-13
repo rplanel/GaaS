@@ -392,9 +392,9 @@ describe('a histogram\'s range from the keyboard', { timeout: 30_000 }, () => {
     const clip = svg.find('clipPath rect')
     expect(Number(clip.attributes('x'))).toBe(drawn[0])
     expect(Number(clip.attributes('x')) + Number(clip.attributes('width'))).toBe(drawn[1])
-    // With its edges drawn, and resized from them (#319).
+    // With its edges drawn, each under a resize strip centred on it (#319).
     expect(svg.findAll('line[data-edge]').map(line => Number(line.attributes('x1')))).toEqual(drawn)
-    expect(svg.findAll('rect[data-edge]').map(strip => Number(strip.attributes('x')) + 4)).toEqual(drawn)
+    expect(svg.findAll('rect[data-edge]').map(strip => Number(strip.attributes('x')) + Number(strip.attributes('width')) / 2)).toEqual(drawn)
 
     // The bounds a brush showed keep, typed, the rows it kept.
     await to.setValue('191')
