@@ -1,4 +1,5 @@
 import type { ColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
+import type { SummaryTableLayout } from '../../app/types/summaryTable'
 import { Selection } from '@uwdata/mosaic-core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
@@ -21,8 +22,11 @@ vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
   return new Response('id,name\n1,Thoeris\n2,Gabija\n3,Zorya\n')
 })
 
+let duckdb: Awaited<ReturnType<typeof createNodeDuckDB>>
+
 beforeAll(async () => {
-  usePageEngine({ duckdb: await createNodeDuckDB({}) })
+  duckdb = await createNodeDuckDB({})
+  usePageEngine({ duckdb })
 }, 30_000)
 
 // happy-dom's frame is one immediate tick, shorter than DuckDB takes to
@@ -43,11 +47,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function loadTable() {
+async function loadTable(layout?: SummaryTableLayout) {
   const engine = usePageEngine()
   const name = engine.newTableName()
   loadedNames.push(name)
-  await engine.load(name, { url: `${STORAGE}${name}.csv`, format: 'csv' })
+  await engine.load(name, { url: `${STORAGE}${name}.csv`, format: 'csv', layout })
   return name
 }
 
@@ -66,6 +70,21 @@ async function preaggregatedTables() {
   )
   return result.toArray().map(row => String(row.name))
 }
+
+describe('the file of a loaded CSV table', { timeout: 30_000 }, () => {
+  it.each([
+    ['as DuckDB detects it', undefined],
+    ['as a layout says', { headerRow: 'first' } satisfies SummaryTableLayout],
+  ])('is let go once its rows are in the table, read %s', async (_, layout) => {
+    const name = await loadTable(layout)
+
+    // The table holds the rows: the file's bytes, up to the ceiling's
+    // worth, would stay in DuckDB's memory for as long as the table is open.
+    expect(await duckdb.globFiles(`${name}.csv`)).toEqual([])
+    const read = await usePageEngine().coordinator.query(`SELECT count(*) AS n FROM ${name}`, { cache: false })
+    expect(Number(read.toArray()[0]?.n)).toBe(3)
+  })
+})
 
 describe('dropping a loaded table', { timeout: 30_000 }, () => {
   it('answers every query sent before the drop, though Mosaic holds a query a frame to consolidate it', async () => {

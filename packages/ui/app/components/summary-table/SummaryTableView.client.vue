@@ -643,7 +643,7 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
     headers.clear()
     headersInView.clear()
     sort.value = undefined
-    // A CSV table holds its whole file in the page's memory.
+    // A CSV table holds its rows in the page's memory.
     engine.drop(name).catch((cause) => {
       log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(cause) })
     })

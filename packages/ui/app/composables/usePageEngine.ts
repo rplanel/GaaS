@@ -213,8 +213,11 @@ const mosaicLogger = {
 
 function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   const coordinator = new Coordinator(bootingConnector(db), { logger: mosaicLogger })
-  /** What each loaded name is in DuckDB, and the file registered for it. */
-  const loaded = new Map<string, { kind: 'TABLE' | 'VIEW', file: string }>()
+  /**
+   * What each loaded name is in DuckDB: a table, which holds its rows, or a
+   * view over the file registered for it, read in place.
+   */
+  const loaded = new Map<string, { kind: 'TABLE' } | { kind: 'VIEW', file: string }>()
   /** The last load or drop of each name: operations on one name run in turn. */
   const queue = new Map<string, Promise<unknown>>()
   /** The tables Mosaic pre-aggregated over each loaded name, which it never drops itself. */
@@ -304,7 +307,8 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     derived.delete(name)
     for (const derivedTable of derivedTables)
       await coordinator.exec(`DROP TABLE IF EXISTS ${derivedTable}`)
-    await (await db()).dropFile(table.file)
+    if (table.kind === 'VIEW')
+      await (await db()).dropFile(table.file)
     // Mosaic caches results by SQL text: what it cached for this table can
     // no longer be asked for, and takes the page's memory.
     coordinator.manager.cache().clear()
@@ -340,12 +344,20 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     // Read before registering: the buffer is transferred to DuckDB's worker.
     const rows = source.layout ? rowsOf(bytes, source.layout, delim) : undefined
     await duckdb.registerFileBuffer(file, rows?.bytes ?? bytes)
-    loaded.set(name, { kind: 'TABLE', file })
+    loaded.set(name, { kind: 'TABLE' })
     let mismatches: LayoutMismatch[] = []
-    if (source.layout && rows)
-      mismatches = await loadLaidOut(name, file, delim, rows, source.layout)
-    else
-      await coordinator.exec(loadCSV(name, file, { delim }))
+    try {
+      if (source.layout && rows)
+        mismatches = await loadLaidOut(name, file, delim, rows, source.layout)
+      else
+        await coordinator.exec(loadCSV(name, file, { delim }))
+    }
+    finally {
+      // The table holds the rows now, or the load failed: either way the
+      // file is not read again, and its bytes, up to the ceiling's worth,
+      // would stay in DuckDB's memory until the table is dropped.
+      await duckdb.dropFile(file)
+    }
     // One rewrite of the table adds its row column, reads its numbers and
     // adds its search column. A table's `rowid` follows the order its rows
     // were inserted in, which is the file's: DuckDB keeps it by default. A
