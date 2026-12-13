@@ -187,6 +187,8 @@ function brushedValues(from: number, to: number): [number, number] {
 /** Whether the "Filter range" inputs are open. */
 const rangeOpen = ref(false)
 const rangeId = useId()
+/** The brushed range's clip, under which the bars are drawn undimmed. */
+const clipId = useId()
 /** The range inputs' text: an empty one leaves its end of the range open. */
 const rangeText = histogram.rangeText
 
@@ -374,7 +376,20 @@ function onPointerUp(event: PointerEvent) {
             :height="bar.height"
           />
         </g>
-        <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing }" aria-hidden="true">
+        <!--
+          A column's own filter never narrows its own bars, so a brush over
+          them in their colour would not show (#300): the bars are dimmed, and
+          those under the brush drawn again in full, clipped to it.
+        -->
+        <defs v-if="brush">
+          <clipPath :id="clipId">
+            <rect :x="brush[0]" :width="brush[1] - brush[0]" y="0" :height="HEIGHT" />
+          </clipPath>
+        </defs>
+        <g data-layer="filtered" class="fill-primary" :class="{ 'opacity-40': redrawing && !brush, 'opacity-30': brush }" aria-hidden="true">
+          <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
+        </g>
+        <g v-if="brush" data-layer="brushed" class="fill-primary" :class="{ 'opacity-40': redrawing }" :clip-path="`url(#${clipId})`" aria-hidden="true">
           <rect v-for="(bar, index) in filteredBars" :key="index" :x="bar.x" :y="HEIGHT - bar.height" :width="bar.width" :height="bar.height" />
         </g>
         <rect

@@ -554,6 +554,35 @@ describe('column summaries', { timeout: 30_000 }, () => {
     expect(barHeights(w, 'id', 'filtered')).toEqual(idTotal)
   })
 
+  // A column's own filter never narrows its own bars, so a brush over them in
+  // their colour would not show (#300): the bars outside it are dimmed, and
+  // those under it are drawn again in full, clipped to it.
+  it('shows a brushed range on its own bars by dimming the bars outside it', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const id = () => summaryOf(w, 'id').find('svg')
+    expect(id().find('[data-layer="filtered"]').classes()).not.toContain('opacity-30')
+    expect(id().find('[data-layer="brushed"]').exists()).toBe(false)
+
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+
+    expect(id().find('[data-layer="filtered"]').classes()).toContain('opacity-30')
+    const brushed = id().find('[data-layer="brushed"]')
+    expect(brushed.findAll('rect').map(rect => rect.attributes('height'))).toEqual(id().findAll('[data-layer="filtered"] rect').map(rect => rect.attributes('height')))
+    const clipId = brushed.attributes('clip-path')!.match(/^url\(#(.+)\)$/)![1]!
+    const clip = id().find(`clipPath[id="${clipId}"] rect`)
+    expect([Number(clip.attributes('x')), Number(clip.attributes('width'))]).toEqual([100, 50])
+
+    // A click outside it clears the brush, and the bars are drawn as before.
+    await point(w, 'id', 'pointerdown', 20)
+    await point(w, 'id', 'pointerup', 20)
+    await vi.waitFor(() => expect(w.text()).not.toContain('of 250 rows'), { timeout: 10_000 })
+    expect(id().find('[data-layer="filtered"]').classes()).not.toContain('opacity-30')
+    expect(id().find('[data-layer="brushed"]').exists()).toBe(false)
+  })
+
   it('narrows the rows to a brushed range, listing exactly the rows it counts', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
