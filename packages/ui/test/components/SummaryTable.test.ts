@@ -482,6 +482,26 @@ describe('summaryTable', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(ids()).toContain(250), { timeout: 10_000 })
     expect(new Set(ids()).size).toBe(ids().length)
   })
+
+  it('shows the first row the filters leave when they change, wherever the reader had scrolled to', async () => {
+    const w = await mountTable('systems.csv')
+    await untilLoaded(w)
+    await untilSummarised(w)
+    const ids = () => bodyRows(w).map(cells => Number(cells[0]))
+    await scrollToRow(w, 95)
+    await vi.waitFor(() => expect(ids()).toContain(105), { timeout: 10_000 })
+    await scrollToRow(w, 150)
+    const root = w.find('table').element.closest<HTMLElement>('[data-slot="root"]')!
+    expect(root.scrollTop).toBe(150 * ROW_HEIGHT)
+
+    // Ids 127 to 191: left scrolled to row 150, the view would show the
+    // last of the 65 rows, and fetch every page on its way there.
+    await drag(w, 'id', 100, 150)
+    await untilLoaded(w, '65 of 250 rows')
+    expect(root.scrollTop).toBe(0)
+    root.dispatchEvent(new Event('scroll'))
+    await vi.waitFor(() => expect(ids()[0]).toBe(127), { timeout: 10_000 })
+  })
 })
 
 /** Scroll the table's own scroll root so that row `index` (from 0) is at the top. */

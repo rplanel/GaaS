@@ -38,7 +38,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * zoned timestamp in UTC. `times.parquet`: 3 rows of `id`, `day` (2024-01-15,
  * 44 BC and 100 BC, whose text sorts against their time order) and `at_ns`
  * (a TIMESTAMP_NS, NULL in row 3) and `span` (an INTERVAL: 2 days, 10 days,
- * NULL).
+ * NULL). `nested.parquet`: 3 rows of `id`, `systems` (a list of text), `hit`
+ * (a STRUCT of `gene` and `pos`), `price` (a DECIMAL(10,2)), `wide` (a
+ * DECIMAL(38,0), past 2⁵³ in row 1) and `bytes` (a BLOB), all NULL in row 3.
  *
  * `empties.parquet`: 7 rows. `name` is NULL in row 2 and an empty string in
  * row 3; `score` is NULL in row 2 and NaN in row 3.
@@ -54,8 +56,12 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `ties_rowid.tsv`: `ties.tsv` with a column of its own named `rowid`
  * (`id * 7 % 10`), which hides DuckDB's `rowid` unless moved aside.
  *
- * `row_clash.csv`: 3 rows of `id` (1 to 3), `system` (Thoeris, Gabija,
- * Thoeris) and a column named as the row column, `__gaas_row`, counting down.
+ * `values.parquet`: 3 rows of `id` (INTEGER, 1 to 3), `ok` (BOOLEAN: true,
+ * false, NULL) and `ratio` (FLOAT, 32 bits: 1.1, 0.3, NULL).
+ *
+ * `row_clash.csv`, which its test writes: 3 rows of `id` (1 to 3), `system`
+ * (Thoeris, Gabija, Thoeris) and a column named as the table's row column,
+ * counting down.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -69,11 +75,19 @@ function signedUrl(path: string) {
   return `${STORAGE}/${path}?token=t`
 }
 
+/** The files a test writes itself, by name: Storage serves them before any fixture. */
+const written = new Map<string, string>()
+
+function fileBytes(name: string) {
+  const text = written.get(name)
+  return text === undefined ? readFileSync(fixture(name)) : new TextEncoder().encode(text)
+}
+
 mockNuxtImport('useSupabaseClient', () => () => ({
   storage: {
     from: () => ({
       createSignedUrl: async (path: string) => ({ data: { signedUrl: signedUrl(path) }, error: null }),
-      info: async (path: string) => ({ data: { size: readFileSync(fixture(path)).byteLength }, error: null }),
+      info: async (path: string) => ({ data: { size: fileBytes(path).byteLength }, error: null }),
     }),
   },
 }))
@@ -84,9 +98,9 @@ vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
   if (!url.startsWith(STORAGE))
     return realFetch(input, init)
   const name = new URL(url).pathname.split('/').pop()!
-  if (!existsSync(fixture(name)))
+  if (!written.has(name) && !existsSync(fixture(name)))
     return new Response(null, { status: 404, statusText: 'Not Found' })
-  return new Response(readFileSync(fixture(name)))
+  return new Response(fileBytes(name))
 })
 
 // A virtualised table draws no row in a viewport 0 px high (see
@@ -113,6 +127,8 @@ beforeAll(async () => {
       [signedUrl('ties.parquet')]: fixture('ties.parquet'),
       [signedUrl('text_columns.parquet')]: fixture('text_columns.parquet'),
       [signedUrl('times.parquet')]: fixture('times.parquet'),
+      [signedUrl('nested.parquet')]: fixture('nested.parquet'),
+      [signedUrl('values.parquet')]: fixture('values.parquet'),
     }),
   })
 }, 30_000)
@@ -122,6 +138,7 @@ let wrapper: VueWrapper | undefined
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  written.clear()
 })
 
 /** `columns.tsv`, every column read as text unless `types` says otherwise. */
@@ -325,6 +342,39 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
       await sortBy(w, title)
       await untilIds(w, ['1', '2', '3'])
     }
+  })
+
+  it('draws a list, a struct, a decimal and a blob cell as DuckDB writes them, as their column summary names them', async () => {
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'nested.parquet' } })
+    await untilLoaded(w, '3 rows')
+
+    // Not as JavaScript writes what Arrow hands over: `Thoeris,Gabija`,
+    // `[object Object]`, 1.1, 1.2345678901234568e+22 and `97,98`.
+    expect(bodyRows(w)).toEqual([
+      ['1', '[Thoeris, Gabija]', '{\'gene\': thsA, \'pos\': 12}', '1.10', '12345678901234567890123', 'ab'],
+      ['2', '[Zorya]', '{\'gene\': zorA, \'pos\': 3}', '2.50', '5', 'cd'],
+      ['3', '', '', '', '', ''],
+    ])
+    // The text a cell draws is the one its column summary labels and picks.
+    const systems = w.findAll('thead th')[1]!
+    expect(systems.findAll('[data-layer="total"] rect[data-value]').map(rect => rect.attributes('data-value')))
+      .toEqual(['[Thoeris, Gabija]', '[Zorya]'])
+  })
+
+  it('hands a cell slot an integer, a true/false and a floating-point cell as the value it is, a 32-bit one as DuckDB writes it', async () => {
+    const seen: unknown[][] = []
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'values.parquet' } }, {
+      'id-cell': ({ row }) => {
+        seen[Number(row.original.id) - 1] = [row.original.id, row.original.ok, row.original.ratio]
+        return h('span', String(row.original.id))
+      },
+    })
+    await untilLoaded(w, '3 rows')
+
+    // Numbers and true/false, not their text. Arrow hands a 32-bit float
+    // over widened: 1.1 as 1.100000023841858, 0.3 as 0.30000001192092896.
+    expect(seen).toEqual([[1, true, 1.1], [2, false, 0.3], [3, null, null]])
+    expect(bodyRows(w)).toEqual([['1', 'true', '1.1'], ['2', 'false', '0.3'], ['3', '', '']])
   })
 
   it('sorts dates and durations by time, not by the text drawn for them', async () => {
@@ -701,7 +751,8 @@ describe('sorting', { timeout: 30_000 }, () => {
       await vi.waitFor(() => {
         const values = cellsOf(title).slice(0, 5)
         expect(values).toEqual(values.toSorted((a, b) => Number(a) - Number(b) || (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)))
-        expect(cellsOf(title).slice(5).every(cell => cell === '' || cell === 'NaN')).toBe(true)
+        // An empty cell draws nothing, NaN included.
+        expect(cellsOf(title).slice(5)).toEqual(['', ''])
       }, { timeout: 15_000 })
       expect(cellsOf(title).slice(0, 5)).not.toContain('')
       expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')
@@ -795,10 +846,16 @@ describe('sorting', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(bodyRows(w).slice(0, 3).map(cells => cells[0])).toEqual(first), { timeout: 15_000 })
   })
 
-  it('shows a column of the file named as the row column, and keeps ties in file order still', async () => {
+  it('shows a column of the file named as the table\'s row column, and keeps ties in file order still', async () => {
+    // A row column is named after its table, and the table loaded next after
+    // the name the engine gives next.
+    const table = `summary_table_${Number(usePageEngine().newTableName().match(/\d+$/)![0]) + 1}`
+    const rowColumn = `__gaas_row_${table}`
+    written.set('row_clash.csv', `id,system,${rowColumn}\n1,Thoeris,3\n2,Gabija,2\n3,Thoeris,1\n`)
     const w = await mountTable({ source: { bucket: 'analysis_files', path: 'row_clash.csv' } })
     await untilLoaded(w, '3 rows')
-    expect(columnTitles(w)).toEqual(['id', 'system', '__gaas_row'])
+    expect(w.emitted('tableName')?.at(-1)).toEqual([table])
+    expect(columnTitles(w)).toEqual(['id', 'system', rowColumn])
     expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', '3'])
 
     await sortBy(w, 'system')

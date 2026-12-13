@@ -1,20 +1,19 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
-import type { SelectionClause } from '@uwdata/mosaic-core'
 import type { VNode } from 'vue'
 import type { ColumnCategories } from '../../composables/summaryTable/columnCategories'
 import type { ColumnHistogram } from '../../composables/summaryTable/columnHistogram'
 import type { SummaryTableRow, SummaryTableRows, SummaryTableSort } from '../../composables/summaryTable/summaryTableRows'
 import type { SummaryTableColumnConfig, SummaryTableColumnKind, SummaryTableColumns, SummaryTableFormat, SummaryTableSource } from '../../types/summaryTable'
-import { clauseMatch, Selection } from '@uwdata/mosaic-core'
+import { Selection } from '@uwdata/mosaic-core'
 import { log } from 'evlog/client'
 import { connectColumnCategories } from '../../composables/summaryTable/columnCategories'
 import { connectColumnHistogram } from '../../composables/summaryTable/columnHistogram'
 import { isNumbersType } from '../../composables/summaryTable/columnTypes'
 import { errorText } from '../../composables/summaryTable/errorText'
-import { onFiltersCleared } from '../../composables/summaryTable/onFiltersCleared'
 import { connectSummaryTableRows, ROWS_PAGE_SIZE } from '../../composables/summaryTable/summaryTableRows'
-import { hitsPredicate, searchHitsQuery, searchPredicate, usePageEngine } from '../../composables/usePageEngine'
+import { connectTableSearch } from '../../composables/summaryTable/tableSearch'
+import { usePageEngine } from '../../composables/usePageEngine'
 import { SUMMARY_TABLE_CEILING } from '../../types/summaryTable'
 import SummaryTableCategories from './SummaryTableCategories.vue'
 import SummaryTableHistogram from './SummaryTableHistogram.vue'
@@ -58,10 +57,26 @@ const engine = usePageEngine()
 // `selection` the parent swaps for another later is not followed.
 const selection = props.selection ?? Selection.crossfilter()
 
+/** The table of rows, whose root is the element that scrolls them. */
+const rowsTable = useTemplateRef<{ $el?: HTMLElement }>('rowsTable')
+
+/**
+ * Show the first row again. The rows start again from the first one when
+ * the filters or the sort change, and the view of them does too: left where
+ * the reader had scrolled to, it would show the last of the rows now
+ * fetched, and fetch every page on its way there.
+ */
+function scrollToFirstRow() {
+  const root = rowsTable.value?.$el
+  if (root)
+    root.scrollTop = 0
+}
+
 /** Whether any filter narrows the rows. */
 const filtering = ref(false)
 function onFilterChange() {
   filtering.value = selection.clauses.some(clause => clause.predicate)
+  scrollToFirstRow()
 }
 // A shared filter state may hold filters already.
 onFilterChange()
@@ -73,174 +88,11 @@ function clearFilters() {
   selection.reset()
 }
 
-/** How long typing must pause before the search box filters the rows, in ms. */
-const SEARCH_DEBOUNCE_MS = 250
-
-/** The search box's text, and the last text it asked to filter by. */
-const searchInput = ref('')
-let searchAsked = ''
-let searchTimer: ReturnType<typeof setTimeout> | undefined
-/**
- * Counts the texts asked for, and the searches cancelled: a text whose hits
- * are read once a later text was asked for, or the search cancelled, is not
- * published.
- */
-let searchGeneration = 0
-
-/** What the search reads: the loaded table, its search column and its row column. */
-interface SearchTarget {
-  table: string
-  searchColumn: string
-  rowColumn?: string
-}
-
-/** The loaded table's search target, while it has a search column. */
-let searchTarget: SearchTarget | undefined
-
-/**
- * The search the selection filters by: its text, empty for none, and its hits
- * (`searchHitsQuery`), which a table with no row column has none of.
- */
-interface AppliedSearch {
-  text: string
-  hits?: string
-}
-let searchApplied: AppliedSearch = { text: '' }
-
-/**
- * A text whose hits could not be read, while the box still holds it: the
- * rows stay filtered by the applied search, `kept`, and the reader is told
- * so. `message` is `errorText`'s, with no signed URL's token.
- */
-const searchFailure = ref<{ text: string, message: string, kept: string }>()
+/** The search box, and the filter its text sets. */
+const search = connectTableSearch({ engine, selection })
+const { input: searchInput, failureText: searchFailureText } = search
 const searchFailureId = useId()
-const searchFailureText = computed(() => {
-  const failure = searchFailure.value
-  if (!failure)
-    return undefined
-  // "Not filtered: " opens it, as a column summary's does, which the
-  // benchmark reads as the page saying something failed.
-  const said = `Not filtered: searching for “${failure.text}” failed (${failure.message}).`
-  return failure.kept ? `${said} Still filtered by “${failure.kept}”.` : said
-})
-
-/** Drop hits of the loaded table `table` that no clause filters by any more. */
-function dropHits(table: string, hits: string | undefined) {
-  if (!hits)
-    return
-  engine.dropDerived(table, hits).catch((cause) => {
-    log.warn({ action: 'summary_table:search_drop_failed', tag: 'SummaryTableView', table, error: errorText(cause) })
-  })
-}
-
-/**
- * Empty the search box and stop any search on its way, and answer the search
- * the selection filtered by, which the caller takes out of it.
- */
-function cancelSearch(): AppliedSearch {
-  clearTimeout(searchTimer)
-  searchGeneration++
-  searchAsked = ''
-  searchInput.value = ''
-  searchFailure.value = undefined
-  const applied = searchApplied
-  searchApplied = { text: '' }
-  return applied
-}
-
-/** The source of the search clause; `Selection.reset()` empties the box through it. */
-const searchSource = {
-  reset() {
-    // The reset takes the clause out of the selection: its hits go with it.
-    const applied = cancelSearch()
-    if (searchTarget)
-      dropHits(searchTarget.table, applied.hits)
-  },
-}
-
-// A search not applied yet, while typing settles or its first hits are read,
-// has no clause in the selection, so `Selection.reset()` does not reach its
-// source: clearing every filter cancels it here instead. A clause published
-// as soon as the reader types would be reached, but none filters nothing:
-// the selection drops one with no predicate, one with a predicate sends every
-// query again, and one every client skips leaves a client's own query (a
-// sort, the next page) with no filter at all while it is the latest. Once a
-// search applies, its clause's reset has cancelled it already, and this
-// finds nothing left to cancel.
-onBeforeUnmount(onFiltersCleared(selection, () => searchSource.reset()))
-
-/**
- * The search box's filter of `text`, with Mosaic's `clauseMatch` metadata:
- * the rows among its hits `hits`. A table with no row column has none, and
- * is filtered by its search column, which was lower-cased once, at load.
- */
-function searchClause(target: SearchTarget, { text, hits }: AppliedSearch): SelectionClause {
-  let predicate = null
-  if (text && hits && target.rowColumn)
-    predicate = hitsPredicate(target.rowColumn, hits)
-  else if (text)
-    predicate = searchPredicate(target.searchColumn, text)
-  return { ...clauseMatch(target.searchColumn, text, { source: searchSource }), predicate }
-}
-
-/**
- * Filter by `text`: its hits are read once (#303), then its clause replaces
- * the applied one, unless another text was asked for, or the search
- * cancelled, meanwhile. When its hits cannot be read, the applied search
- * stays and the reader is told so (`searchFailure`); asking for it again, or
- * for none, works as ever.
- */
-async function publishSearch(text: string) {
-  const target = searchTarget
-  // The box no longer holds the text that failed, if one did.
-  searchFailure.value = undefined
-  if (text === searchAsked || !target)
-    return
-  searchAsked = text
-  const generation = ++searchGeneration
-  const isCurrent = () => generation === searchGeneration && target === searchTarget
-  let hits: string | undefined
-  if (text && target.rowColumn) {
-    try {
-      hits = await engine.derive(target.table, searchHitsQuery(target.table, target.searchColumn, target.rowColumn, text))
-    }
-    catch (cause) {
-      if (isCurrent()) {
-        searchAsked = searchApplied.text
-        searchFailure.value = { text, message: errorText(cause), kept: searchApplied.text }
-        log.error({ action: 'summary_table:search_failed', tag: 'SummaryTableView', table: target.table, error: searchFailure.value.message })
-      }
-      return
-    }
-    if (!isCurrent()) {
-      dropHits(target.table, hits)
-      return
-    }
-  }
-  const replaced = searchApplied
-  searchApplied = { text, hits }
-  selection.update(searchClause(target, searchApplied))
-  // After the update: no query sent from here on reads the replaced hits,
-  // and the engine drops them after every query sent before.
-  dropHits(target.table, replaced.hits)
-}
-
-watch(searchInput, (text) => {
-  clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => void publishSearch(text), SEARCH_DEBOUNCE_MS)
-})
-
-/**
- * Empty the search box, and drop its filter with the table it searched. The
- * hits go with the table (`PageEngine.drop`).
- */
-function dropSearch() {
-  const applied = cancelSearch()
-  const target = searchTarget
-  searchTarget = undefined
-  if (applied.text && target)
-    selection.update(searchClause(target, { text: '' }))
-}
+onBeforeUnmount(search.destroy)
 
 /** The cell slots given (`<column>-cell`), passed through to `UTable`. */
 const slots = useSlots()
@@ -260,7 +112,35 @@ const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
 const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
 const searchable = computed(() => tableRows.value?.searchable.value ?? false)
-const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
+/** Bumped by the reader's retry, which loads the source again from the start. */
+const attempt = ref(0)
+function loadAgain() {
+  attempt.value++
+}
+
+/**
+ * Why the table shows no row, and what the reader can do about it. A table
+ * that could not be loaded is loaded again. A loaded table whose rows could
+ * not be read while a filter narrowed them is not: the filter is what its
+ * queries fail on (one on a column it lacks, or another table's search,
+ * which no reload changes), so its reader is offered to clear the filters
+ * instead. The failure says so until the rows are read again, the wait
+ * after the filters are cleared included (`SummaryTableRows.errorFiltered`),
+ * and the reload is offered if they still cannot be read with no filter.
+ */
+const failure = computed(() => {
+  const retry = { label: 'Retry', icon: 'i-lucide-rotate-cw', color: 'neutral' as const, variant: 'outline' as const, onClick: loadAgain }
+  if (loadError.value)
+    return { title: 'The table could not be loaded', description: loadError.value, actions: [retry] }
+  const rowsError = tableRows.value?.error.value?.message
+  if (rowsError === undefined)
+    return undefined
+  if (tableRows.value?.errorFiltered.value) {
+    const clear = { label: 'Clear filters', icon: 'i-lucide-filter-x', color: 'neutral' as const, variant: 'outline' as const, onClick: clearFilters }
+    return { title: 'The rows could not be filtered', description: rowsError, actions: [clear] }
+  }
+  return { title: 'The table could not be loaded', description: rowsError, actions: [retry] }
+})
 
 /**
  * The columns drawn, as the columns configuration says: those with an
@@ -277,9 +157,6 @@ const drawnColumns = computed(() => {
       ? (b.order === undefined ? a.position - b.position : 1)
       : (b.order === undefined ? -1 : a.order - b.order || a.position - b.position))
 })
-
-/** The table of rows, whose root is the element that scrolls them. */
-const rowsTable = useTemplateRef<{ $el?: HTMLElement }>('rowsTable')
 
 /** How the rows are sorted, if they are: by one column at a time. */
 const sort = ref<SummaryTableSort>()
@@ -304,10 +181,7 @@ function cycleSort(name: string) {
     ? { column: name, descending: false }
     : state === 'ascending' ? { column: name, descending: true } : undefined
   tableRows.value?.sortBy(sort.value)
-  // The rows start again from the first sorted one: so does the view of them.
-  const root = rowsTable.value?.$el
-  if (root)
-    root.scrollTop = 0
+  scrollToFirstRow()
 }
 
 // A column the configuration hides, once drawn no more, sorts nothing.
@@ -486,8 +360,9 @@ const rowCount = computed(() => {
   return total.value === rowsInTable.value ? all : `${total.value.toLocaleString('en')} of ${all}`
 })
 
+/** The text a cell draws: none for an empty one, NULL or NaN (`isEmptyCell`). */
 function display(value: unknown) {
-  return value === null || value === undefined ? '' : String(value)
+  return value === null || value === undefined || Number.isNaN(value) ? '' : String(value)
 }
 
 /** A size in bytes, in decimal units, as the ceiling is set: 10⁸ bytes is 100 MB. */
@@ -564,7 +439,7 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
     // developer is told the metadata are wrong (#295).
     for (const { field, given, read } of loaded.mismatches)
       log.warn({ action: 'summary_table:metadata_mismatch', tag: 'SummaryTableView', bucket: source.bucket, path: source.path, field, given, read })
-    searchTarget = loaded.searchColumn ? { table: name, searchColumn: loaded.searchColumn, rowColumn: loaded.rowColumn } : undefined
+    search.search(loaded.searchColumn ? { table: name, searchColumn: loaded.searchColumn, rowColumn: loaded.rowColumn } : undefined)
     tableRows.value = connectSummaryTableRows({
       coordinator: engine.coordinator,
       table: name,
@@ -612,8 +487,6 @@ const loadKey = computed(() => JSON.stringify({
   // hiding or showing a column does not load the table again.
   exclude: configured(config => config.searchable === false),
 } satisfies LoadRequest))
-/** Bumped by the reader's retry, which loads the source again from the start. */
-const attempt = ref(0)
 watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
   let current = true
   const name = engine.newTableName()
@@ -627,13 +500,13 @@ watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) =>
     // sends no query to the table being dropped.
     tableRows.value?.destroy()
     dropSummaries()
-    dropSearch()
+    search.drop()
     tableRows.value = undefined
     tableName.value = undefined
     headers.clear()
     headersInView.clear()
     sort.value = undefined
-    // A CSV table holds its whole file in the page's memory.
+    // A CSV table holds its rows in the page's memory.
     engine.drop(name).catch((cause) => {
       log.warn({ action: 'summary_table:drop_failed', tag: 'SummaryTableView', table: name, error: String(cause) })
     })
@@ -657,13 +530,13 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
 <template>
   <div class="flex flex-col gap-2">
     <UAlert
-      v-if="error"
+      v-if="failure"
       color="error"
       variant="subtle"
       icon="i-lucide-circle-alert"
-      title="The table could not be loaded"
-      :description="error"
-      :actions="[{ label: 'Retry', icon: 'i-lucide-rotate-cw', color: 'neutral', variant: 'outline', onClick: () => { attempt++ } }]"
+      :title="failure.title"
+      :description="failure.description"
+      :actions="failure.actions"
     />
     <UAlert
       v-else-if="refusal"
@@ -683,7 +556,7 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
           icon="i-lucide-search"
           placeholder="Search"
           aria-label="Search the rows"
-          :aria-describedby="searchFailure ? searchFailureId : undefined"
+          :aria-describedby="searchFailureText ? searchFailureId : undefined"
         />
         <p class="text-sm text-muted" aria-live="polite">
           {{ rowCount ?? 'Loading the table…' }}

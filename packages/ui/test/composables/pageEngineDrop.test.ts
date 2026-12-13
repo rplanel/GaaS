@@ -1,4 +1,7 @@
 import type { ColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
+import type { SummaryTableLayout } from '../../app/types/summaryTable'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Selection } from '@uwdata/mosaic-core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectColumnHistogram } from '../../app/composables/summaryTable/columnHistogram'
@@ -10,6 +13,8 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  */
 
 const STORAGE = 'http://storage.test/object/'
+/** `systems.parquet`: 250 rows. */
+const PARQUET = `${STORAGE}systems.parquet`
 
 const realFetch = globalThis.fetch
 vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -18,11 +23,17 @@ vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     return realFetch(input, init)
   if (url.endsWith('-reloaded.csv'))
     return new Response('id,name\n1,Thoeris\n')
+  // Bytes that are no UTF-8 text: DuckDB refuses to read them.
+  if (url.endsWith('-unreadable.csv'))
+    return new Response(new Uint8Array([0x69, 0x64, 0x0A, 0xFF, 0xFE, 0x0A]))
   return new Response('id,name\n1,Thoeris\n2,Gabija\n3,Zorya\n')
 })
 
+let duckdb: Awaited<ReturnType<typeof createNodeDuckDB>>
+
 beforeAll(async () => {
-  usePageEngine({ duckdb: await createNodeDuckDB({}) })
+  duckdb = await createNodeDuckDB({ [PARQUET]: join(dirname(fileURLToPath(import.meta.url)), '../fixtures/summaryTable/systems.parquet') })
+  usePageEngine({ duckdb })
 }, 30_000)
 
 // happy-dom's frame is one immediate tick, shorter than DuckDB takes to
@@ -43,11 +54,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function loadTable() {
+async function loadTable(layout?: SummaryTableLayout) {
   const engine = usePageEngine()
   const name = engine.newTableName()
   loadedNames.push(name)
-  await engine.load(name, { url: `${STORAGE}${name}.csv`, format: 'csv' })
+  await engine.load(name, { url: `${STORAGE}${name}.csv`, format: 'csv', layout })
   return name
 }
 
@@ -66,6 +77,48 @@ async function preaggregatedTables() {
   )
   return result.toArray().map(row => String(row.name))
 }
+
+describe('the file of a loaded CSV table', { timeout: 30_000 }, () => {
+  it.each([
+    ['as DuckDB detects it', undefined],
+    ['as a layout says', { headerRow: 'first' } satisfies SummaryTableLayout],
+  ])('is let go once its rows are in the table, read %s', async (_, layout) => {
+    const name = await loadTable(layout)
+
+    // The table holds the rows: the file's bytes, up to the ceiling's
+    // worth, would stay in DuckDB's memory for as long as the table is open.
+    expect(await duckdb.globFiles(`${name}.csv`)).toEqual([])
+    const read = await usePageEngine().coordinator.query(`SELECT count(*) AS n FROM ${name}`, { cache: false })
+    expect(Number(read.toArray()[0]?.n)).toBe(3)
+  })
+
+  it('is let go when its rows could not be read into the table', async () => {
+    const engine = usePageEngine()
+    const name = engine.newTableName()
+    loadedNames.push(name)
+
+    await expect(engine.load(name, { url: `${STORAGE}${name}-unreadable.csv`, format: 'csv' })).rejects.toThrow()
+
+    // No later drop lets go of it: the engine keeps no file for a table.
+    expect(await duckdb.globFiles(`${name}.csv`)).toEqual([])
+  })
+})
+
+describe('the file of a loaded Parquet table', { timeout: 30_000 }, () => {
+  it('is kept while the table is read in place, and let go with the table', async () => {
+    const engine = usePageEngine()
+    const name = engine.newTableName()
+    loadedNames.push(name)
+    await engine.load(name, { url: PARQUET, format: 'parquet' })
+    const read = await engine.coordinator.query(`SELECT count(*) AS n FROM ${name}`, { cache: false })
+    expect(Number(read.toArray()[0]?.n)).toBe(250)
+    expect(await duckdb.globFiles(`${name}.parquet`)).toHaveLength(1)
+
+    await engine.drop(name)
+
+    expect(await duckdb.globFiles(`${name}.parquet`)).toEqual([])
+  })
+})
 
 describe('dropping a loaded table', { timeout: 30_000 }, () => {
   it('answers every query sent before the drop, though Mosaic holds a query a frame to consolidate it', async () => {

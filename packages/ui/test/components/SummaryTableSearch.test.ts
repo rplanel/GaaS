@@ -23,10 +23,10 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  *
  * `systems.parquet`: 250 rows, 50 of them of the system Gabija.
  *
- * `search_clash.csv` and `search_clash_upper.csv`: 2 rows of `id` and `name`
+ * `search_clash.csv`, which its tests write: 2 rows of `id` and `name`
  * (Thoeris, Gabija) and a text column of the file's own named as the engine
- * names its search column, `__gaas_search`, or that name in upper case. Row 1
- * holds `x` in it, row 2 `y`.
+ * names the table's search column, or that name in upper case. Row 1 holds
+ * `x` in it, row 2 `y`.
  *
  * `search_separator.csv`: 2 rows of `id` and `name`. Row 1's name is `Wad`,
  * U+001F (the search column's separator), then `jet`; row 2's is Kiwa.
@@ -48,11 +48,19 @@ function signedUrl(path: string) {
   return `${STORAGE}/${path}?token=t`
 }
 
+/** The files a test writes itself, by name: Storage serves them before any fixture. */
+const written = new Map<string, string>()
+
+function fileBytes(name: string) {
+  const text = written.get(name)
+  return text === undefined ? readFileSync(fixture(name)) : new TextEncoder().encode(text)
+}
+
 mockNuxtImport('useSupabaseClient', () => () => ({
   storage: {
     from: () => ({
       createSignedUrl: async (path: string) => ({ data: { signedUrl: signedUrl(path) }, error: null }),
-      info: async (path: string) => ({ data: { size: readFileSync(fixture(path)).byteLength }, error: null }),
+      info: async (path: string) => ({ data: { size: fileBytes(path).byteLength }, error: null }),
     }),
   },
 }))
@@ -63,9 +71,9 @@ vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
   if (!url.startsWith(STORAGE))
     return realFetch(input, init)
   const name = new URL(url).pathname.split('/').pop()!
-  if (!existsSync(fixture(name)))
+  if (!written.has(name) && !existsSync(fixture(name)))
     return new Response(null, { status: 404, statusText: 'Not Found' })
-  return new Response(readFileSync(fixture(name)))
+  return new Response(fileBytes(name))
 })
 
 // A virtualised table draws no row in a viewport 0 px high (see
@@ -99,7 +107,16 @@ let wrapper: VueWrapper | undefined
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  written.clear()
 })
+
+/**
+ * The name of the table the summary table mounted next loads, which the
+ * engine names its search and row columns after: the engine's next name.
+ */
+function nextTableName() {
+  return `summary_table_${Number(usePageEngine().newTableName().match(/\d+$/)![0]) + 1}`
+}
 
 async function mountTable(path: string, source: Partial<SummaryTableSource> = {}, selection?: Selection) {
   wrapper = await mountSuspended(SummaryTable, {
@@ -359,12 +376,16 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     await untilRows(w, '2 of 8 rows', ['1', '2'])
   })
 
-  it('shows and searches a column of the file named as the search column', async () => {
+  it('shows and searches a column of the file named as the table\'s search column', async () => {
+    const table = nextTableName()
+    const searchColumn = `__gaas_search_${table}`
+    written.set('search_clash.csv', `id,name,${searchColumn}\n1,Thoeris,x\n2,Gabija,y\n`)
     const w = await mountTable('search_clash.csv')
     await untilLoaded(w, '2 rows')
-    expect(columnTitles(w)).toEqual(['id', 'name', '__gaas_search'])
+    expect(w.emitted('tableName')?.at(-1)).toEqual([table])
+    expect(columnTitles(w)).toEqual(['id', 'name', searchColumn])
     expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', 'x'])
-    await vi.waitFor(() => expect(filteredValues(w, '__gaas_search').sort()).toEqual(['x', 'y']), { timeout: 15_000 })
+    await vi.waitFor(() => expect(filteredValues(w, searchColumn).sort()).toEqual(['x', 'y']), { timeout: 15_000 })
 
     await search(w, 'thoer')
     await untilRows(w, '1 of 2 rows', ['1'])
@@ -374,11 +395,15 @@ describe('searching a summary table', { timeout: 30_000 }, () => {
     await untilRows(w, '1 of 2 rows', ['1'])
   })
 
-  it('shows and searches a column of the file named as the search column in another case', async () => {
-    const w = await mountTable('search_clash_upper.csv')
+  it('shows and searches a column of the file named as the table\'s search column in another case', async () => {
+    const table = nextTableName()
+    const searchColumn = `__gaas_search_${table}`.toUpperCase()
+    written.set('search_clash.csv', `id,name,${searchColumn}\n1,Thoeris,x\n2,Gabija,y\n`)
+    const w = await mountTable('search_clash.csv')
     await untilLoaded(w, '2 rows')
+    expect(w.emitted('tableName')?.at(-1)).toEqual([table])
     expect(searchBox(w).exists()).toBe(true)
-    expect(columnTitles(w)).toEqual(['id', 'name', '__GAAS_SEARCH'])
+    expect(columnTitles(w)).toEqual(['id', 'name', searchColumn])
 
     await search(w, 'gabi')
     await untilRows(w, '1 of 2 rows', ['2'])
@@ -838,6 +863,85 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
   })
 
+  it('fails another table on the same filter state rather than filter it by the hits\' row numbers', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    const selection = Selection.crossfilter()
+    const w = await mountTable('search.csv', {}, selection)
+    const other = await mountSuspended(SummaryTable, {
+      props: { source: { bucket: 'analysis_files', path: 'flags.csv' }, selection },
+    })
+    onTestFinished(() => other.unmount())
+    await untilLoaded(w, '8 rows')
+    await untilLoaded(other, '3 rows')
+
+    // Rows 1 and 2 of `search.csv`: the rows numbered 0 and 1, which
+    // `flags.csv` has too.
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    // The table is loaded: it says its rows could not be filtered, and offers
+    // to clear the filters, not to load it again.
+    await vi.waitFor(() => expect(other.text()).toContain('The rows could not be filtered'), { timeout: 15_000 })
+    expect(other.text()).toMatch(/__gaas_row_summary_table_\d+/)
+    expect(other.text()).not.toContain('of 3 rows')
+    expect(other.text()).not.toContain('could not be loaded')
+    expect(other.findAll('button').map(button => button.text())).toEqual(['Clear filters'])
+
+    // From the click until its rows are read again, the table never says
+    // it could not be loaded, nor offers to load it again.
+    const said = new Set<string>()
+    const sampling = setInterval(() => said.add(other.find('[data-slot="title"]').exists() ? other.find('[data-slot="title"]').text() : ''), 1)
+    onTestFinished(() => clearInterval(sampling))
+    await clearFilters(other)
+    said.add(other.find('[data-slot="title"]').exists() ? other.find('[data-slot="title"]').text() : '')
+    await untilRows(other, '3 rows', ['1', '2', '3'])
+    clearInterval(sampling)
+    expect([...said].filter(title => title !== '' && title !== 'The rows could not be filtered')).toEqual([])
+    await untilRows(w, '8 rows', ALL_ROWS)
+    expect((searchBox(w).element as HTMLInputElement).value).toBe('')
+    expect(other.text()).not.toContain('could not be')
+  })
+
+  it('fails another Parquet table on the same filter state too, rather than filter it by the hits\' row numbers', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    const selection = Selection.crossfilter()
+    const w = await mountTable('systems.parquet', {}, selection)
+    const other = await mountSuspended(SummaryTable, {
+      props: { source: { bucket: 'analysis_files', path: 'systems.parquet' }, selection },
+    })
+    onTestFinished(() => other.unmount())
+    await untilLoaded(w, '250 rows')
+    await untilLoaded(other, '250 rows')
+
+    await search(w, 'gab')
+
+    await vi.waitFor(() => expect(w.text()).toContain('50 of 250 rows'), { timeout: 15_000 })
+    await vi.waitFor(() => expect(other.text()).toMatch(/__gaas_row_summary_table_\d+/), { timeout: 15_000 })
+    expect(other.text()).not.toContain('of 250 rows')
+  })
+
+  it('fails another table on the same filter state when the table searched has no row column, rather than search it for the same text', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    const selection = Selection.crossfilter()
+    const w = await mountTable('row_number_clash.parquet', {}, selection)
+    const other = await mountSuspended(SummaryTable, {
+      props: { source: { bucket: 'analysis_files', path: 'search.csv' }, selection },
+    })
+    onTestFinished(() => other.unmount())
+    await untilLoaded(w, '4 rows')
+    await untilLoaded(other, '8 rows')
+
+    // `search.csv` holds the text too, in its rows 1 and 2.
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 4 rows', ['1', '3'])
+    await vi.waitFor(() => expect(other.text()).toMatch(/__gaas_search_summary_table_\d+/), { timeout: 15_000 })
+    expect(other.text()).not.toContain('of 8 rows')
+  })
+
   it('searches the search column itself over a Parquet file that has no row column', async () => {
     const w = await mountTable('row_number_clash.parquet')
     await untilLoaded(w, '4 rows')
@@ -880,5 +984,56 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
       expect(w.text()).not.toContain('of 250 rows')
     }, { timeout: 15_000 })
     await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
+  })
+})
+
+/** The buttons a table that shows no row offers its reader. */
+function buttonsOf(w: VueWrapper) {
+  return w.findAll('button').map(button => button.text())
+}
+
+describe('a loaded table whose rows cannot be read', { timeout: 30_000 }, () => {
+  it('says it could not be loaded, and offers to load it again, when no filter narrows its rows', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    const w = await mountTable('search.csv')
+    await untilLoaded(w, '8 rows')
+    const table = String(w.emitted('tableName')!.at(-1)![0])
+
+    // The table is gone from under its rows: the next page of them, a sort
+    // here, cannot be read.
+    await usePageEngine().coordinator.exec(`DROP TABLE ${table}`)
+    await w.findAll('thead th')[0]!.find('button[data-sort]').trigger('click')
+
+    await vi.waitFor(() => expect(w.text()).toContain('The table could not be loaded'), { timeout: 15_000 })
+    expect(buttonsOf(w)).toEqual(['Retry'])
+
+    await w.find('button').trigger('click')
+    await untilRows(w, '8 rows', ALL_ROWS)
+  })
+
+  it('blames no filter for a failed count of the whole table, which reads none', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    // A sibling's filter stands in the filter state the table is given.
+    const selection = Selection.crossfilter()
+    selection.update(clausePoint('system', 'Thoeris', { source: {} }))
+    const { coordinator } = usePageEngine()
+    const query = coordinator.query.bind(coordinator)
+    const spied = vi.spyOn(coordinator, 'query').mockImplementation(((sql: unknown, options?: Parameters<typeof coordinator.query>[1]) => {
+      // The count of the whole table is the one count with no WHERE.
+      if (/^SELECT count\(\*\) AS "count" FROM "summary_table_\d+"$/.test(String(sql).trim()))
+        return Promise.reject(new Error('The count could not be read'))
+      return query(sql as never, options)
+    }) as typeof coordinator.query)
+    onTestFinished(() => spied.mockRestore())
+
+    const w = await mountTable('search.csv', {}, selection)
+
+    await vi.waitFor(() => expect(w.text()).toContain('The count could not be read'), { timeout: 15_000 })
+    expect(w.text()).toContain('The table could not be loaded')
+    expect(buttonsOf(w)).toEqual(['Retry'])
+    // The sibling's filter is left as it is.
+    expect(selection.clauses).toHaveLength(1)
   })
 })

@@ -2,12 +2,10 @@ import type { Coordinator, Selection, SelectionClause } from '@uwdata/mosaic-cor
 import type { ExprNode, FilterExpr } from '@uwdata/mosaic-sql'
 import type { Ref, ShallowRef } from 'vue'
 import type { PageEngine } from '../usePageEngine'
+import type { FlechetteTable, SummaryConnection } from './summaryClient'
 import { cast, column, count, isNull, literal, or, Query, sql } from '@uwdata/mosaic-sql'
-import { log } from 'evlog/client'
-import { computed, readonly, ref, shallowRef } from 'vue'
-import { isRetriedByMosaic } from '../usePageEngine'
+import { ref, shallowRef } from 'vue'
 import { isTextType } from './columnTypes'
-import { errorText } from './errorText'
 import { SummaryClient } from './summaryClient'
 
 /**
@@ -53,7 +51,7 @@ export interface TailValue {
   left: number
 }
 
-export interface ColumnCategories {
+export interface ColumnCategories extends SummaryConnection {
   /** The segments in order, once read: segments holding no row are left out. */
   segments: ShallowRef<CategorySegment[]>
   /** How many categories (distinct values) the column holds, empty cells aside, once read. */
@@ -62,30 +60,12 @@ export interface ColumnCategories {
   filtered: ShallowRef<number[]>
   /** What the column is filtered on, if anything. */
   picked: Ref<CategoryPick | undefined>
-  /**
-   * Whether the filters changed while the summary was paused, and it has
-   * not drawn what they leave yet: its filtered layer is of before.
-   */
-  redrawing: Readonly<Ref<boolean>>
-  error: Readonly<Ref<Error | undefined>>
   /** Filter the rows on `pick`, or clear the column's filter with undefined. */
   pick: (pick: CategoryPick | undefined) => void
   /** The tail's value holding the tail's row `offset` (from 0), its values ordered by count. */
   tailValueAt: (offset: number) => Promise<TailValue | undefined>
   /** The tail's value of rank `rank` (from 0), its values ordered by count as they are drawn. */
   tailValueRanked: (rank: number) => Promise<TailValue | undefined>
-  /** Stop querying while the summary is not drawn; its filter stays. */
-  pause: () => void
-  /** Query again once the summary is drawn, reading what changed while it was not. */
-  resume: () => void
-  /** Say whether its header is in view: out of it, it sends no query (#305). */
-  showInView: (inView: boolean) => void
-  destroy: () => void
-}
-
-/** The part of a Mosaic query result, a Flechette table, read here. */
-interface FlechetteTable {
-  toArray: () => Record<string, unknown>[]
 }
 
 /** The `segment` a row of the filtered query falls in, past the labelled values (1 to 20). */
@@ -120,9 +100,6 @@ export function connectColumnCategories(params: {
   const distinct = ref<number>()
   const filtered = shallowRef<number[]>([])
   const picked = ref<CategoryPick>()
-  const prepareError = ref<Error>()
-  const queryError = ref<Error>()
-  const error = computed(() => prepareError.value ?? queryError.value)
 
   /** The table of the column's values and their counts, once derived. */
   let derivedTable: string | undefined
@@ -130,12 +107,6 @@ export function connectColumnCategories(params: {
   let labelled: string[] = []
   /** Rows of the labelled values, which come before the tail's. */
   let beforeTail = 0
-
-  function fail(into: Ref<Error | undefined>, cause: Error) {
-    const message = errorText(cause)
-    into.value = new Error(message)
-    log.error({ action: 'summary_table:categories_failed', tag: 'connectColumnCategories', table, column: params.column, error: message })
-  }
 
   /** The segment of each row: its labelled value's rank, the tail, the unique values or ∅. */
   function segmentOf(derived: string) {
@@ -146,21 +117,9 @@ export function connectColumnCategories(params: {
   }
 
   class CategoriesClient extends SummaryClient {
-    // Mosaic does not catch a failed `prepare()`. One that fails after the
-    // table is gone, its summary unmounted, has nothing to tell anyone.
-    override async prepare() {
-      try {
-        await this.#readTotal()
-      }
-      catch (cause) {
-        if (!this.destroyed)
-          fail(prepareError, cause as Error)
-      }
-    }
-
     // A summary destroyed while it reads sends nothing more: its table may
     // be dropped by then, and every query to it would fail for nothing (#312).
-    async #readTotal() {
+    protected override async readTotal() {
       // Ordered by count, then by value, so that ties read alphabetically.
       const order = 'row_count DESC, value_text'
       // `rows_before_next`: the rows of this value and of every value before
@@ -230,22 +189,13 @@ export function connectColumnCategories(params: {
         .groupby(literal(1))
     }
 
-    override queryResult(data: unknown) {
+    protected override draw(data: FlechetteTable) {
       const counts = new Map<number, number>()
-      for (const row of (data as FlechetteTable).toArray())
+      for (const row of data.toArray())
         counts.set(Number(row.segment), Number(row.count))
       filtered.value = segments.value.map((segment, index) => counts.get(
         segment.segment === 'value' ? index + 1 : segment.segment === 'tail' ? TAIL : segment.segment === 'unique' ? UNIQUE : EMPTY,
       ) ?? 0)
-      queryError.value = undefined
-      return this
-    }
-
-    // A failed pre-aggregated query is followed by the standard one.
-    override queryError(cause: Error) {
-      if (!isRetriedByMosaic(coordinator, cause))
-        fail(queryError, cause)
-      return this
     }
 
     /** Called by `Selection.reset()`, which clears every filter of the page. */
@@ -254,7 +204,7 @@ export function connectColumnCategories(params: {
     }
   }
 
-  const client = new CategoriesClient(selection)
+  const client = new CategoriesClient(selection, coordinator, { action: 'summary_table:categories_failed', tag: 'connectColumnCategories', table, column: params.column })
   coordinator.connect(client)
 
   /** The point clause for `pick`, over the column's one value node. */
@@ -300,17 +250,13 @@ export function connectColumnCategories(params: {
     distinct,
     filtered,
     picked,
-    redrawing: readonly(client.redrawing),
-    error,
+    ...client.connection(),
     pick: (pick) => {
       picked.value = pick
       selection.update(clauseOf(pick))
     },
     tailValueAt: offset => readTailValue(`rows_before_next > ${beforeTail + Math.max(0, Math.floor(offset))}`),
     tailValueRanked: rank => readTailValue('TRUE', Math.max(0, Math.floor(rank))),
-    pause: () => client.pause(),
-    resume: () => client.resume(),
-    showInView: inView => client.showInView(inView),
     destroy: () => {
       // Its clause goes with it, so no filter is left that nothing shows.
       if (picked.value)

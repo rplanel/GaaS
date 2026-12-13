@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker as NodeWorker } from 'node:worker_threads'
 import { AsyncDuckDB, DuckDBDataProtocol, VoidLogger } from '@duckdb/duckdb-wasm'
-import { setExtensionRepository } from '../app/composables/usePageEngine'
+import { setExtensionRepository } from '../app/composables/summaryTable/duckdb'
 
 const require = createRequire(import.meta.url)
 const nodeBuild = require.resolve('@duckdb/duckdb-wasm/dist/duckdb-node.cjs')
