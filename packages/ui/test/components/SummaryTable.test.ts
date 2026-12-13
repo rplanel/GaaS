@@ -195,9 +195,9 @@ function summaryOf(w: VueWrapper, column: string) {
 
 /**
  * The height of each bar of one layer of a histogram: its column's total, or
- * the rows the filters leave. Its bins only: the ∅ bar is drawn apart (#283).
+ * the rows the filters leave, or those under a brush. Its bins only: the ∅ bar is drawn apart (#283).
  */
-function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered') {
+function barHeights(w: VueWrapper, column: string, layer: 'total' | 'filtered' | 'brushed') {
   return summaryOf(w, column).find('svg').findAll(`[data-layer="${layer}"] rect`).map(rect => Number(rect.attributes('height')))
 }
 
@@ -570,7 +570,7 @@ describe('column summaries', { timeout: 30_000 }, () => {
 
     expect(id().find('[data-layer="filtered"]').classes()).toContain('opacity-30')
     const brushed = id().find('[data-layer="brushed"]')
-    expect(brushed.findAll('rect').map(rect => rect.attributes('height'))).toEqual(id().findAll('[data-layer="filtered"] rect').map(rect => rect.attributes('height')))
+    expect(barHeights(w, 'id', 'brushed')).toEqual(barHeights(w, 'id', 'filtered'))
     const clipId = brushed.attributes('clip-path')!.match(/^url\(#(.+)\)$/)![1]!
     const clip = id().find(`clipPath[id="${clipId}"] rect`)
     expect([Number(clip.attributes('x')), Number(clip.attributes('width'))]).toEqual([100, 50])

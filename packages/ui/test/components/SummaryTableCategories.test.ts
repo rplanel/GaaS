@@ -435,6 +435,21 @@ describe('empty cells', { timeout: 30_000 }, () => {
     expect(await emptyReadout(w, 'score')).toBe('Empty: 2 rows, 28.6 %')
   })
 
+  // A brushed range keeps no empty row, so the ∅ bar is dimmed with the bars
+  // outside it (#300).
+  it('dims the ∅ bar while its histogram is brushed', async () => {
+    const w = await mountTable('empties.parquet')
+    await untilLoaded(w, '7 rows')
+    await untilHistogram(w, 'score')
+    const emptyLayer = () => summaryOf(w, 'score').find('svg[data-segment="empty"] [data-layer="filtered"]')
+    expect(emptyLayer().classes()).not.toContain('opacity-30')
+
+    await brush(w, 'score', 0, 200)
+    await untilLoaded(w, '5 of 7 rows')
+
+    expect(emptyLayer().classes()).toContain('opacity-30')
+  })
+
   it('counts a blank cell, NA and NaN in a column of decimals as one ∅ bar', async () => {
     const w = await mountTypedEmpties()
     await untilLoaded(w, '5 rows')
