@@ -6,7 +6,7 @@ import { MosaicClient } from '@uwdata/mosaic-core'
 import { asc, cast, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
-import { isEmptyCell, isReadAsItIs } from './columnTypes'
+import { isEmptyCell, isReadAsItIs, isSingleFloatType } from './columnTypes'
 import { errorText } from './errorText'
 import { isRetriedByMosaic } from './summaryClient'
 
@@ -49,6 +49,19 @@ export interface SummaryTableRows {
   /** Sort the rows as `sort` says, or in table order with none, from the first row again. */
   sortBy: (sort: SummaryTableSort | undefined) => void
   destroy: () => void
+}
+
+/**
+ * What the rows read of a column, under its own name: the cell as it is
+ * (`isReadAsItIs`), or, where that would not reach the page as the value it
+ * is, the text DuckDB writes of it. A 32-bit float is read back from that
+ * text as the 64-bit number it writes (`isSingleFloatType`).
+ */
+function cellOf({ name, type }: SummaryTableColumn) {
+  if (isReadAsItIs(type))
+    return name
+  const text = cast(column(name), 'VARCHAR')
+  return { [name]: isSingleFloatType(type) ? cast(text, 'DOUBLE') : text }
 }
 
 /**
@@ -123,9 +136,7 @@ export function connectSummaryTableRows(params: {
       const sort = this.#sort
       const sorted = sort && columns.value.find(({ name }) => name === sort.column)
       return Query.from(table)
-        // A cell that would not reach the page as the value it is, as DuckDB
-        // writes it, under its own name (`isReadAsItIs`).
-        .select(...columns.value.map(({ name, type }) => isReadAsItIs(type) ? name : { [name]: cast(column(name), 'VARCHAR') }))
+        .select(...columns.value.map(cellOf))
         .where(filter ?? [])
         .orderby(sort && sorted
           ? [

@@ -40,19 +40,31 @@ export function isTextType(type: string) {
 
 /**
  * Whether a cell of a column of this DuckDB type reaches the page as the
- * value it is: text, true/false, a floating-point number, or an integer of
- * 32 bits or fewer. A cell of any other type is read as DuckDB writes it as
- * text, since what Arrow hands over is drawn as another value, or as none:
+ * value it is: text, true/false, a 64-bit floating-point number, or an
+ * integer of 32 bits or fewer. A cell of any other type is read as DuckDB
+ * writes it, since what Arrow hands over is drawn as another value, or as
+ * none:
  *
  * - a date, time or duration as an instant or a count, which the browser
  *   shows in the reader's time zone or as a bare number (#296);
  * - a 64- or 128-bit integer, or a decimal, as a JavaScript number, rounded
  *   past 2⁵³ (#294) and without its trailing zeros;
  * - a list, a struct, a map or a blob as an object, drawn `a,b`,
- *   `[object Object]` or `97,98`, where its column summary says `[a, b]`.
+ *   `[object Object]` or `97,98`, where its column summary says `[a, b]`;
+ * - a 32-bit floating-point number widened to 64 bits, 1.1 drawn
+ *   `1.100000023841858` (`isSingleFloatType`).
  */
 export function isReadAsItIs(type: string) {
-  return /^(?:VARCHAR|BOOLEAN|FLOAT|DOUBLE|REAL|U?(?:TINYINT|SMALLINT|INTEGER))$/i.test(type)
+  return /^(?:VARCHAR|BOOLEAN|DOUBLE|U?(?:TINYINT|SMALLINT|INTEGER))$/i.test(type)
+}
+
+/**
+ * Whether a column of this DuckDB type holds 32-bit floating-point numbers.
+ * The 64-bit number that DuckDB's text of one reads as is the number DuckDB
+ * writes, so its cells stay numbers, as a DOUBLE column's are.
+ */
+export function isSingleFloatType(type: string) {
+  return /^(?:FLOAT|REAL)$/i.test(type)
 }
 
 /**

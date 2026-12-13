@@ -56,6 +56,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `ties_rowid.tsv`: `ties.tsv` with a column of its own named `rowid`
  * (`id * 7 % 10`), which hides DuckDB's `rowid` unless moved aside.
  *
+ * `values.parquet`: 3 rows of `id` (INTEGER, 1 to 3), `ok` (BOOLEAN: true,
+ * false, NULL) and `ratio` (FLOAT, 32 bits: 1.1, 0.3, NULL).
+ *
  * `row_clash.csv`, which its test writes: 3 rows of `id` (1 to 3), `system`
  * (Thoeris, Gabija, Thoeris) and a column named as the table's row column,
  * counting down.
@@ -125,6 +128,7 @@ beforeAll(async () => {
       [signedUrl('text_columns.parquet')]: fixture('text_columns.parquet'),
       [signedUrl('times.parquet')]: fixture('times.parquet'),
       [signedUrl('nested.parquet')]: fixture('nested.parquet'),
+      [signedUrl('values.parquet')]: fixture('values.parquet'),
     }),
   })
 }, 30_000)
@@ -355,6 +359,22 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     const systems = w.findAll('thead th')[1]!
     expect(systems.findAll('[data-layer="total"] rect[data-value]').map(rect => rect.attributes('data-value')))
       .toEqual(['[Thoeris, Gabija]', '[Zorya]'])
+  })
+
+  it('hands a cell slot an integer, a true/false and a floating-point cell as the value it is, a 32-bit one as DuckDB writes it', async () => {
+    const seen: unknown[][] = []
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'values.parquet' } }, {
+      'id-cell': ({ row }) => {
+        seen[Number(row.original.id) - 1] = [row.original.id, row.original.ok, row.original.ratio]
+        return h('span', String(row.original.id))
+      },
+    })
+    await untilLoaded(w, '3 rows')
+
+    // Numbers and true/false, not their text. Arrow hands a 32-bit float
+    // over widened: 1.1 as 1.100000023841858, 0.3 as 0.30000001192092896.
+    expect(seen).toEqual([[1, true, 1.1], [2, false, 0.3], [3, null, null]])
+    expect(bodyRows(w)).toEqual([['1', 'true', '1.1'], ['2', 'false', '0.3'], ['3', '', '']])
   })
 
   it('sorts dates and durations by time, not by the text drawn for them', async () => {
@@ -731,7 +751,8 @@ describe('sorting', { timeout: 30_000 }, () => {
       await vi.waitFor(() => {
         const values = cellsOf(title).slice(0, 5)
         expect(values).toEqual(values.toSorted((a, b) => Number(a) - Number(b) || (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)))
-        expect(cellsOf(title).slice(5).every(cell => cell === '' || cell === 'NaN')).toBe(true)
+        // An empty cell draws nothing, NaN included.
+        expect(cellsOf(title).slice(5)).toEqual(['', ''])
       }, { timeout: 15_000 })
       expect(cellsOf(title).slice(0, 5)).not.toContain('')
       expect(cellsOf(title).slice(0, 5)).not.toContain('NaN')

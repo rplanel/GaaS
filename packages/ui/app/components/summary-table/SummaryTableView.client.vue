@@ -112,7 +112,33 @@ const rows = computed(() => tableRows.value?.rows.value ?? [])
 const total = computed(() => tableRows.value?.total.value)
 const rowsInTable = computed(() => tableRows.value?.rowsInTable.value)
 const searchable = computed(() => tableRows.value?.searchable.value ?? false)
-const error = computed(() => loadError.value ?? tableRows.value?.error.value?.message)
+/** Bumped by the reader's retry, which loads the source again from the start. */
+const attempt = ref(0)
+function loadAgain() {
+  attempt.value++
+}
+
+/**
+ * Why the table shows no row, and what the reader can do about it. A table
+ * that could not be loaded is loaded again. A loaded table whose rows cannot
+ * be read while a filter narrows them is not: the filter is what its queries
+ * fail on (one on a column it lacks, or another table's search, which no
+ * reload changes), so its reader is offered to clear the filters instead,
+ * and is offered the reload if the rows still cannot be read without any.
+ */
+const failure = computed(() => {
+  const retry = { label: 'Retry', icon: 'i-lucide-rotate-cw', color: 'neutral' as const, variant: 'outline' as const, onClick: loadAgain }
+  if (loadError.value)
+    return { title: 'The table could not be loaded', description: loadError.value, actions: [retry] }
+  const rowsError = tableRows.value?.error.value?.message
+  if (rowsError === undefined)
+    return undefined
+  if (filtering.value) {
+    const clear = { label: 'Clear filters', icon: 'i-lucide-filter-x', color: 'neutral' as const, variant: 'outline' as const, onClick: clearFilters }
+    return { title: 'The rows could not be filtered', description: rowsError, actions: [clear] }
+  }
+  return { title: 'The table could not be loaded', description: rowsError, actions: [retry] }
+})
 
 /**
  * The columns drawn, as the columns configuration says: those with an
@@ -332,8 +358,9 @@ const rowCount = computed(() => {
   return total.value === rowsInTable.value ? all : `${total.value.toLocaleString('en')} of ${all}`
 })
 
+/** The text a cell draws: none for an empty one, NULL or NaN (`isEmptyCell`). */
 function display(value: unknown) {
-  return value === null || value === undefined ? '' : String(value)
+  return value === null || value === undefined || Number.isNaN(value) ? '' : String(value)
 }
 
 /** A size in bytes, in decimal units, as the ceiling is set: 10⁸ bytes is 100 MB. */
@@ -458,8 +485,6 @@ const loadKey = computed(() => JSON.stringify({
   // hiding or showing a column does not load the table again.
   exclude: configured(config => config.searchable === false),
 } satisfies LoadRequest))
-/** Bumped by the reader's retry, which loads the source again from the start. */
-const attempt = ref(0)
 watch([loadKey, () => props.ceiling, attempt], ([key, ceiling], _, onCleanup) => {
   let current = true
   const name = engine.newTableName()
@@ -503,13 +528,13 @@ function onVirtualChange(virtualizer: RowVirtualizer) {
 <template>
   <div class="flex flex-col gap-2">
     <UAlert
-      v-if="error"
+      v-if="failure"
       color="error"
       variant="subtle"
       icon="i-lucide-circle-alert"
-      title="The table could not be loaded"
-      :description="error"
-      :actions="[{ label: 'Retry', icon: 'i-lucide-rotate-cw', color: 'neutral', variant: 'outline', onClick: () => { attempt++ } }]"
+      :title="failure.title"
+      :description="failure.description"
+      :actions="failure.actions"
     />
     <UAlert
       v-else-if="refusal"

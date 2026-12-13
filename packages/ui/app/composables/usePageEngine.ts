@@ -295,7 +295,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       const rowColumn = names.some(column => column.toLowerCase() === 'file_row_number') ? undefined : rowColumnOf(name, names)
       const numbered = rowColumn ? `(SELECT *, file_row_number AS ${sqlIdentifier(rowColumn)} FROM ${parquet})` : parquet
       const read = await asNumbers(numbered, source.numbers)
-      const search = source.search ? searchColumnOf(await describeColumns(read), source.search, rowColumn) : undefined
+      const search = source.search ? searchColumnOf(name, await describeColumns(read), source.search, rowColumn) : undefined
       await coordinator.exec(`CREATE VIEW ${name} AS ${selectAll(read, search)}`)
       return { searchColumn: search?.column, rowColumn, mismatches: [] }
     }
@@ -336,7 +336,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       all = `* RENAME (${sqlIdentifier(aside)} AS ${sqlIdentifier(ownRowid)})`
     }
     const read = await asNumbers(`(SELECT ${all}, rowid AS ${sqlIdentifier(rowColumn)} FROM ${name})`, source.numbers)
-    const search = source.search ? searchColumnOf(await describeColumns(read), source.search, rowColumn) : undefined
+    const search = source.search ? searchColumnOf(name, await describeColumns(read), source.search, rowColumn) : undefined
     await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(read, search)}`)
     return { searchColumn: search?.column, rowColumn, mismatches }
   }

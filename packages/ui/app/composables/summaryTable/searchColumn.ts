@@ -6,8 +6,12 @@ import { freeName, sqlIdentifier } from './sqlText'
  * The column a summary table searches holds the lower-cased text of each
  * row's text columns, joined by a separator taken out of every value first,
  * so no match can span two columns (`searchPredicate`). It is named
- * `SEARCH_COLUMN`, or that name with a `_2`, `_3`, … suffix when a column of
- * the file holds it (`freeName`), and no summary shows it.
+ * `SEARCH_COLUMN` then its table's name, or that name with a `_2`, `_3`, …
+ * suffix when a column of the file holds it (`freeName`), and no summary
+ * shows it. No two tables share the name, as none share their row column's
+ * (`PageEngine.load`): a table with no row column is filtered by its search
+ * column, and that filter fails any other table filtered by the same
+ * selection rather than search it for the same text.
  */
 const SEARCH_COLUMN = '__gaas_search'
 
@@ -53,11 +57,11 @@ export interface SearchColumn {
 }
 
 /**
- * The search column of a table whose columns are `columns`: its name and its
- * SQL over the columns searched, or nothing when none is. The table's row
- * column `rowColumn` is never searched.
+ * The search column of the table `table`, whose columns are `columns`: its
+ * name and its SQL over the columns searched, or nothing when none is. The
+ * table's row column `rowColumn` is never searched.
  */
-export function searchColumnOf(columns: { name: string, type: string }[], { include = [], exclude = [] }: SearchedColumns, rowColumn?: string): SearchColumn | undefined {
+export function searchColumnOf(table: string, columns: { name: string, type: string }[], { include = [], exclude = [] }: SearchedColumns, rowColumn?: string): SearchColumn | undefined {
   const texts = columns
     .filter(column => column.name !== rowColumn)
     .filter(column => include.includes(column.name) || (isTextType(column.type) && !exclude.includes(column.name)))
@@ -66,7 +70,7 @@ export function searchColumnOf(columns: { name: string, type: string }[], { incl
     return undefined
   const separator = `chr(${SEARCH_SEPARATOR.charCodeAt(0)})`
   return {
-    column: freeName(SEARCH_COLUMN, columns.map(column => column.name)),
+    column: freeName(`${SEARCH_COLUMN}_${table}`, columns.map(column => column.name)),
     sql: `lower(concat_ws(${separator}, ${texts.map(text => `replace(${text}, ${separator}, '')`).join(', ')}))`,
   }
 }
