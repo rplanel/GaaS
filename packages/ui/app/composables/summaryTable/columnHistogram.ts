@@ -5,10 +5,9 @@ import { clauseInterval } from '@uwdata/mosaic-core'
 import { and, cast, column, count, float64, floor, isBetween, isNotNull, isNull, literal, max, min, mul, or, Query, sql, sub } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, readonly, ref, shallowRef } from 'vue'
-import { isRetriedByMosaic } from '../usePageEngine'
 import { isBigIntegerType, isFloatingType } from './columnTypes'
 import { errorText } from './errorText'
-import { SummaryClient } from './summaryClient'
+import { isRetriedByMosaic, SummaryClient } from './summaryClient'
 
 /** How many bins a histogram has, at most: as many as quak draws in a column header. */
 export const HISTOGRAM_BINS = 18

@@ -1,5 +1,6 @@
+import type { Coordinator } from '@uwdata/mosaic-core'
 import type { FilterExpr, Query } from '@uwdata/mosaic-sql'
-import { MosaicClient } from '@uwdata/mosaic-core'
+import { MosaicClient, QueryError } from '@uwdata/mosaic-core'
 import { ref } from 'vue'
 
 /**
@@ -86,4 +87,13 @@ export abstract class SummaryClient extends MosaicClient {
     this.destroyed = true
     super.destroy()
   }
+}
+
+/**
+ * Whether `cause` is the failure of a query Mosaic sent to a table it
+ * pre-aggregated. Mosaic logs it and sends the client's own query in its
+ * place, so it is no failure of the client's.
+ */
+export function isRetriedByMosaic(coordinator: Coordinator, cause: Error) {
+  return cause instanceof QueryError && cause.sql.includes(`FROM "${coordinator.preaggregator.schema}".`)
 }

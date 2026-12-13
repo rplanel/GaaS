@@ -1,12 +1,19 @@
 import type { AsyncDuckDB } from '@duckdb/duckdb-wasm'
-import type { ArrowQueryRequest, Connector, ConnectorQueryRequest } from '@uwdata/mosaic-core'
 import type { SummaryTableColumnType, SummaryTableFormat, SummaryTableLayout } from '../types/summaryTable'
+import type { FileRows } from './summaryTable/fileRows'
+import type { WholeStorage } from './summaryTable/numberCasts'
+import type { SearchColumn, SearchedColumns } from './summaryTable/searchColumn'
 import { DuckDBDataProtocol } from '@duckdb/duckdb-wasm'
-import { Coordinator, QueryError, wasmConnector } from '@uwdata/mosaic-core'
-import { column, contains, isTableRef, literal, loadCSV, lower, Query, sql, walk } from '@uwdata/mosaic-sql'
+import { Coordinator } from '@uwdata/mosaic-core'
+import { isTableRef, loadCSV, walk } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
-import { isNumbersType, isTextType } from './summaryTable/columnTypes'
+import { isNumbersType } from './summaryTable/columnTypes'
+import { bootingConnector, retryingBoot } from './summaryTable/duckdb'
 import { errorText } from './summaryTable/errorText'
+import { commentNames, rowsOf, uniqueTitles } from './summaryTable/fileRows'
+import { castTo, isWholeNumber, sqlType, tryCast, tryDouble, wholeStorageOf } from './summaryTable/numberCasts'
+import { searchColumnOf } from './summaryTable/searchColumn'
+import { freeName, sqlIdentifier, sqlString } from './summaryTable/sqlText'
 
 /**
  * The page engine of summary tables (ADR 0011): one DuckDB-WASM and one Mosaic
@@ -37,55 +44,11 @@ export interface EngineSource {
 }
 
 /**
- * The column a summary table searches holds the lower-cased text of each
- * row's text columns, joined by a separator taken out of every value first,
- * so no match can span two columns (`searchPredicate`). It is named
- * `SEARCH_COLUMN`, or that name with a `_2`, `_3`, … suffix when a column of
- * the file holds it (`freeName`), and no summary shows it.
- */
-const SEARCH_COLUMN = '__gaas_search'
-
-/**
  * The column that numbers a loaded table's rows in file order, from 0, so
  * that rows tied by a sort keep one order from page to page. It is named
  * like the search column (`freeName`), and no summary shows it.
  */
 const ROW_COLUMN = '__gaas_row'
-
-/** What joins the columns of a search column: U+001F, the unit separator. */
-const SEARCH_SEPARATOR = '\u001F'
-
-/**
- * Whether a row's search column `searchColumn` (`PageEngine.load`) holds
- * `text`, ignoring case: `contains` matches it literally, `%`, `_` and `\`
- * included. The text is lower-cased by DuckDB, as the column was, and loses
- * its separators, as the values did.
- */
-export function searchPredicate(searchColumn: string, text: string) {
-  return contains(column(searchColumn), lower(literal(text.replaceAll(SEARCH_SEPARATOR, ''))))
-}
-
-/**
- * The hits of a search for `text` in the loaded table `table`: the row
- * column `rowColumn` of each row whose search column `searchColumn` holds it
- * (`searchPredicate`). Derived once per text (`PageEngine.derive`), they are
- * what every query filtered by the search reads (`hitsPredicate`), so the
- * search column is scanned once, not once per query (#303).
- */
-export function searchHitsQuery(table: string, searchColumn: string, rowColumn: string, text: string) {
-  return Query.from(table).select(rowColumn).where(searchPredicate(searchColumn, text)).toString()
-}
-
-/** Whether a row's row column `rowColumn` is among the hits `hits` (`searchHitsQuery`). */
-export function hitsPredicate(rowColumn: string, hits: string) {
-  return sql`${column(rowColumn)} IN (SELECT ${column(rowColumn)} FROM ${hits})`
-}
-
-/** The columns a search column holds beyond, or short of, every text column. */
-export interface SearchedColumns {
-  include?: string[]
-  exclude?: string[]
-}
 
 /** The columns `PageEngine.load` added to a table, besides the file's own. */
 export interface LoadedTable {
@@ -176,18 +139,6 @@ export function usePageEngine(options: PageEngineOptions = {}): PageEngine {
     engine = createEngine(duckdb ? () => Promise.resolve(duckdb) : retryingBoot())
   }
   return engine
-}
-
-/**
- * DuckDB, booted on first use. A failed boot is not kept: the next use boots
- * again, so a table that met the failure recovers without being remounted.
- */
-function retryingBoot(): () => Promise<AsyncDuckDB> {
-  let booting: Promise<AsyncDuckDB> | undefined
-  return () => booting ??= bootDuckDB(extensionRepository()).catch((cause) => {
-    booting = undefined
-    throw cause
-  })
 }
 
 /**
@@ -332,7 +283,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       const rowColumn = names.some(column => column.toLowerCase() === 'file_row_number') ? undefined : freeName(ROW_COLUMN, names)
       const numbered = rowColumn ? `(SELECT *, file_row_number AS ${sqlIdentifier(rowColumn)} FROM ${parquet})` : parquet
       const read = await asNumbers(numbered, source.numbers)
-      const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
+      const search = source.search ? searchColumnOf(await describeColumns(read), source.search, rowColumn) : undefined
       await coordinator.exec(`CREATE VIEW ${name} AS ${selectAll(read, search)}`)
       return { searchColumn: search?.column, rowColumn, mismatches: [] }
     }
@@ -373,29 +324,9 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       all = `* RENAME (${sqlIdentifier(aside)} AS ${sqlIdentifier(ownRowid)})`
     }
     const read = await asNumbers(`(SELECT ${all}, rowid AS ${sqlIdentifier(rowColumn)} FROM ${name})`, source.numbers)
-    const search = source.search ? await searchExpression(read, source.search, rowColumn) : undefined
+    const search = source.search ? searchColumnOf(await describeColumns(read), source.search, rowColumn) : undefined
     await coordinator.exec(`CREATE OR REPLACE TABLE ${name} AS ${selectAll(read, search)}`)
     return { searchColumn: search?.column, rowColumn, mismatches }
-  }
-
-  /**
-   * The search column of `from`, a table or a table function: its name and
-   * its SQL over the searched columns of `from`, or nothing when it has none.
-   * Its row column `rowColumn` is never searched.
-   */
-  async function searchExpression(from: string, { include = [], exclude = [] }: SearchedColumns, rowColumn?: string): Promise<SearchColumn | undefined> {
-    const columns = await describeColumns(from)
-    const texts = columns
-      .filter(column => column.name !== rowColumn)
-      .filter(column => include.includes(column.name) || (isTextType(column.type) && !exclude.includes(column.name)))
-      .map(column => isTextType(column.type) ? sqlIdentifier(column.name) : `CAST(${sqlIdentifier(column.name)} AS VARCHAR)`)
-    if (texts.length === 0)
-      return undefined
-    const separator = `chr(${SEARCH_SEPARATOR.charCodeAt(0)})`
-    return {
-      column: freeName(SEARCH_COLUMN, columns.map(column => column.name)),
-      sql: `lower(concat_ws(${separator}, ${texts.map(text => `replace(${text}, ${separator}, '')`).join(', ')}))`,
-    }
   }
 
   /** The columns of `from`, a table or a table function, with their DuckDB types. */
@@ -580,462 +511,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
   }
 }
 
-const HASH = 0x23
-const QUOTE = 0x22
-const NEWLINE = 0x0A
-const RETURN = 0x0D
-
-/** A file's rows, and what the lines before its first row say. */
-interface FileRows {
-  /** The file's rows: what follows its header row, comments taken out. */
-  bytes: Uint8Array
-  /** The fields of the header row, when the file has one. */
-  header?: string[]
-  /**
-   * The fields of the last `#` line before the first row, without its `#`,
-   * when that line can be a header: it has more than one field, or it is the
-   * file's first and only `#` line. A one-field `#` line after other `#`
-   * lines is a note, and leaves this unset. Whether it names the columns
-   * depends on the table's width too (`commentNames`).
-   */
-  headerComment?: string[]
-  /** The fields of the widest row, header row included. */
-  columnCount: number
-  /** Whether the file has a row. */
-  hasData: boolean
-}
-
-/**
- * Take a file's comments and header row out of it, and count the fields of
- * its widest row, as `layout` says (see `SummaryTableLayout`):
- *
- * - Every `#` line and blank line before the first other line is a comment.
- *   The last `#` line is kept as `headerComment` when it can be a header:
- *   it has more than one field, or it is the file's first and only `#` line.
- * - With `headerRow`, the header row is found there: with `first`, the first
- *   line that is not a comment; with `comment-or-first`, `headerComment`
- *   when it has more than one field, however many the first other line
- *   has, or when both have one (`commentNames`); else the first other line.
- *   Read `quoted`, the header row ends where its record ends, so a quoted
- *   cell's line break stays inside it.
- * - Read `split`, every line after it is cut at every delimiter, and one
- *   starting with `#`, or blank, is a comment too.
- * - Read `quoted`, what follows is handed to DuckDB as it is, and its fields
- *   are counted the way DuckDB and Python's `csv` module read a well-formed
- *   file: a `"` opens a quoted cell only at the start of a cell. A malformed
- *   quote that DuckDB reads otherwise fails the load.
- *
- * DuckDB's own `comment` option cuts a line at any `#`, and its sniffer
- * sizes the table on the first rows; neither is used.
- */
-function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: string): FileRows {
-  const quoted = layout.reading === 'quoted'
-  const decoder = new TextDecoder()
-  const text = (line: Uint8Array) => decoder.decode(line).replace(/\r?\n$/, '')
-  const fieldsOf = (line: string) => (quoted ? quotedFields(line, delim) : line.split(delim)).map(field => field.trim())
-
-  let from = 0
-  let lastComment: string[] | undefined
-  let commentLines = 0
-  while (from < bytes.length) {
-    const end = lineEnd(bytes, from)
-    const line = bytes.subarray(from, end)
-    if (line[0] === HASH) {
-      lastComment = fieldsOf(text(line.subarray(1)))
-      commentLines++
-    }
-    else if (!isBlank(line)) {
-      break
-    }
-    from = end
-  }
-  // The last `#` line, when it can be a header: it has more than one field
-  // (a tab-separated `#chrom start end`, after `##` lines or not), or it is
-  // the file's first and only `#` line. A lone field after other `#` lines
-  // is a note.
-  const headerComment = (lastComment?.length ?? 0) > 1 || (commentLines === 1 && bytes[0] === HASH)
-    ? lastComment
-    : undefined
-
-  let header: string[] | undefined
-  if (layout.headerRow && from < bytes.length) {
-    const end = quoted ? recordEnd(bytes, from, delim) : lineEnd(bytes, from)
-    const first = fieldsOf(text(bytes.subarray(from, end)))
-    const named = layout.headerRow === 'comment-or-first' ? commentNames(headerComment, first.length) : undefined
-    if (named) {
-      header = named
-    }
-    else {
-      header = first
-      from = end
-    }
-  }
-
-  const body = quoted ? quotedRows(bytes, from, delim) : splitRows(bytes, from, delim)
-  return {
-    ...body,
-    header,
-    headerComment,
-    columnCount: Math.max(header?.length ?? 0, body.columnCount),
-  }
-}
-
-/**
- * The names a `#` line kept as `FileRows.headerComment` gives the columns of
- * rows `width` fields wide: with more than one field, it names them however
- * many fields the rows have (the table is as wide as the wider of the two);
- * a lone field names them only when the rows have one field too.
- */
-function commentNames(headerComment: string[] | undefined, width: number) {
-  return headerComment && (headerComment.length > 1 || width === 1) ? headerComment : undefined
-}
-
-/**
- * The end of the quoted record starting at `from`, its line break included:
- * a line break inside a quoted cell does not end it.
- */
-function recordEnd(bytes: Uint8Array, from: number, delim: string) {
-  const delimiter = delim.charCodeAt(0)
-  let inQuotes = false
-  let cellStart = true
-  for (let i = from; i < bytes.length; i++) {
-    const byte = bytes[i]
-    if (inQuotes) {
-      if (byte === QUOTE) {
-        if (bytes[i + 1] === QUOTE)
-          i++
-        else
-          inQuotes = false
-      }
-      continue
-    }
-    if (byte === NEWLINE)
-      return i + 1
-    inQuotes = byte === QUOTE && cellStart
-    cellStart = byte === delimiter
-  }
-  return bytes.length
-}
-
-/** The end of the line starting at `from`, its line break included. */
-function lineEnd(bytes: Uint8Array, from: number) {
-  const newline = bytes.indexOf(NEWLINE, from)
-  return newline === -1 ? bytes.length : newline + 1
-}
-
-function isBlank(line: Uint8Array) {
-  return line.length === 0 || line[0] === NEWLINE || (line[0] === RETURN && (line.length === 1 || line[1] === NEWLINE))
-}
-
-/**
- * The rows of a split file from `from` on: every line but those starting
- * with `#` and blank ones, each cut at every delimiter (`Tabular.set_meta`).
- */
-function splitRows(bytes: Uint8Array, from: number, delim: string): Pick<FileRows, 'bytes' | 'columnCount' | 'hasData'> {
-  const delimiter = delim.charCodeAt(0)
-  const kept: Uint8Array[] = []
-  let length = 0
-  let columnCount = 0
-  while (from < bytes.length) {
-    const end = lineEnd(bytes, from)
-    const line = bytes.subarray(from, end)
-    from = end
-    if (line[0] === HASH || isBlank(line))
-      continue
-    let fields = 1
-    for (let at = line.indexOf(delimiter); at !== -1; at = line.indexOf(delimiter, at + 1))
-      fields++
-    columnCount = Math.max(columnCount, fields)
-    kept.push(line)
-    length += line.length
-  }
-  if (length === bytes.length)
-    return { bytes, columnCount, hasData: length > 0 }
-  const out = new Uint8Array(length)
-  let at = 0
-  for (const line of kept) {
-    out.set(line, at)
-    at += line.length
-  }
-  return { bytes: out, columnCount, hasData: length > 0 }
-}
-
-/**
- * The rows of a quoted file from `from` on, left whole, and the fields of the
- * widest. A blank line between rows is no row; DuckDB skips it too.
- */
-function quotedRows(bytes: Uint8Array, from: number, delim: string): Pick<FileRows, 'bytes' | 'columnCount' | 'hasData'> {
-  const delimiter = delim.charCodeAt(0)
-  let columnCount = 0
-  let fields = 1
-  let inQuotes = false
-  let cellStart = true
-  let blank = true
-  for (let i = from; i <= bytes.length; i++) {
-    const byte = i < bytes.length ? bytes[i] : NEWLINE
-    if (inQuotes) {
-      if (byte === QUOTE) {
-        if (bytes[i + 1] === QUOTE)
-          i++
-        else
-          inQuotes = false
-      }
-      continue
-    }
-    if (byte === NEWLINE) {
-      if (!blank)
-        columnCount = Math.max(columnCount, fields)
-      fields = 1
-      cellStart = true
-      blank = true
-    }
-    else if (byte === delimiter) {
-      fields++
-      cellStart = true
-      blank = false
-    }
-    else if (byte !== RETURN) {
-      inQuotes = byte === QUOTE && cellStart
-      cellStart = false
-      blank = false
-    }
-  }
-  // A quote still open at the end is one last row, as Python's `csv` module
-  // reads it; DuckDB reads it too, or fails the load.
-  if (inQuotes)
-    columnCount = Math.max(columnCount, fields)
-  return { bytes: from === 0 ? bytes : bytes.slice(from), columnCount, hasData: columnCount > 0 }
-}
-
-/** The cells of one line of a quoted file, unquoted. */
-function quotedFields(line: string, delim: string): string[] {
-  const fields: string[] = []
-  let field = ''
-  let inQuotes = false
-  let cellStart = true
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i]!
-    if (inQuotes) {
-      if (char !== '"')
-        field += char
-      else if (line[i + 1] === '"')
-        field += line[++i]
-      else
-        inQuotes = false
-    }
-    else if (char === delim) {
-      fields.push(field)
-      field = ''
-      cellStart = true
-      continue
-    }
-    else if (char === '"' && cellStart) {
-      inQuotes = true
-    }
-    else {
-      field += char
-    }
-    cellStart = false
-  }
-  fields.push(field)
-  return fields
-}
-
-/** Titles made distinct, a repeated one taking a `_2`, `_3`, … suffix: they name the table's columns. */
-function uniqueTitles(titles: string[]): string[] {
-  const seen = new Set<string>()
-  return titles.map((title) => {
-    let unique = title
-    for (let n = 2; seen.has(unique.toLowerCase()); n++)
-      unique = `${title}_${n}`
-    seen.add(unique.toLowerCase())
-    return unique
-  })
-}
-
-/** `value` read as a DOUBLE, or NULL: a value reads as a number when it reads as one. */
-function tryDouble(value: string) {
-  return `TRY_CAST(${value} AS DOUBLE)`
-}
-
-/** `value` read as `type`, or NULL. */
-function tryCast(value: string, type: WholeStorage) {
-  return `TRY_CAST(${value} AS ${type})`
-}
-
-/**
- * `value` read as a HUGEINT, then that HUGEINT read as a DOUBLE through its
- * digits, or NULL. Through its digits, since DuckDB's cast of a HUGEINT to a
- * DOUBLE can land on another DOUBLE than its digits read as: the HUGEINT
- * −4611686018427389440 casts to −4611686018427389000, its digits read as
- * −4611686018427390000 (!314 R1).
- */
-function hugeintAsDouble(value: string) {
-  return `TRY_CAST(TRY_CAST(${tryCast(value, 'HUGEINT')} AS VARCHAR) AS DOUBLE)`
-}
-
-/**
- * Whether `value` reads as a whole number: as the same number as a HUGEINT
- * and as a DOUBLE (`hugeintAsDouble`). DuckDB rounds `3.5` to the HUGEINT 4,
- * reads `1e20` as the HUGEINT 10²⁰, 2¹²⁸ as no HUGEINT, and `0x10` as the
- * HUGEINT 16 but as no DOUBLE, so as no number.
- */
-function isWholeNumber(value: string) {
-  return `coalesce(${hugeintAsDouble(value)} = ${tryDouble(value)}, false)`
-}
-
-/**
- * What a column of whole numbers is stored as (#317): `BIGINT`, 8 bytes a
- * value; `HUGEINT`, 16, when one of its values does not fit `BIGINT`; and
- * `DOUBLE`, rounded, when one does not fit `HUGEINT` either.
- */
-type WholeStorage = 'BIGINT' | 'HUGEINT' | 'DOUBLE'
-
-/**
- * SQL that aggregates the text values `value` of a column of whole numbers
- * into what it is stored as (`WholeStorage`). Only a value that reads as
- * a whole number widens it: a word, an infinity or NaN, which reads as no
- * whole number, reads as empty whatever the column is stored as.
- */
-function wholeStorageOf(value: string) {
-  const pastBigint = `${tryCast(value, 'BIGINT')} IS NULL AND ${tryCast(value, 'HUGEINT')} IS NOT NULL`
-  const pastHugeint = `${tryCast(value, 'HUGEINT')} IS NULL AND isfinite(${tryDouble(value)})`
-  return `CASE WHEN bool_or(coalesce(${pastHugeint}, false)) THEN 'DOUBLE' WHEN bool_or(coalesce(${pastBigint}, false)) THEN 'HUGEINT' ELSE 'BIGINT' END`
-}
-
-/**
- * A text cell read as `type`, and an `integer` one as stored as `storage`
- * (`wholeStorageOf`): a cell that does not read as it is empty (NULL), as
- * is an infinity or NaN in an `integer` column stored as `DOUBLE`. A cell
- * that fits `HUGEINT` reads as that HUGEINT whatever the column is stored
- * as, so `3.5` reads as 4 and `0x10` as 16 in a `DOUBLE` one too (!314 R4).
- */
-function castTo(cell: string, type: SummaryTableColumnType, storage: WholeStorage = 'BIGINT') {
-  if (type === 'integer') {
-    return storage === 'DOUBLE'
-      ? `coalesce(${hugeintAsDouble(cell)}, CASE WHEN isfinite(${tryDouble(cell)}) THEN ${tryDouble(cell)} END)`
-      : tryCast(cell, storage)
-  }
-  if (type === 'decimal')
-    return tryDouble(cell)
-  return cell
-}
-
-/** The SQL type a column of `type` is stored as. */
-function sqlType(type: SummaryTableColumnType) {
-  return type === 'integer' ? 'BIGINT' : type === 'decimal' ? 'DOUBLE' : 'VARCHAR'
-}
-
-/** A search column to add to a table: its name, and the SQL that computes it. */
-interface SearchColumn {
-  column: string
-  sql: string
-}
-
-/**
- * The name of a column added to a table whose columns are `names` (the
- * search column, the row column): `base`, or it with a `_2`, `_3`, … suffix,
- * the first that names none of them. Names are compared ignoring case, as
- * DuckDB compares them: a name it took for a column's would have it rename
- * the added column.
- */
-function freeName(base: string, names: string[]) {
-  const taken = new Set(names.map(name => name.toLowerCase()))
-  let name = base
-  for (let n = 2; taken.has(name); n++)
-    name = `${base}_${n}`
-  return name
-}
-
 /** Every column of `from`, then the search column `search`, if given. */
 function selectAll(from: string, search?: SearchColumn) {
   return `SELECT *${search ? `, ${search.sql} AS ${sqlIdentifier(search.column)}` : ''} FROM ${from}`
-}
-
-function sqlString(value: string) {
-  return `'${value.replaceAll('\'', '\'\'')}'`
-}
-
-function sqlIdentifier(value: string) {
-  return `"${value.replaceAll('"', '""')}"`
-}
-
-/**
- * Whether `cause` is the failure of a query Mosaic sent to a table it
- * pre-aggregated. Mosaic logs it and sends the client's own query in its
- * place, so it is no failure of the client's.
- */
-export function isRetriedByMosaic(coordinator: Coordinator, cause: Error) {
-  return cause instanceof QueryError && cause.sql.includes(`FROM "${coordinator.preaggregator.schema}".`)
-}
-
-/**
- * A Mosaic connector over a DuckDB that may still be booting: queries wait for
- * it. Mosaic's `wasmConnector` is handed the instance, so it never boots one of
- * its own (which it would fetch from jsDelivr).
- */
-function bootingConnector(db: () => Promise<AsyncDuckDB>): Connector {
-  const connectors = new WeakMap<AsyncDuckDB, ReturnType<typeof wasmConnector>>()
-  return {
-    query: (async (request: ConnectorQueryRequest) => {
-      const duckdb = await db()
-      let connector = connectors.get(duckdb)
-      if (!connector) {
-        connector = wasmConnector({ duckdb })
-        connectors.set(duckdb, connector)
-      }
-      return connector.query(request as ArrowQueryRequest)
-    }) as Connector['query'],
-  }
-}
-
-/**
- * Where DuckDB installs extensions from: the layer's `public/duckdb-extensions`,
- * served by the app. This build has no Parquet reader built in and would
- * otherwise fetch it from extensions.duckdb.org on the first Parquet query.
- */
-function extensionRepository() {
-  const { app } = useRuntimeConfig()
-  return new URL(`${app.baseURL}duckdb-extensions`, window.location.origin).href
-}
-
-/**
- * Boot DuckDB-WASM from the package's own files, which the app serves from its
- * own origin; nothing is fetched from a CDN. The base bundle needs no
- * cross-origin isolation, which the threads bundle would.
- */
-async function bootDuckDB(extensions: string): Promise<AsyncDuckDB> {
-  const [duckdb, { default: wasmUrl }, { default: workerUrl }] = await Promise.all([
-    import('@duckdb/duckdb-wasm'),
-    import('@duckdb/duckdb-wasm/dist/duckdb-base.wasm?url'),
-    import('@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url'),
-  ])
-  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(workerUrl))
-  try {
-    await db.instantiate(wasmUrl)
-    // This build forces whole-file HTTP reads by default, which would download
-    // a Parquet source rather than read it by range requests.
-    await db.open({ filesystem: { forceFullHTTPReads: false } })
-    await setExtensionRepository(db, extensions)
-  }
-  catch (cause) {
-    // The next use boots again: this worker, and the heap it may hold, goes.
-    await db.terminate().catch(() => {})
-    throw cause
-  }
-  return db
-}
-
-/**
- * Point DuckDB's extension installs at `repository`, a URL or a local
- * directory laid out as `<version>/<platform>/<name>.duckdb_extension.wasm`.
- */
-export async function setExtensionRepository(db: AsyncDuckDB, repository: string) {
-  const connection = await db.connect()
-  try {
-    await connection.query(`SET GLOBAL custom_extension_repository = '${repository.replaceAll('\'', '\'\'')}'`)
-  }
-  finally {
-    await connection.close()
-  }
 }

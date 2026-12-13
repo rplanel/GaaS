@@ -5,9 +5,9 @@ import { MosaicClient } from '@uwdata/mosaic-core'
 import { asc, cast, column, count, desc, Query } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, ref, shallowRef } from 'vue'
-import { isRetriedByMosaic } from '../usePageEngine'
 import { isEmptyCell, isReadAsItIs } from './columnTypes'
 import { errorText } from './errorText'
+import { isRetriedByMosaic } from './summaryClient'
 
 /** Rows fetched per query as the reader scrolls. */
 export const ROWS_PAGE_SIZE = 100

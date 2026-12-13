@@ -5,10 +5,9 @@ import type { PageEngine } from '../usePageEngine'
 import { cast, column, count, isNull, literal, or, Query, sql } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { computed, readonly, ref, shallowRef } from 'vue'
-import { isRetriedByMosaic } from '../usePageEngine'
 import { isTextType } from './columnTypes'
 import { errorText } from './errorText'
-import { SummaryClient } from './summaryClient'
+import { isRetriedByMosaic, SummaryClient } from './summaryClient'
 
 /**
  * How many of a column's most frequent values get a labelled segment of their
