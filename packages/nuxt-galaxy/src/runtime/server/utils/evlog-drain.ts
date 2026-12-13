@@ -4,9 +4,9 @@ import { initLogger } from 'evlog'
 
 /**
  * Sets the file drain as evlog's global drain, through `initLogger` with the
- * module options' settings. `initLogger` assigns every field it is given, so
- * until evlog's own Nitro plugin re-applies the merged config, the settings
- * this call does not pass are reset.
+ * module options' settings, and nothing else: an app's `evlog.config.ts`
+ * applies only from evlog's own Nitro plugin's `initLogger` call, once its
+ * config resolves, so an event emitted before that reaches this drain alone.
  */
 export function initEvlogFileDrain(drain: DrainFn): void {
   const evlogConfig = (useRuntimeConfig().evlog ?? {}) as Record<string, any>
