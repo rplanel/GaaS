@@ -56,8 +56,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `ties_rowid.tsv`: `ties.tsv` with a column of its own named `rowid`
  * (`id * 7 % 10`), which hides DuckDB's `rowid` unless moved aside.
  *
- * `row_clash.csv`: 3 rows of `id` (1 to 3), `system` (Thoeris, Gabija,
- * Thoeris) and a column named as the row column, `__gaas_row`, counting down.
+ * `row_clash.csv`, which its test writes: 3 rows of `id` (1 to 3), `system`
+ * (Thoeris, Gabija, Thoeris) and a column named as the table's row column,
+ * counting down.
  */
 
 const STORAGE = 'http://storage.test/object/sign/analysis_files'
@@ -71,11 +72,19 @@ function signedUrl(path: string) {
   return `${STORAGE}/${path}?token=t`
 }
 
+/** The files a test writes itself, by name: Storage serves them before any fixture. */
+const written = new Map<string, string>()
+
+function fileBytes(name: string) {
+  const text = written.get(name)
+  return text === undefined ? readFileSync(fixture(name)) : new TextEncoder().encode(text)
+}
+
 mockNuxtImport('useSupabaseClient', () => () => ({
   storage: {
     from: () => ({
       createSignedUrl: async (path: string) => ({ data: { signedUrl: signedUrl(path) }, error: null }),
-      info: async (path: string) => ({ data: { size: readFileSync(fixture(path)).byteLength }, error: null }),
+      info: async (path: string) => ({ data: { size: fileBytes(path).byteLength }, error: null }),
     }),
   },
 }))
@@ -86,9 +95,9 @@ vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
   if (!url.startsWith(STORAGE))
     return realFetch(input, init)
   const name = new URL(url).pathname.split('/').pop()!
-  if (!existsSync(fixture(name)))
+  if (!written.has(name) && !existsSync(fixture(name)))
     return new Response(null, { status: 404, statusText: 'Not Found' })
-  return new Response(readFileSync(fixture(name)))
+  return new Response(fileBytes(name))
 })
 
 // A virtualised table draws no row in a viewport 0 px high (see
@@ -125,6 +134,7 @@ let wrapper: VueWrapper | undefined
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  written.clear()
 })
 
 /** `columns.tsv`, every column read as text unless `types` says otherwise. */
@@ -815,10 +825,16 @@ describe('sorting', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(bodyRows(w).slice(0, 3).map(cells => cells[0])).toEqual(first), { timeout: 15_000 })
   })
 
-  it('shows a column of the file named as the row column, and keeps ties in file order still', async () => {
+  it('shows a column of the file named as the table\'s row column, and keeps ties in file order still', async () => {
+    // A row column is named after its table, and the table loaded next after
+    // the name the engine gives next.
+    const table = `summary_table_${Number(usePageEngine().newTableName().match(/\d+$/)![0]) + 1}`
+    const rowColumn = `__gaas_row_${table}`
+    written.set('row_clash.csv', `id,system,${rowColumn}\n1,Thoeris,3\n2,Gabija,2\n3,Thoeris,1\n`)
     const w = await mountTable({ source: { bucket: 'analysis_files', path: 'row_clash.csv' } })
     await untilLoaded(w, '3 rows')
-    expect(columnTitles(w)).toEqual(['id', 'system', '__gaas_row'])
+    expect(w.emitted('tableName')?.at(-1)).toEqual([table])
+    expect(columnTitles(w)).toEqual(['id', 'system', rowColumn])
     expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', '3'])
 
     await sortBy(w, 'system')

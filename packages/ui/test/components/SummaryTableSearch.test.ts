@@ -838,6 +838,33 @@ describe('a search reads its hits once (#303)', { timeout: 30_000 }, () => {
     await vi.waitFor(async () => expect(await hitTables()).toEqual([]), { timeout: 15_000 })
   })
 
+  it('fails another table on the same filter state rather than filter it by the hits\' row numbers', async () => {
+    const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+    onTestFinished(() => logged.mockRestore())
+    const selection = Selection.crossfilter()
+    const w = await mountTable('search.csv', {}, selection)
+    const other = await mountSuspended(SummaryTable, {
+      props: { source: { bucket: 'analysis_files', path: 'flags.csv' }, selection },
+    })
+    onTestFinished(() => other.unmount())
+    await untilLoaded(w, '8 rows')
+    await untilLoaded(other, '3 rows')
+
+    // Rows 1 and 2 of `search.csv`: the rows numbered 0 and 1, which
+    // `flags.csv` has too.
+    await search(w, 'thoer')
+
+    await untilRows(w, '2 of 8 rows', ['1', '2'])
+    await vi.waitFor(() => expect(other.text()).toContain('The table could not be loaded'), { timeout: 15_000 })
+    expect(other.text()).toMatch(/__gaas_row_summary_table_\d+/)
+    expect(other.text()).not.toContain('of 3 rows')
+
+    await search(w, '')
+    await untilRows(w, '8 rows', ALL_ROWS)
+    await untilRows(other, '3 rows', ['1', '2', '3'])
+    expect(other.text()).not.toContain('The table could not be loaded')
+  })
+
   it('searches the search column itself over a Parquet file that has no row column', async () => {
     const w = await mountTable('row_number_clash.parquet')
     await untilLoaded(w, '4 rows')

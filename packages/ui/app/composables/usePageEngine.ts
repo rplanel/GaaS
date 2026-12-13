@@ -45,10 +45,22 @@ export interface EngineSource {
 
 /**
  * The column that numbers a loaded table's rows in file order, from 0, so
- * that rows tied by a sort keep one order from page to page. It is named
- * like the search column (`freeName`), and no summary shows it.
+ * that rows tied by a sort keep one order from page to page, and a search
+ * filters by its hits' numbers. No summary shows it.
  */
 const ROW_COLUMN = '__gaas_row'
+
+/**
+ * The name of the row column of the table `table`, whose columns are
+ * `names`: `ROW_COLUMN` then the table's name, made free like the search
+ * column's (`freeName`). No two tables share it, so a search of one, which
+ * filters by row number, fails any other table filtered by the same
+ * selection, as a filter on a column it lacks does, rather than leave it the
+ * rows numbered as the hits are.
+ */
+function rowColumnOf(table: string, names: string[]) {
+  return freeName(`${ROW_COLUMN}_${table}`, names)
+}
 
 /** The columns `PageEngine.load` added to a table, besides the file's own. */
 export interface LoadedTable {
@@ -280,7 +292,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
       // reads off any Parquet file unless the file has a column of that name.
       const parquet = `read_parquet(${sqlString(file)})`
       const names = (await describeColumns(parquet)).map(column => column.name)
-      const rowColumn = names.some(column => column.toLowerCase() === 'file_row_number') ? undefined : freeName(ROW_COLUMN, names)
+      const rowColumn = names.some(column => column.toLowerCase() === 'file_row_number') ? undefined : rowColumnOf(name, names)
       const numbered = rowColumn ? `(SELECT *, file_row_number AS ${sqlIdentifier(rowColumn)} FROM ${parquet})` : parquet
       const read = await asNumbers(numbered, source.numbers)
       const search = source.search ? searchColumnOf(await describeColumns(read), source.search, rowColumn) : undefined
@@ -315,7 +327,7 @@ function createEngine(db: () => Promise<AsyncDuckDB>): PageEngine {
     // column of the file named `rowid` hides it, so it is renamed out of the
     // way for the rewrite, which gives it its name back.
     const names = (await describeColumns(name)).map(column => column.name)
-    const rowColumn = freeName(ROW_COLUMN, names)
+    const rowColumn = rowColumnOf(name, names)
     const ownRowid = names.find(column => column.toLowerCase() === 'rowid')
     let all = '*'
     if (ownRowid) {

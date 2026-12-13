@@ -47,7 +47,7 @@ async function loadTsv(text: string, layout: SummaryTableLayout, numbers?: strin
 
 /** The values of `column` of table `name`, in file order, as DuckDB writes them. */
 async function valuesOf(name: string, column: string) {
-  const answer = await usePageEngine().coordinator.query(`SELECT "${column}"::VARCHAR AS v FROM ${name} ORDER BY __gaas_row`, { cache: false })
+  const answer = await usePageEngine().coordinator.query(`SELECT "${column}"::VARCHAR AS v FROM ${name} ORDER BY "__gaas_row_${name}"`, { cache: false })
   return (answer.toArray() as { v: string | null }[]).map(row => row.v)
 }
 
