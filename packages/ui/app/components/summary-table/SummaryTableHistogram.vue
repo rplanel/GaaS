@@ -450,6 +450,16 @@ function onPointerUp(event: PointerEvent) {
               class="fill-transparent cursor-ew-resize"
             />
           </template>
+          <!-- A narrow brush only moves, from up to an edge zone outside it. -->
+          <rect
+            v-else
+            data-zone="move"
+            :x="brush[0] - EDGE"
+            :width="brush[1] - brush[0] + 2 * EDGE"
+            y="0"
+            :height="HEIGHT"
+            class="fill-transparent cursor-move"
+          />
         </g>
       </svg>
       <svg

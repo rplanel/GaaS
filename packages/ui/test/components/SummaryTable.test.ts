@@ -672,36 +672,58 @@ describe('column summaries', { timeout: 30_000 }, () => {
     const strips = svg().findAll('rect[data-edge]')
     expect(strips.map(strip => [strip.attributes('data-edge'), Number(strip.attributes('x')), Number(strip.attributes('width'))]))
       .toEqual([['left', 96, 8], ['right', 146, 8]])
-    for (const strip of strips)
-      expect(strip.classes()).toContain('cursor-ew-resize')
-    expect(svg().find('rect.cursor-move').attributes('x')).toBe('100')
+    const brushRect = svg().find('rect.cursor-move')
+    expect(brushRect.attributes('x')).toBe('100')
+    for (const strip of strips) {
+      // Full height, painted so it takes the pointer (`fill-none` would not),
+      // and over the brush, whose move cursor would otherwise cover its
+      // inner half.
+      expect([strip.attributes('y'), strip.attributes('height')].map(Number)).toEqual([0, 48])
+      expect(strip.classes()).toEqual(expect.arrayContaining(['cursor-ew-resize', 'fill-transparent']))
+      expect(brushRect.element.compareDocumentPosition(strip.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    const edgesAt = () => svg().findAll('line[data-edge]').map(line => Number(line.attributes('x1')))
 
-    // A drag that starts at the strip's outer end resizes, where a new brush
-    // would span 96 to 104 px.
+    // A drag that starts at a strip's outer end resizes, where a new brush
+    // would span 96 to 104 px, or 154 to 170.
     await drag(w, 'id', 96, 104)
-    await vi.waitFor(() => expect(w.text()).not.toContain('65 of 250 rows'), { timeout: 15_000 })
-    expect(svg().findAll('line[data-edge]').map(line => Number(line.attributes('x1')))).toEqual([104, 150])
+    await vi.waitFor(() => expect(edgesAt()).toEqual([104, 150]), { timeout: 15_000 })
+    await drag(w, 'id', 154, 170)
+    await vi.waitFor(() => expect(edgesAt()).toEqual([104, 170]), { timeout: 15_000 })
 
-    // At the chart's end, a line is drawn a pixel in, whole: the chart
+    // At the chart's ends, a line is drawn a pixel in, whole: the chart
     // clips what is past its edge.
-    await drag(w, 'id', 150, 230)
-    await vi.waitFor(() => expect(svg().findAll('line[data-edge]').map(line => Number(line.attributes('x1')))).toEqual([104, 199]), { timeout: 15_000 })
+    await drag(w, 'id', 170, 230)
+    await vi.waitFor(() => expect(edgesAt()).toEqual([104, 199]), { timeout: 15_000 })
+    await drag(w, 'id', 104, -20)
+    await vi.waitFor(() => expect(edgesAt()).toEqual([1, 199]), { timeout: 15_000 })
     // The lines take no pointer: the cursor is the brush's or a strip's.
     for (const line of svg().findAll('line[data-edge]'))
       expect(line.classes()).toContain('pointer-events-none')
   })
 
-  // A brush too narrow to hold both edge zones apart only moves (#319).
+  // A brush too narrow to hold both edge zones apart, 3 edge zones or less,
+  // only moves (#319).
   it('draws a narrow brush\'s edges, with no resize strip', async () => {
     const w = await mountTable('systems.csv')
     await untilLoaded(w)
     await untilSummarised(w)
-    await drag(w, 'id', 100, 110)
+    await drag(w, 'id', 100, 112)
     await vi.waitFor(() => expect(w.text()).toMatch(/\d+ of 250 rows/), { timeout: 15_000 })
 
-    const svg = summaryOf(w, 'id').find('svg')
-    expect(svg.findAll('line[data-edge]').map(line => Number(line.attributes('x1')))).toEqual([100, 110])
-    expect(svg.findAll('rect[data-edge]')).toHaveLength(0)
+    const svg = () => summaryOf(w, 'id').find('svg')
+    const edgesAt = () => svg().findAll('line[data-edge]').map(line => Number(line.attributes('x1')))
+    expect(edgesAt()).toEqual([100, 112])
+    expect(svg().findAll('rect[data-edge]')).toHaveLength(0)
+    // A press up to an edge zone outside it moves it, so the move cursor
+    // shows there too, over the lines, not the chart's crosshair.
+    const zone = svg().find('rect[data-zone="move"]')
+    expect([zone.attributes('x'), zone.attributes('width'), zone.attributes('y'), zone.attributes('height')].map(Number)).toEqual([96, 20, 0, 48])
+    expect(zone.classes()).toEqual(expect.arrayContaining(['cursor-move', 'fill-transparent']))
+    for (const line of svg().findAll('line[data-edge]'))
+      expect(line.element.compareDocumentPosition(zone.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await drag(w, 'id', 97, 107)
+    await vi.waitFor(() => expect(edgesAt()).toEqual([110, 122]), { timeout: 15_000 })
   })
 
   it('keeps a moved range inside the chart', async () => {
