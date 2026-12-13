@@ -6,7 +6,7 @@ import { useLogger } from 'evlog'
 import { serializeError } from '../payload/errorPayload'
 
 /** One query that failed while the page rendered on the server, as its request's wide event lists it. */
-export interface SsrQueryError extends SerializedError {
+interface SsrQueryError extends SerializedError {
   key: unknown[]
 }
 
@@ -41,7 +41,7 @@ export default defineNuxtPlugin({
         // `PiniaColadaQueryHooksPlugin` judges it).
         if (entry.state.value.error !== error)
           return
-        const failure: SsrQueryError = { key: [...entry.key], ...describe(error) }
+        const failure: SsrQueryError = { key: [...entry.key], ...serializeFailure(error) }
         // The level is set rather than `log.error()` called, which would
         // write the error's stack into the event's own `error` field.
         log.setLevel('error')
@@ -54,9 +54,10 @@ export default defineNuxtPlugin({
 })
 
 /**
- * The page request's evlog logger, or nothing when the request has none: an
- * app that excludes the route from evlog, or turns its logs off, gets no line
- * and no console fallback.
+ * The page request's evlog logger. `evlog/nuxt` hands every request one, even
+ * on a route the app excludes or with its logs off: those events are simply
+ * not emitted. Only a request with no evlog Nitro plugin has none, and then
+ * the plugin skips without a word: no throw, no console fallback.
  */
 function requestLogger(): RequestLogger | undefined {
   const event = useRequestEvent()
@@ -71,7 +72,7 @@ function requestLogger(): RequestLogger | undefined {
 }
 
 /** A query may reject with something other than an `Error`; it is named for what it is and printed. */
-function describe(error: unknown): SerializedError {
+function serializeFailure(error: unknown): SerializedError {
   return error instanceof Error
     ? serializeError(error)
     : { name: typeof error, message: String(error) }

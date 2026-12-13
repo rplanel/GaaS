@@ -290,12 +290,15 @@ through `useLogger(useRequestEvent())`:
 | `ssrQueryErrors[].statusCode` | The error's `statusCode`, when it carries a number there. |
 | `ssrQueryErrors[].statusMessage` | The error's `statusMessage`, when it carries a string there. |
 
-The entry is built by `serializeError`
-(`packages/nuxt-galaxy/src/runtime/app/payload/errorPayload.ts`), the same
-function that picks what of the error the payload sends the browser, so the
-log exposes nothing the browser does not already receive: no `cause`, no
-stack, nothing ofetch hangs on a `FetchError` (the request, its options and
-headers, the response body).
+An `Error`'s entry is built by `serializeError`
+(`packages/nuxt-galaxy/src/runtime/app/payload/errorPayload.ts`), the function
+`reduceError` uses to pick what of an `Error` the payload sends the browser,
+so the log exposes nothing the browser does not already receive: no `cause`,
+no stack, nothing ofetch hangs on a `FetchError` (the request, its options and
+headers, the response body). Two values `reduceError` leaves alone are logged
+all the same: a `NuxtError`, which Nuxt's own reducer sends whole, by the
+same four fields; and a value that is not an `Error` at all, by its `typeof`
+and `String(value)`, which prints an object as `[object Object]`.
 
 - **Whatever `ssrCatchError` says.** An app without it rethrows, answers the
   page with a 500 and logs the failure there too; that duplicate is accepted.
@@ -303,9 +306,10 @@ headers, the response body).
   not this surface: see *Client composables and components*.
 - **Only failures that reached the query.** A fetch superseded by a newer one,
   or cancelled, rejects without setting the query's error, and is not logged.
-- **No request logger, no line.** When the request has no evlog logger — the
-  app excludes the route from evlog, or turns its logs off — the plugin writes
-  nothing, and falls back to no console.
+- **No wide event, no line.** `evlog/nuxt` hands every request a logger, so
+  on a route the app excludes from evlog, or with its logs off, the plugin
+  writes onto an event that is never emitted. A request with no logger at all
+  (no evlog Nitro plugin) is skipped: no throw, and no console line instead.
 
 ## Expected wide-event shape
 
