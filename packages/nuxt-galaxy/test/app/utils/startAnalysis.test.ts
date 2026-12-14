@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { startAnalysisRefused, startAnalysisSchema } from '../../../src/runtime/app/utils/startAnalysis'
+import { startAnalysisRefused, startAnalysisSchema, workflowParameterMissing } from '../../../src/runtime/app/utils/startAnalysis'
 
 /**
  * #163. What a request to start an analysis may carry, and what refuses one
@@ -148,6 +148,19 @@ describe('startAnalysisSchema: workflow parameters', () => {
     const parsed = startAnalysisSchema({}).safeParse({ analysisName: 'x', inputs: {} })
 
     expect(parsed.success && parsed.data.workflowParameters).toEqual({})
+  })
+})
+
+describe('workflowParameterMissing', () => {
+  it.each([
+    ['a required one with no value', { optional: false, default: null }, undefined, true],
+    ['a required one cleared', { optional: false, default: null }, '', true],
+    ['a required one given 0', { optional: false, default: null }, 0, false],
+    ['a required one given false', { optional: false, default: null }, false, false],
+    ['an optional one with no value', { optional: true, default: null }, undefined, false],
+    ['one with a default and no value', { optional: false, default: 'a' }, null, false],
+  ] as const)('%s: %s', (_, parameter, value, missing) => {
+    expect(workflowParameterMissing(parameter, value)).toBe(missing)
   })
 })
 

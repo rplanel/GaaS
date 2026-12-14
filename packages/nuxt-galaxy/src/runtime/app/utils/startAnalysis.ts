@@ -53,6 +53,19 @@ function isEmptyValue(value: StartAnalysisWorkflowParameterValue): value is '' |
 }
 
 /**
+ * Whether a Workflow parameter holding this value would refuse the start
+ * (#324): one that is not optional and has no default, left empty. The one
+ * verdict the start schema refuses by and a UI marks a step by, so a field's
+ * error and a graph's Cannot run cannot disagree. The server refuses the same.
+ */
+export function workflowParameterMissing(
+  parameter: StartAnalysisWorkflowParameter,
+  value: StartAnalysisWorkflowParameterValue,
+): boolean {
+  return !parameter.optional && parameter.default === null && isEmptyValue(value)
+}
+
+/**
  * What a form starting an analysis may send, as a schema a UI validates its
  * state against (#163). It was the invoke form's own until #163 moved it here,
  * so that any UI refuses what `@gaas/ui` refuses and sends what it sends.
@@ -107,8 +120,7 @@ export function startAnalysisSchema<Dataset = unknown>(
           const scalar = z.custom<StartAnalysisWorkflowParameterValue>(
             value => value === undefined || value === null || ['string', 'number', 'boolean'].includes(typeof value),
           )
-          const required = !parameter.optional && parameter.default === null
-          return [stepId, required ? scalar.refine(value => !isEmptyValue(value), REQUIRED) : scalar]
+          return [stepId, scalar.refine(value => !workflowParameterMissing(parameter, value), REQUIRED)]
         }),
       ),
     // `prefault`, not `default`: zod 4 hands a `default` back unparsed, so a
