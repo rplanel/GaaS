@@ -633,6 +633,60 @@ describe('post /api/db/analyses', () => {
     })
   })
 
+  // #324. A workflow parameter is a value, not a dataset: the datamap never
+  // names it, the request carries it in `parameters` as `{ input: <value> }`.
+  describe('a workflow parameter', () => {
+    const withParameter = {
+      ...mockDbWorkflow,
+      definition: workflowDefinition({
+        0: dataInputStep(0, 'Input FASTQ'),
+        1: dataInputStep(1, 'Minimum length', {
+          type: 'parameter_input',
+          tool_state: '{"parameter_definition": {"optional": false}, "parameter_type": "integer", "optional": false}',
+        }),
+      }),
+    }
+
+    beforeEach(() => {
+      mocks.getWorkflowEffect.mockReturnValue(Effect.succeed(withParameter))
+      mocks.uploadDatasetsEffect.mockReturnValue(Effect.succeed([
+        { step: '0', insertedId: 1, galaxyId: 'galaxy-ds-1' },
+      ]))
+    })
+
+    it('refuses 400 and names a required one left with no value, before anything is prepared', async () => {
+      mocks.readBody.mockResolvedValue({
+        name: 'Test Analysis',
+        datamap: { 0: { storage_object_id: 'so-1' } },
+        parameters: {},
+        workflowId: 1,
+      })
+      const handler = await loadHandler()
+
+      await expect(handler(event)).rejects.toMatchObject({
+        statusCode: 400,
+        statusMessage: 'No value was provided for the workflow parameter "Minimum length"',
+      })
+      expect(mocks.addHistoryEffect).not.toHaveBeenCalled()
+      expect(mocks.runAnalysis).not.toHaveBeenCalled()
+    })
+
+    it('hands runAnalysis its value by step, and the parameters as they were sent', async () => {
+      mocks.readBody.mockResolvedValue({
+        name: 'Test Analysis',
+        datamap: { 0: { storage_object_id: 'so-1' } },
+        parameters: { 1: { input: 5 } },
+        workflowId: 1,
+      })
+      const handler = await loadHandler()
+
+      expect(await handler(event)).toEqual(mockAnalysisResult)
+      const callArgs = mocks.runAnalysis.mock.calls[0]!
+      expect(callArgs[7]).toEqual({ 1: { input: 5 } })
+      expect(callArgs[10]).toEqual({ steps: ['1'], values: { 1: 5 } })
+    })
+  })
+
   /**
    * #47. The handler's type annotation is erased at build time, so nothing
    * checked that a body arrived or had the shape the handler destructures:

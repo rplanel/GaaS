@@ -2,6 +2,7 @@ import type { GalaxyInvocation, GalaxyWorkflowInput, GalaxyWorkflowParameters } 
 import type { NewAnalysis } from '../../../types/nuxt-galaxy'
 import type { AnalysisDatamap } from '../analysisBody'
 import type { WorkflowSnapshot } from './analysisMonitoring'
+import type { WorkflowParameterInputs } from './workflowInputs'
 import * as bt from 'blendtype'
 import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
@@ -73,17 +74,31 @@ export function runAnalysis(
   // `Datamap`, whose entries require an `id` and `name` no request carries
   datamap: AnalysisDatamap,
   workflowSnapshot?: WorkflowSnapshot,
-
+  // The value each workflow parameter was given, by step (#324): kept in
+  // `parameters` as `{ input: <value> }`, which is what the row stores and a
+  // copy reads back, and sent to Galaxy bare under `inputs`, as its 26.1
+  // schema documents. `workflowParameterInputsOf` reads them out.
+  workflowParameters: WorkflowParameterInputs = { steps: [], values: {} },
 ) {
   return Effect.gen(function* () {
-    const galaxyInputs: GalaxyWorkflowInput = Object.fromEntries(
-      Object.entries(inputs).map(([step, { galaxyId }]) => [step, { id: galaxyId, src: 'hda' }]),
-    )
+    const galaxyInputs: GalaxyWorkflowInput = {
+      ...Object.fromEntries(
+        Object.entries(inputs).map(([step, { galaxyId }]) => [step, { id: galaxyId, src: 'hda' } as const]),
+      ),
+      ...workflowParameters.values,
+    }
+    // Sent once, under `inputs`: Galaxy reads the `parameters` spelling of
+    // the same value too, and two spellings of one value are one too many.
+    // One left empty is sent under neither, so Galaxy takes its default.
+    const parameterSteps = new Set(workflowParameters.steps)
+    const galaxyParameters = Object.fromEntries(
+      Object.entries(parameters).filter(([step]) => !parameterSteps.has(step)),
+    ) as GalaxyWorkflowParameters
     const galaxyInvocation = yield* bt.invokeWorkflowEffect(
       galaxyHistoryId,
       workflow.galaxyId,
       galaxyInputs,
-      parameters,
+      galaxyParameters,
       workflow.revision,
     )
 

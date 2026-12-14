@@ -12,7 +12,7 @@ import { runAnalysis } from '../../utils/grizzle/analyses.js'
 import { uploadDatasetsEffect } from '../../utils/grizzle/datasets'
 import { addHistoryEffect, discardPreparedHistoryEffect } from '../../utils/grizzle/histories'
 import { getSupabaseUser, GetSupabaseUserError, ServerSupabaseClient } from '../../utils/grizzle/supabase.js'
-import { requireDatamapDeclaresInputs } from '../../utils/grizzle/workflowInputs'
+import { requireDatamapDeclaresInputs, workflowParameterInputsOf } from '../../utils/grizzle/workflowInputs'
 import { getWorkflowEffect, WorkflowRetiredError } from '../../utils/grizzle/workflows'
 import { checkGalaxyHealthEffect, CheckGalaxyHealthError } from '../../utils/health.js'
 import { toHttpError } from '../../utils/httpError'
@@ -71,7 +71,7 @@ export default defineEventHandler<{ body: AnalysisBody }>(
       // nothing has been prepared when the refusal happens, which is the same
       // ordering argument as resolving the workflow first: a request nobody
       // can act on costs a round trip and nothing more.
-      yield* requireDatamapDeclaresInputs(workflow.definition, datamap)
+      yield* requireDatamapDeclaresInputs(workflow.definition, datamap, parameters)
 
       const historyDb = yield* addHistoryEffect(name, supabaseUser.id)
 
@@ -115,6 +115,7 @@ export default defineEventHandler<{ body: AnalysisBody }>(
           parameters || {},
           datamap,
           workflowSnapshot,
+          workflowParameterInputsOf(workflow.definition, parameters),
         )
       }).pipe(
         Effect.onError(() => discardPreparedHistoryEffect(historyDb.galaxyId, historyDb.id)),
