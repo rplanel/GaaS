@@ -81,8 +81,8 @@ A recorded job row whose step index names no step of the revision being describe
 _Avoid_: Orphan job, dropped job, invalid row
 
 **Input**:
-One place a workflow takes a dataset from the user, declared as a `data_input` or `data_collection_input` step and named by the label its author gave it, or by its step index where there is none. An input is the place, not the dataset that fills it: an analysis supplies one dataset per input the workflow declares, except the optional ones. Galaxy counts a parameter step as an input too, so where the two must be told apart the phrase is *dataset input*.
-_Avoid_: Parameter (a value the workflow takes, not a dataset), input step, data input
+One place a workflow takes a dataset from the user, declared as a `data_input` or `data_collection_input` step and named by the label its author gave it, or by its step index where there is none. An input is the place, not the dataset that fills it: an analysis supplies one dataset per input the workflow declares, except the optional ones. Galaxy counts a `parameter_input` step as an input too; GaaS does not, and calls it a **Workflow parameter**. Where an input must be told apart from one, the phrase is *dataset input*.
+_Avoid_: Parameter (a value a step takes, not a dataset), input step, data input
 
 **Dataset**:
 One of a user's files, in either of the two places the application keeps it: on their Datasets page, uploaded and offered to the inputs of any workflow they start, or in an analysis's Galaxy history, as the copy an input was given or as something the analysis produced. Starting an analysis copies rather than moves, so a dataset on the Datasets page outlives every analysis it feeds.
@@ -93,7 +93,7 @@ The part of a request to start an analysis that says which dataset goes to which
 _Avoid_: Inputs object, input mapping, dataset map
 
 **Start form**:
-The form a user fills to start an analysis of one workflow: a dataset for each input, a value for any parameter they change from the saved one, and a name. It refuses what the Galaxy release would refuse before anything is sent. In `@gaas/ui` it is the workflow's run panel, shown on the workflow's run page and, filled from a copied analysis, on that analysis's rerun page; in the second UI that proves `nuxt-galaxy` stands alone (ADR 0009), it is `/start`. In `@gaas/ui` its parameters are gathered on the workflow's graph or in a list; on the graph, a step that would refuse the start is marked **Cannot run** (a tool Galaxy does not hold at its pinned version, a required dataset parameter nothing feeds on a release that refuses one, or an input with no dataset chosen), and nothing else is marked. Cannot run is not a step state: nothing has run.
+The form a user fills to start an analysis of one workflow: a dataset for each input that is not optional, a value for each **Workflow parameter**, a value for any parameter they change from the saved one, and a name. It refuses what the Galaxy release would refuse before anything is sent. In `@gaas/ui` it is the workflow's run panel, shown on the workflow's run page and, filled from a copied analysis, on that analysis's rerun page; in the second UI that proves `nuxt-galaxy` stands alone (ADR 0009), it is `/start`. In `@gaas/ui` its parameters are gathered on the workflow's graph or in a list; on the graph, a step that would refuse the start is marked **Cannot run** (a tool Galaxy does not hold at its pinned version, a required dataset parameter nothing feeds on a release that refuses one, or an input that is not optional with no dataset chosen), and nothing else is marked. Cannot run is not a step state: nothing has run.
 _Avoid_: Invoke form, run form, launch form
 
 **Sync**:
@@ -115,6 +115,10 @@ _Avoid_: Fallback poll, slow poll, heartbeat
 **Parameter**:
 A value a step takes, as against an input, which is a dataset it takes. A workflow's author fixes a parameter when they save the workflow, and an analysis may submit its own value for any of them; for a parameter nobody supplies, Galaxy uses the tool's own default. A tool may declare a parameter *optional*, and the form says so beside its label. Being optional only excuses an empty string from the tool's own checks, so a parameter not declared optional is not marked required: whether an empty one is refused is up to those checks.
 _Avoid_: Setting, option, argument, field
+
+**Workflow parameter**:
+A value the workflow itself asks for when an analysis is started, declared as a `parameter_input` step and named like an input, by its author's label. It is neither an input, since no dataset fills it, nor a parameter of any step, though steps take their values from it. Its author fixes its type and may make it optional or give it a default; an analysis supplies a value for it, which is kept on the analysis so that copying it offers the same value again.
+_Avoid_: Parameter input, parameter step, input parameter, workflow input
 
 **Dataset parameter**:
 A tool input that takes a dataset rather than a value — the counterpart of a Parameter, which is a value. A step's tool declares the slot and an edge from another step fills it, so no form offers one: what only the graph can supply is not a thing a reader may set. Galaxy declares two kinds, one that takes a single dataset and one that takes a whole collection of them. Distinct from an Input, which is where a user supplies the dataset an analysis starts from.
