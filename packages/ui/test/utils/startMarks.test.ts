@@ -19,6 +19,8 @@ function gate(over: Partial<StartMarksGate> = {}): StartMarksGate {
     galaxyRelease: '26.1',
     inputs: {},
     chosenInputs: {},
+    workflowParameters: {},
+    workflowParameterValues: {},
     ...over,
   }
 }
@@ -98,6 +100,31 @@ describe('startMarks', () => {
 
       expect(marks['0']?.state).toBe('cannotRun')
       expect(marks['1']).toBeUndefined()
+    })
+  })
+
+  // #324: a Workflow parameter the server would refuse to start without, so
+  // Run is refused on its account too (`startAnalysisSchema`).
+  describe('a workflow parameter', () => {
+    const required = { optional: false, default: null } as const
+
+    it('is marked while a required one has no value, and unmarked once it has one', () => {
+      const workflowParameters = { 1: required }
+
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: {} }))['1']?.state).toBe('cannotRun')
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: '' } }))['1']?.state).toBe('cannotRun')
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: null } }))['1']?.state).toBe('cannotRun')
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: 0 } }))['1']).toBeUndefined()
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: false } }))['1']).toBeUndefined()
+    })
+
+    it('leaves one unmarked that is optional, or has a default Galaxy runs on', () => {
+      const marks = startMarks(gate({
+        workflowParameters: { 1: { optional: true, default: null }, 2: { optional: false, default: 10 } },
+        workflowParameterValues: {},
+      }))
+
+      expect(marks).toEqual({})
     })
   })
 

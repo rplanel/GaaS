@@ -1,6 +1,6 @@
 import type { GalaxyDataToolParameter, GalaxyIntegerToolParameter, GalaxyTool, GalaxyToolParameters } from 'blendtype'
 import type { IncomingMessage } from 'node:http'
-import type { DescribedStep, DescribedWorkflowInput, UnavailableTool } from 'nuxt-galaxy'
+import type { DescribedStep, DescribedWorkflowInput, DescribedWorkflowParameter, UnavailableTool } from 'nuxt-galaxy'
 import type { UploadedDatasetDb } from '../../app/components/galaxy/workflow/InvokeForm.vue'
 import { UApp } from '#components'
 import { analysesListQuery, analysesListWithWorkflowAndHistoryQuery, GALAXY_INSTANCE_QUERY_KEYS, useSupabaseClient } from '#imports'
@@ -67,6 +67,10 @@ let galaxyRelease: string | null = '22.05'
 
 /** The inputs the workflow declares, as the description endpoint serves them. */
 let workflowInputs: Record<string, DescribedWorkflowInput> = {}
+/** The Workflow parameters it declares (#324), as the description endpoint serves them. */
+let workflowParameters: Record<string, DescribedWorkflowParameter> = {}
+/** The parameters of the analysis being copied, when the form is copying one. */
+let storedParameters: Record<string, unknown> = {}
 /** The steps it declares, keyed by step id, as the description endpoint serves them. */
 let workflowSteps: Record<string, DescribedStep> = {}
 /** Which tools the description carries definitions for; the two below unless a test says otherwise. */
@@ -285,7 +289,7 @@ function servedRows(relation: string) {
       }
       return DATASETS
     case 'analyses':
-      return { name: 'First run', parameters: {}, datamap: storedDatamap }
+      return { name: 'First run', parameters: storedParameters, datamap: storedDatamap }
     default:
       throw new Error(`no rows are registered for "${relation}"`)
   }
@@ -345,7 +349,7 @@ registerEndpoint(
         tools[key] = aTool(tool)
       }
     }
-    return { steps: workflowSteps, inputs: workflowInputs, tools, unavailable: unavailableTools }
+    return { steps: workflowSteps, inputs: workflowInputs, workflowParameters, tools, unavailable: unavailableTools }
   },
 )
 
@@ -648,6 +652,8 @@ beforeEach(async () => {
   requestsMade = 0
   lastBody = null
   workflowInputs = {}
+  workflowParameters = {}
+  storedParameters = {}
   workflowSteps = {}
   servedTools = [TOOL_A, TOOL_B]
   storedDatamap = null
@@ -698,7 +704,7 @@ describe('invokeForm component', () => {
 
   it('can mount component', async () => {
     const component = await mountForm()
-    expect(component.text()).toContain('Select workflow parameters')
+    expect(component.text()).toContain('Step parameters')
   })
 
   // #36: `z.string().max(256)` accepts `''`, so a name that was typed and then
@@ -1100,6 +1106,164 @@ describe('an optional input', () => {
         1: { storage_object_id: 'so-genome' },
       },
     })
+  })
+})
+
+/**
+ * #324. A Workflow parameter is a value the workflow asks for at start: the
+ * form gives it a field beside the inputs, refuses a required one left empty
+ * on that field, and sends its value in `parameters` as `{ input: <value> }`,
+ * never in the datamap.
+ */
+describe('a workflow parameter', () => {
+  function aWorkflowParameter(over: Partial<DescribedWorkflowParameter> = {}): DescribedWorkflowParameter {
+    return { label: 'Minimum length', uuid: 'parameter-uuid-1', type: 'integer', optional: false, default: null, restrictions: null, ...over }
+  }
+
+  /** The field a Workflow parameter's widget and its error are rendered in. */
+  function parameterField(form: Awaited<ReturnType<typeof mountForm>>, stepId: string) {
+    return form.find(`[data-testid="workflow-parameter-${stepId}"]`)
+  }
+
+  /** The widget a Workflow parameter is edited with, once it is on the page. */
+  async function parameterWidget(form: Awaited<ReturnType<typeof mountForm>>, stepId: string, widget: string) {
+    return vi.waitFor(() => {
+      const found = form
+        .findAllComponents({ name: widget })
+        .find(candidate => candidate.props('name') === `workflow-parameter-${stepId}`)
+      expect(found, `a ${widget} is rendered for step ${stepId}`).toBeDefined()
+      return found!
+    })
+  }
+
+  it('starts a workflow with one input and one workflow parameter, sending the value as a parameter', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    workflowParameters = { 1: aWorkflowParameter() }
+    const form = await mountForm()
+    await inputFieldOf(form, '0')
+
+    await choose(form, '0', DATASETS[0]!)
+    const widget = await parameterWidget(form, '1', 'GalaxyIntegerToolParameter')
+    widget.vm.$emit('update:modelValue', 5)
+    await nextTick()
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(Object.keys(lastBody?.datamap as object)).toEqual(['0'])
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: 5 } })
+  })
+
+  it('refuses a required one left empty, on its own field, and sends nothing', async () => {
+    workflowParameters = { 1: aWorkflowParameter() }
+    const form = await mountForm()
+    await parameterWidget(form, '1', 'GalaxyIntegerToolParameter')
+
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(parameterField(form, '1').text()).toContain('Required')
+    })
+    expect(requestsMade).toBe(0)
+  })
+
+  it('fills in the default the workflow saved, and sends it', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'text', default: 'GRCh38', label: 'Genome' }) }
+    const form = await mountForm()
+    const widget = await parameterWidget(form, '1', 'GalaxyTextToolParameter')
+
+    expect(widget.props('modelValue')).toBe('GRCh38')
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: 'GRCh38' } })
+  })
+
+  it('leaves an optional one left empty out of the parameters, and says it is optional', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'text', optional: true, label: 'Comment' }) }
+    const form = await mountForm()
+    await parameterWidget(form, '1', 'GalaxyTextToolParameter')
+
+    expect(parameterField(form, '1').text()).toContain('Optional')
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).not.toHaveProperty('1')
+  })
+
+  it('sends a boolean and a float as the values they are, not their spellings', async () => {
+    workflowParameters = {
+      1: aWorkflowParameter({ type: 'boolean', label: 'Strict' }),
+      2: aWorkflowParameter({ type: 'float', label: 'Threshold', uuid: 'parameter-uuid-2' }),
+    }
+    const form = await mountForm()
+    ;(await parameterWidget(form, '1', 'GalaxyBooleanToolParameter')).vm.$emit('update:modelValue', 'false')
+    ;(await parameterWidget(form, '2', 'GalaxyFloatToolParameter')).vm.$emit('update:modelValue', '0.25')
+    await nextTick()
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: false }, 2: { input: 0.25 } })
+  })
+
+  it('offers the values a text one is restricted to, as a select', async () => {
+    workflowParameters = {
+      1: aWorkflowParameter({
+        type: 'text',
+        label: 'Genome',
+        restrictions: [{ value: 'hg38', label: 'Human (hg38)' }, { value: 'mm10', label: 'Mouse (mm10)' }],
+      }),
+    }
+    const form = await mountForm()
+    const widget = await parameterWidget(form, '1', 'GalaxySelectToolParameter')
+
+    expect(widget.props('options')).toEqual([['Human (hg38)', 'hg38', false], ['Mouse (mm10)', 'mm10', false]])
+    widget.vm.$emit('update:modelValue', 'mm10')
+    await nextTick()
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: 'mm10' } })
+  })
+
+  it('offers again, on a copy, the value the earlier analysis was given, and sends it once', async () => {
+    workflowParameters = { 1: aWorkflowParameter() }
+    storedParameters = { 1: { input: 7 } }
+    const form = await mountForm({ analysisId: 13 })
+    const widget = await parameterWidget(form, '1', 'GalaxyIntegerToolParameter')
+
+    expect(widget.props('modelValue')).toBe(7)
+    await form.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: 7 } })
+  })
+
+  it('sends nothing for an optional one a copy had a value for, once it is cleared', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'text', optional: true, label: 'Comment' }) }
+    storedParameters = { 1: { input: 'first run' } }
+    const form = await mountForm({ analysisId: 13 })
+    const widget = await parameterWidget(form, '1', 'GalaxyTextToolParameter')
+
+    widget.vm.$emit('update:modelValue', '')
+    await nextTick()
+    await form.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).not.toHaveProperty('1')
   })
 })
 
@@ -1940,6 +2104,38 @@ describe('starting an analysis from the graph', () => {
       expect(node(form, '0').attributes('data-state')).toBe('cannotRun')
     })
     expect(node(form, '1').attributes('data-state')).toBe('unmarked')
+  })
+
+  // #324: a Workflow parameter is a step of its own on the graph, marked
+  // Cannot run while a required one has no value, and edited in the panel.
+  it('marks a required workflow parameter until it has a value, which the panel edits', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    workflowParameters = {
+      1: { label: 'Minimum length', uuid: 'parameter-uuid-1', type: 'integer', optional: false, default: null, restrictions: null },
+    }
+    workflowSteps = {
+      0: anInputStep(0),
+      1: aStep(1, { type: 'parameter_input', label: 'Minimum length', tool_id: null, tool_version: null, tool_inputs: { parameter_type: 'integer', optional: false } }),
+      2: aToolStep(2, TOOL_A),
+    }
+    const form = await mountGraph()
+
+    await vi.waitFor(() => {
+      expect(node(form, '1').attributes('data-state')).toBe('cannotRun')
+    })
+    await selectNode(form, '1')
+    const widget = await vi.waitFor(() => {
+      const found = form
+        .findAllComponents({ name: 'GalaxyIntegerToolParameter' })
+        .find(candidate => candidate.props('name') === 'workflow-parameter-1' && detail(form).element.contains(candidate.element))
+      expect(found, 'the panel offers the workflow parameter\'s field').toBeDefined()
+      return found!
+    })
+    widget.vm.$emit('update:modelValue', 5)
+
+    await vi.waitFor(() => {
+      expect(node(form, '1').attributes('data-state')).toBe('unmarked')
+    })
   })
 
   it('marks only the steps that would refuse the submission', async () => {
