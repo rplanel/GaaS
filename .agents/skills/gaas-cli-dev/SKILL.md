@@ -36,11 +36,6 @@ packages/gaas-cli/
 │   ├── biblio/                  # Zotero/CrossRef commands
 │   ├── content/                 # content conversion commands
 │   │   └── collection/
-│   ├── meili/                   # MeiliSearch commands
-│   │   ├── document/
-│   │   ├── index/
-│   │   ├── key/
-│   │   └── task/
 │   └── schema/
 │       └── utils.py             # reusable Pydantic validators
 └── tests/                       # pytest tests (tests/test_cli.py)
@@ -168,10 +163,6 @@ def list_items():
     ...
 ```
 
-### Document loaders
-
-Document parsing lives in `src/gaas_cli/meili/document/loader.py`. It supports JSON, CSV, and Parquet from files or stdin.
-
 ### Pydantic validators
 
 Reusable validators are in `src/gaas_cli/schema/utils.py`:
@@ -212,10 +203,9 @@ Do not edit manually:
 
 - **DO** create admin/data-operation commands.
 - **DO** use Pandas/PyArrow for data processing.
-- **DO** integrate with MeiliSearch for search operations.
 - **DO NOT** add Galaxy API logic here — Galaxy integration lives in the
-  TypeScript packages (`blendtype`, `nuxt-galaxy`); gaas-cli talks to Zotero,
-  CrossRef and MeiliSearch.
+  TypeScript packages (`blendtype`, `nuxt-galaxy`); gaas-cli talks to Zotero
+  and CrossRef.
 - **DO NOT** access databases directly — use API endpoints.
 - **DO NOT** handle user authentication — that lives in the Nuxt layer.
 
