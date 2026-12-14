@@ -13,7 +13,7 @@
 import type { DOMWrapper } from '@vue/test-utils'
 import type { GalaxyTool, WorkflowRepeatInstanceValue } from 'blendtype'
 import type { IncomingMessage } from 'node:http'
-import type { Database, DescribedStep, DescribedWorkflowInput, UnavailableTool } from 'nuxt-galaxy'
+import type { Database, DescribedStep, DescribedWorkflowInput, DescribedWorkflowParameter, UnavailableTool } from 'nuxt-galaxy'
 import type { WorkflowFixture } from '../../test/characterisation/fixtures'
 import { GALAXY_INSTANCE_QUERY_KEYS } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
@@ -46,6 +46,7 @@ const DATASETS = [
 let workflowInputs: Record<string, DescribedWorkflowInput> = {}
 /** The steps it declares, and the definitions of the tools they pin, keyed `<toolId>@<version>`. */
 let workflowSteps: Record<string, DescribedStep> = {}
+let workflowParameters: Record<string, DescribedWorkflowParameter> = {}
 let workflowTools: Record<string, GalaxyTool> = {}
 /** The tools the description reports as unusable, and why. */
 let unavailableTools: UnavailableTool[] = []
@@ -164,7 +165,7 @@ registerEndpoint(
       event.node.res.statusCode = descriptionRefusedWith
       return { statusCode: descriptionRefusedWith, statusMessage: 'Galaxy service is unavailable' }
     }
-    return { steps: workflowSteps, inputs: workflowInputs, tools: workflowTools, unavailable: unavailableTools }
+    return { steps: workflowSteps, inputs: workflowInputs, workflowParameters, tools: workflowTools, unavailable: unavailableTools }
   },
 )
 
@@ -228,6 +229,7 @@ let mounted: { unmount: () => void } | undefined
 beforeEach(async () => {
   workflowInputs = {}
   workflowSteps = {}
+  workflowParameters = {}
   workflowTools = {}
   unavailableTools = []
   descriptionRefusedWith = null
@@ -401,6 +403,73 @@ describe('the playground\'s start page', () => {
     expect(optionalPicker.attributes('required')).toBeUndefined()
     expect(page.get('select[name="inputs.0"]').attributes('required')).toBeDefined()
     expect(optionalPicker.element.closest('label')?.textContent).toContain('(optional)')
+  })
+
+  // #324: a Workflow parameter gets a field of its own, and its value is sent
+  // in `parameters` as `{ input: <value> }`, never in the datamap.
+  describe('a workflow parameter', () => {
+    function aWorkflowParameter(over: Partial<DescribedWorkflowParameter> = {}): DescribedWorkflowParameter {
+      return { label: 'Minimum length', uuid: 'uuid-minimum-length', type: 'integer', optional: false, default: null, restrictions: null, ...over }
+    }
+
+    async function parameterBox(page: Page, stepId: string) {
+      return vi.waitFor(() => {
+        const found = page.find(`[name="workflowParameters.${stepId}"]`)
+        expect(found.exists(), `a field is offered for step ${stepId}`).toBe(true)
+        return found
+      })
+    }
+
+    it('starts the analysis with the value typed, as a number, in the parameters', async () => {
+      workflowInputs = { 0: anInput('Reads') }
+      workflowParameters = { 1: aWorkflowParameter() }
+      const page = await mountPage()
+      await chooseTheWorkflow(page)
+      await (await parameterBox(page, '1')).setValue('5')
+
+      await fillIn(page, { name: 'Integron run', datasets: { 0: 'reads.fastq' } })
+      await submit(page)
+
+      await vi.waitFor(() => expect(requestsMade).toBe(1))
+      expect(lastBody?.datamap).toEqual({ 0: DATASETS[0] })
+      expect(sentParameters()).toMatchObject({ 1: { input: 5 } })
+    })
+
+    it('refuses a required one left empty, and says so beside its field', async () => {
+      workflowParameters = { 1: aWorkflowParameter() }
+      const page = await mountPage()
+      await chooseTheWorkflow(page)
+      await parameterBox(page, '1')
+
+      await fillIn(page, { name: 'Integron run', datasets: {} })
+      await submit(page)
+
+      const issue = await vi.waitFor(() => {
+        const found = page.find('#workflowParameters\\.1-issue')
+        expect(found.exists(), 'the page says the value is missing').toBe(true)
+        return found
+      })
+      expect(issue.text()).toBe('Required')
+      await flushPromises()
+      expect(requestsMade).toBe(0)
+    })
+
+    it('opens on the default, and offers a restricted one\'s values to choose from', async () => {
+      workflowParameters = {
+        1: aWorkflowParameter({ type: 'text', label: 'Genome', default: 'hg38', restrictions: [{ value: 'hg38', label: 'Human' }, { value: 'mm10', label: 'Mouse' }] }),
+      }
+      const page = await mountPage()
+      await chooseTheWorkflow(page)
+      await parameterBox(page, '1')
+      expect((page.get('select[name="workflowParameters.1"]').element as HTMLSelectElement).value).toBe('hg38')
+
+      await choose(page, 'select[name="workflowParameters.1"]', 'Mouse')
+      await fillIn(page, { name: 'Integron run', datasets: {} })
+      await submit(page)
+
+      await vi.waitFor(() => expect(requestsMade).toBe(1))
+      expect(sentParameters()).toMatchObject({ 1: { input: 'mm10' } })
+    })
   })
 
   // The browser's `required` lets spaces through. The schema trims first, so

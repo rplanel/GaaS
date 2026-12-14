@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { WorkflowParameterValue } from 'blendtype'
-import type { Database } from 'nuxt-galaxy'
+import type { Database, StartAnalysisWorkflowParameterValue } from 'nuxt-galaxy'
 import ParameterWidget from '../components/ParameterWidget.vue'
 
 type Dataset = Database['galaxy']['Views']['uploaded_datasets_with_storage_path']['Row']
@@ -18,6 +18,7 @@ const workflow = computed(() => workflows.value?.find(candidate => candidate.id 
 
 const {
   workflowInputs,
+  workflowParameters,
   workflowToolSteps,
   workflowParametersModel,
   stepToTool,
@@ -74,6 +75,25 @@ watch(workflowParametersModel, (saved) => {
 })
 
 /**
+ * The value typed or chosen for each Workflow parameter (#324), by step,
+ * opening on the default its author saved. A boolean with none opens
+ * unticked, which is what its box shows. Reseeded when another workflow is
+ * chosen, as the parameters are.
+ */
+const workflowParameterValues = ref<Record<string, StartAnalysisWorkflowParameterValue>>({})
+watch(workflowParameters, (declared) => {
+  workflowParameterValues.value = Object.fromEntries(Object.entries(declared).map(([stepId, parameter]) => [
+    stepId,
+    parameter.default ?? (parameter.type === 'boolean' ? false : undefined),
+  ]))
+}, { immediate: true })
+
+/** The `name` of a Workflow parameter's field, which is also the path the schema reports its issue at. */
+function workflowParameterFieldName(stepId: string) {
+  return `workflowParameters.${stepId}`
+}
+
+/**
  * The parameters a tool step offers a widget for: those the tool the step
  * pins declares, as far as the step saved them (`nuxt-galaxy`'s rule, #167).
  */
@@ -96,7 +116,8 @@ const { start, starting, failure } = useStartAnalysis()
 const startedId = ref<number>()
 /**
  * What the schema found wrong, keyed by the path of each issue, which is
- * also the `name` of the field it is about: `analysisName`, `inputs.<step>`.
+ * also the `name` of the field it is about: `analysisName`, `inputs.<step>`,
+ * `workflowParameters.<step>`.
  */
 const issues = ref<Record<string, string>>({})
 
@@ -122,8 +143,8 @@ async function startAnalysis() {
   // Validated before the gate, as @gaas/ui's form is, so a refused start
   // still says what is missing. Sent is what the schema outputs: the name
   // trimmed, and the datamap holding only the inputs this workflow declares.
-  const parsed = startAnalysisSchema<Dataset>(workflowInputs.value)
-    .safeParse({ analysisName: analysisName.value, inputs: datamap.value })
+  const parsed = startAnalysisSchema<Dataset>(workflowInputs.value, workflowParameters.value)
+    .safeParse({ analysisName: analysisName.value, inputs: datamap.value, workflowParameters: workflowParameterValues.value })
   if (!parsed.success) {
     issues.value = Object.fromEntries(parsed.error.issues.map(issue => [issue.path.join('.'), issue.message]))
     return
@@ -133,7 +154,9 @@ async function startAnalysis() {
   const created = await start({
     name: parsed.data.analysisName,
     datamap: parsed.data.inputs,
-    parameters: parameters.value,
+    // Each Workflow parameter's value as the schema outputs it, `{ input }`
+    // under its step, beside the steps' parameters (#324).
+    parameters: { ...parameters.value, ...parsed.data.workflowParameters },
     workflowId: chosen.id,
   })
   startedId.value = created?.id
@@ -181,6 +204,53 @@ async function startAnalysis() {
           </select>
         </label>
         <span v-if="issueId(inputFieldName(stepId))" :id="issueId(inputFieldName(stepId))">{{ issues[inputFieldName(stepId)] }}</span>
+      </p>
+      <!--
+        A value for each Workflow parameter (#324). A number box writes a
+        number, or '' once emptied, which the schema reads as no value.
+      -->
+      <p v-for="(parameter, stepId) in workflowParameters" :key="stepId">
+        <label>
+          {{ parameter.label }}<template v-if="parameter.optional"> (optional)</template>
+          <select
+            v-if="parameter.restrictions"
+            v-model="workflowParameterValues[stepId]"
+            :name="workflowParameterFieldName(stepId)"
+            :aria-invalid="issueId(workflowParameterFieldName(stepId)) !== undefined"
+            :aria-describedby="issueId(workflowParameterFieldName(stepId))"
+          >
+            <option :value="undefined">
+              No value
+            </option>
+            <option v-for="option in parameter.restrictions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <input
+            v-else-if="parameter.type === 'boolean'"
+            v-model="workflowParameterValues[stepId]"
+            :name="workflowParameterFieldName(stepId)"
+            type="checkbox"
+          >
+          <input
+            v-else-if="parameter.type === 'integer' || parameter.type === 'float'"
+            v-model.number="workflowParameterValues[stepId]"
+            :name="workflowParameterFieldName(stepId)"
+            type="number"
+            :step="parameter.type === 'float' ? 'any' : 1"
+            :aria-invalid="issueId(workflowParameterFieldName(stepId)) !== undefined"
+            :aria-describedby="issueId(workflowParameterFieldName(stepId))"
+          >
+          <input
+            v-else
+            v-model="workflowParameterValues[stepId]"
+            :name="workflowParameterFieldName(stepId)"
+            type="text"
+            :aria-invalid="issueId(workflowParameterFieldName(stepId)) !== undefined"
+            :aria-describedby="issueId(workflowParameterFieldName(stepId))"
+          >
+        </label>
+        <span v-if="issueId(workflowParameterFieldName(stepId))" :id="issueId(workflowParameterFieldName(stepId))">{{ issues[workflowParameterFieldName(stepId)] }}</span>
       </p>
       <p>
         <label>
