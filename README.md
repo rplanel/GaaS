@@ -17,7 +17,7 @@ GaaS is built on [Nuxt](https://nuxt.com), [Supabase](https://supabase.com) and 
 
 - **For users:** upload datasets, start an analysis of a workflow from a start form (laid out on the workflow's graph or as a list), follow its jobs as they run, and read the results. Results show in a results view the application's developer wrote for that workflow, or in a generic one. Tabular outputs open as summary tables you can filter and search.
 - **For administrators:** publish a Galaxy workflow as a named version, check whether each version can still run on the Galaxy instance, retire versions, manage users and roles, and read usage statistics.
-- **For the application:** Supabase handles sign-in and role-based access. GaaS copies analyses, jobs and datasets from Galaxy into its own Postgres database, and keeps that copy in sync, woken by Galaxy events when the instance sends them. A wiki built on Nuxt Content, with DOI citations, holds the application's own documentation.
+- **For the application:** Supabase handles sign-in and role-based access. GaaS copies analyses, jobs and datasets from Galaxy into its own Postgres database, and keeps that copy in sync, woken by Galaxy events when the instance sends them. A wiki built on Nuxt Content publishes the application's own pages, with DOI citations and a bibliography.
 
 ## Packages
 
@@ -47,6 +47,7 @@ rm app/app.vue   # the starter's page would hide the layer's
 // nuxt.config.ts
 export default defineNuxtConfig({
   extends: ['@gaas/ui'],
+  css: ['~/assets/css/main.css'],
 })
 ```
 

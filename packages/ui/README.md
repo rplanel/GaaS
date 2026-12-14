@@ -24,6 +24,7 @@ rm app/app.vue   # the starter's page would hide the layer's
 // nuxt.config.ts
 export default defineNuxtConfig({
   extends: ['@gaas/ui'],
+  css: ['~/assets/css/main.css'],
 })
 ```
 
