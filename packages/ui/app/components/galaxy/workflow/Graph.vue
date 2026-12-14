@@ -225,8 +225,17 @@ function describeDangling(dangling: readonly string[]): { title: string, descrip
 
 const flow = ref<VueFlowStore | undefined>(undefined)
 
+/**
+ * Fits here as well as on `nodes-initialized`, because Vue Flow can report
+ * the nodes initialised before the pane is ready: that fit finds no `flow`
+ * yet and does nothing, and the graph opened at 100 % (#329). Fitting on both
+ * is what keeps the opening view from depending on their order. A level
+ * drawn later is fitted by the watch on `drawnPath` below, and again on
+ * `nodes-initialized` once its nodes are measured.
+ */
 function onPaneReady(instance: VueFlowStore) {
   flow.value = instance
+  nextTick(fit)
 }
 
 function fit() {

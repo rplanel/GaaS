@@ -18,7 +18,7 @@ import type { DescribedStep } from 'nuxt-galaxy'
 import type { StepMark } from '../../app/utils/stepMarks'
 import { UApp } from '#components'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { useVueFlow } from '@vue-flow/core'
+import { useVueFlow, VueFlow } from '@vue-flow/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { FIXTURES } from '../../../nuxt-galaxy/test/characterisation/fixtures'
@@ -407,6 +407,30 @@ describe('galaxyWorkflowGraph, on a subworkflow step', () => {
     await nextTick()
 
     expect(selections.at(-1)).toMatchObject({ stepId: '1', path: ['8'] })
+  })
+})
+
+/**
+ * The view a graph opens on (#329).
+ *
+ * Under happy-dom Vue Flow never measures and `pane-ready` never fires, so
+ * the test emits both events from the canvas's `VueFlow` itself, in the order
+ * that lost the fit, and hears whether the canvas asks for one. Whether that
+ * fit then shows every step is the browser's to say.
+ */
+describe('galaxyWorkflowGraph, opening fitted to its frame', () => {
+  it('fits once the pane is ready when the nodes were initialised first', async () => {
+    const wrapper = await mountIn(Graph, { steps: describedSteps(FIXTURES.fanIn) })
+    mounted = wrapper
+    const flow = flowOf(wrapper)
+    const fitView = vi.spyOn(flow, 'fitView').mockResolvedValue(true)
+    const vueFlow = wrapper.findComponent(VueFlow)
+
+    vueFlow.vm.$emit('nodesInitialized', flow.nodes.value)
+    vueFlow.vm.$emit('paneReady', flow)
+    await nextTick()
+
+    expect(fitView).toHaveBeenCalled()
   })
 })
 
