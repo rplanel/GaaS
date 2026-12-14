@@ -2,7 +2,8 @@
  * The Node versions GaaS states, against the range Nuxt declares in its
  * `engines.node`. `.node-version` had fallen below Nuxt's floor and
  * `codemeta.json` still said "Node.js 20+", and every check stayed green
- * (!323 R6).
+ * (!323 R6). The installation page asked for Node 18 (#321), and putting that
+ * back in it or in the root README passed every check too (!323 R13).
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -69,6 +70,45 @@ function normalised(range: string): string {
 }
 
 /**
+ * The range a prerequisite line states in words, as the root README and the
+ * installation page write it: "22.22.3 or a later 22.x" is `^22.22.3`,
+ * "26 or later" is `>=26.0.0`. The words around those clauses may change,
+ * and "Nuxt 4.6" is skipped, but any other number left on the line throws,
+ * so "18.0 or later (20.x recommended)" or "22.22.3+" fails rather than
+ * passing half read.
+ */
+function rangeInWords(line: string): string {
+  const version = String.raw`(\d+(?:\.\d+){0,2})`
+  const rest = line.replace(/\bNuxt \d+(?:\.\d+)*/g, '')
+  const clause = new RegExp(String.raw`\b${version} or (?:a later (\d+)\.x|later)\b`, 'g')
+  const comparators: string[] = []
+  for (const [, floor, major] of rest.matchAll(clause)) {
+    if (major !== undefined && major !== floor!.split('.')[0])
+      throw new Error(`cannot read "${floor} or a later ${major}.x": the later versions must share ${floor}'s major`)
+    comparators.push(`${major === undefined ? '>=' : '^'}${floor}`)
+  }
+  const unread = rest.replace(clause, '').match(/\d+(?:\.[\dx]+)*\+?/g)
+  if (unread)
+    throw new Error(`cannot read ${unread.map(text => `"${text}"`).join(', ')}: write each version as "a.b.c or a later a.x" or "a or later"`)
+  if (comparators.length === 0)
+    throw new Error('no version on the line')
+  return comparators.join(' || ')
+}
+
+/** The one list item naming Node.js under a document's Prerequisites heading. */
+function nodePrerequisite(path: string): string {
+  const text = read(path)
+  const heading = /^#+\s+Prerequisites\s*$/m.exec(text)
+  assert.ok(heading, `a Prerequisites heading in ${path}`)
+  const after = text.slice(heading.index + heading[0].length)
+  const next = after.search(/^#+\s/m)
+  const section = next === -1 ? after : after.slice(0, next)
+  const lines = section.split('\n').filter(line => /^\s*[-*]\s/.test(line) && /\bNode\.js\b/.test(line))
+  assert.equal(lines.length, 1, `one Node.js item under ${path}'s Prerequisites: ${JSON.stringify(lines)}`)
+  return lines[0]!.trim()
+}
+
+/**
  * Nuxt's `engines.node`, as installed for every workspace project that
  * depends on Nuxt. They share one catalog entry, so they must agree.
  */
@@ -103,6 +143,21 @@ describe('the range reader', () => {
     assert.throws(() => parseRange('20.x'), /cannot read/)
     assert.throws(() => parseRange('>=20 <23'), /cannot read/)
   })
+
+  it('reads a range in words', () => {
+    assert.equal(
+      normalised(rangeInWords('- **Node.js** 22.22.3 or a later 22.x, 24.15 or a later 24.x, or 26 or later (the range Nuxt 4.6 requires)')),
+      '^22.22.3 || ^24.15.0 || >=26.0.0',
+    )
+    assert.equal(normalised(rangeInWords('Node.js 20 or later, as you like it')), '>=20.0.0')
+  })
+
+  it('refuses words it cannot read', () => {
+    assert.throws(() => rangeInWords('Node.js 18.0 or later (20.x recommended)'), /cannot read "20.x"/)
+    assert.throws(() => rangeInWords('Node.js 22.22.3+ or 24.15+'), /cannot read "22.22.3\+", "24.15\+"/)
+    assert.throws(() => rangeInWords('Node.js 22.22.3 or a later 24.x'), /share 22.22.3's major/)
+    assert.throws(() => rangeInWords('Node.js, the range Nuxt 4.6 requires'), /no version/)
+  })
 })
 
 describe(`the Node versions GaaS states are within Nuxt's ${nuxtEngines}`, () => {
@@ -125,4 +180,18 @@ describe(`the Node versions GaaS states are within Nuxt's ${nuxtEngines}`, () =>
     }
     assert.equal(normalisedStated, normalised(nuxtEngines), `codemeta.json says "${node[0]}", not Nuxt's engines.node ${nuxtEngines}`)
   })
+
+  for (const path of ['README.md', 'docs/content/1.get-started/2.installation.md']) {
+    it(`${path}'s Node prerequisite states the same range`, () => {
+      const line = nodePrerequisite(path)
+      let stated: string
+      try {
+        stated = normalised(rangeInWords(line))
+      }
+      catch (error) {
+        assert.fail(`${path} says "${line}", not Nuxt's engines.node ${nuxtEngines}: ${(error as Error).message}`)
+      }
+      assert.equal(stated, normalised(nuxtEngines), `${path} says "${line}", not Nuxt's engines.node ${nuxtEngines}`)
+    })
+  }
 })

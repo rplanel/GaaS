@@ -64,7 +64,7 @@ The application also needs a Supabase project, a Postgres connection string and 
 
 ### Prerequisites
 
-- Node.js 22.22.3+ or 24.15+, the range Nuxt 4.6 requires
+- Node.js 22.22.3 or a later 22.x, 24.15 or a later 24.x, or 26 or later: the range Nuxt 4.6 requires
 - pnpm 10.27, which `corepack enable` provides from `packageManager` in `package.json`
 - Docker, for the local Supabase stack
 - uv, only if you work on `gaas-cli`
