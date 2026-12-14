@@ -230,6 +230,55 @@ describe('runAnalysis: the invocation it stores', () => {
     const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
     expect(analysisValues).toMatchObject({ invocation: fresh })
   })
+
+  // The shape galaxy.pasteur.fr (26.1.2) answered on 2026-12-14 for this read,
+  // without `step_details`, on ten invocations: the same top-level and step
+  // keys, values made up (!320 R1).
+  it('stores an invocation in the shape a real Galaxy answers', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const step = {
+      action: null,
+      id: 'step-1',
+      implicit_collection_jobs_id: null,
+      job_id: 'job-1',
+      jobs: [],
+      model_class: 'WorkflowInvocationStep',
+      order_index: 0,
+      output_collections: {},
+      outputs: {},
+      state: 'scheduled',
+      subworkflow_invocation_id: null,
+      update_time: '2026-12-14T10:00:00.000000',
+      workflow_step_id: 'workflow-step-1',
+      workflow_step_label: null,
+      workflow_step_uuid: '5f0c1c4e-0000-4000-8000-000000000001',
+    }
+    const real = {
+      create_time: '2026-12-14T10:00:00.000000',
+      history_id: 'galaxy-history-1',
+      id: 'galaxy-invocation-1',
+      input_step_parameters: {},
+      inputs: {},
+      landing_uuid: null,
+      messages: [],
+      model_class: 'WorkflowInvocation',
+      on_complete: [],
+      output_collections: {},
+      output_values: {},
+      outputs: {},
+      state: 'completed',
+      steps: [step, { ...step, id: 'step-2', order_index: 1 }],
+      update_time: '2026-12-14T10:05:00.000000',
+      uuid: '5f0c1c4e-0000-4000-8000-000000000002',
+      workflow_id: 'galaxy-wf-1',
+    }
+
+    expectSuccess(await start(real, drizzle), () => {})
+
+    const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
+    expect(analysisValues).toMatchObject({ invocation: real })
+  })
 })
 
 /**

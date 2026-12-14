@@ -15,6 +15,8 @@ import * as bt from 'blendtype'
  * Both reads carry `steps`, with or without `step_details`: Galaxy serves the
  * `element` view by default, on 22.05 and 26.1, and that view always sets
  * it — empty right after the invoke, before the steps are scheduled.
+ * Measured on galaxy.pasteur.fr (26.1.2) on 2026-12-14: ten invocations read
+ * without `step_details` each answered a known `state` and a `steps` array.
  */
 export function isGalaxyInvocation(value: unknown): value is bt.GalaxyInvocation {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
