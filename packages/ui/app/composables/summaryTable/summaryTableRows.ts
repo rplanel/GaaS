@@ -56,9 +56,10 @@ export interface SummaryTableRows {
   /**
    * Draw the columns named as made categories (`kind: 'categories'`): a
    * floating-point one as the text its column summary names its values by.
-   * The rows are read again, from the first, only when that changes a cell.
+   * The rows are read again, from the first, only when that changes a cell:
+   * whether they are.
    */
-  drawAsCategories: (categoryColumns: string[]) => void
+  drawAsCategories: (categoryColumns: string[]) => boolean
   destroy: () => void
 }
 
@@ -223,9 +224,10 @@ export function connectSummaryTableRows(params: {
         isFloatingType(type) && next.has(name) !== this.#categoryColumns.has(name))
       this.#categoryColumns = next
       if (!changes)
-        return
+        return false
       this.#nextOffset = 0
       void this.requestQuery()
+      return true
     }
   }
 

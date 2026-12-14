@@ -207,7 +207,11 @@ function kindOf(name: string, type: string): SummaryTableColumnKind {
  * is: changing them redraws the rows, not the table.
  */
 const categoryColumns = computed(() => configured(config => config.kind === 'categories'))
-watch(() => JSON.stringify(categoryColumns.value), () => tableRows.value?.drawAsCategories(categoryColumns.value))
+watch(() => JSON.stringify(categoryColumns.value), () => {
+  // Rows read again start from the first, and so does the view of them.
+  if (tableRows.value?.drawAsCategories(categoryColumns.value))
+    scrollToFirstRow()
+})
 
 /** The title column `name` is drawn and named by: the configured one, else its name. */
 function titleOf(name: string) {
