@@ -8,6 +8,9 @@
  * a reader without it gets: the fallback sentence and the numbered list. The
  * explanations' links render only in the browser too, so `generate`'s crawler
  * never follows them; this checks each against the pages it wrote.
+ *
+ * It also checks the output's layout, the URL a page starts at when GitLab
+ * Pages adds a slash, and the overview's links to the package pages.
  */
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -133,6 +136,34 @@ describe('the prerendered Life of an analysis page', () => {
     const list = page.slice(page.indexOf('id="the-same-steps-in-order"')).match(/<ol[^>]*>([\s\S]*?)<\/ol>/)?.[1]
     assert.ok(list, 'an <ol> after "The same steps, in order"')
     assert.equal(list.match(/<li[\s>]/g)?.length, items)
+  })
+})
+
+describe('the overview\'s Packages section', () => {
+  // Its cards once sent GaaS UI and the CLI to image.nuxt.com and
+  // content.nuxt.com (!323 R8). The crawler never follows an external link,
+  // so nothing else notices a card that leaves the site.
+  const packagePages = prerenderedRoutes().filter(route => /^\/packages\/[^/]+$/.test(route))
+  let links: string[] = []
+  before(() => {
+    const page = pageHtml('/get-started')
+    const start = page.search(/<h[1-6] [^>]*id="packages"/)
+    assert.ok(start > -1, 'a Packages heading on /get-started')
+    const end = page.slice(start + 1).search(/<h[1-6][\s>]/) + start + 1
+    const section = page.slice(start, end > start ? end : undefined)
+    links = [...section.matchAll(/<a [^>]*href="([^"]*)"/g)].map(([, href]) => href!).filter(href => !href.startsWith('#'))
+  })
+
+  it('finds the package pages generate wrote', () => {
+    assert.ok(packagePages.length > 0, 'pages under /packages/')
+  })
+
+  it('links every package page', () => {
+    assert.deepEqual(packagePages.filter(route => !links.includes(route)), [], `the section links ${JSON.stringify(links)}`)
+  })
+
+  it('links only pages of this site', () => {
+    assert.deepEqual(links.filter(href => !href.startsWith('/')), [])
   })
 })
 
