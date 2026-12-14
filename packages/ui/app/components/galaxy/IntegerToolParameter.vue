@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { GalaxyIntegerToolParameter, WorkflowParameterValue } from 'blendtype'
+import type { ParameterFieldProps } from '../../types/parameterField'
 
 export interface GalaxyIntegerToolParameterProps
-  extends GalaxyIntegerToolParameter {
+  extends GalaxyIntegerToolParameter, ParameterFieldProps {
   /**
    * What the revision saved for this parameter, which is one value of
    * `DescribedStep.tool_inputs` — and for an integer a **string**, on both
@@ -34,7 +35,7 @@ const props = withDefaults(defineProps<GalaxyIntegerToolParameterProps>(), {
 })
 const emit = defineEmits<{ 'update:modelValue': [value: number | undefined] }>()
 const { label, variant } = props
-const { hint } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(props.help, props.argument)
 
 /**
  * What the box holds: the number of the saved value when it has one, and
@@ -131,8 +132,11 @@ const rangeMessage = computed(() =>
       class="self-center mx-2"
     >
       <UFormField
+        :name="fieldName"
         :label
-        :help="hint"
+        :required
+        :hint
+        :help
         :error="rangeMessage"
       >
         <UInputNumber

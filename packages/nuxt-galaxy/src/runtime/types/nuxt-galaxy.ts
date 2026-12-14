@@ -174,7 +174,7 @@ export type { GalaxyRouteAccess } from '../server/utils/galaxyAccess'
  * definition, rather than either the live Galaxy payload's spelling or the
  * export's.
  */
-export type { DescribedStep, DescribedSubworkflow, DescribedToolStep, DescribedWorkflowInput } from '../server/utils/grizzle/storedDefinition'
+export type { DescribedStep, DescribedSubworkflow, DescribedToolStep, DescribedWorkflowInput, DescribedWorkflowParameter, WorkflowParameterDefault, WorkflowParameterOption, WorkflowParameterType } from '../server/utils/grizzle/storedDefinition'
 /**
  * The two normalisers that produce the shapes above, published beside them.
  *
@@ -188,11 +188,13 @@ export type { DescribedStep, DescribedSubworkflow, DescribedToolStep, DescribedW
  * the database or Galaxy.
  *
  * `describedInputsOf` is published beside `describedStepsOf` because the
- * endpoint's answer is the pair — `steps` and the `inputs` derived from
- * them — and a caller that could build only the first half would have to
- * write the second one itself (#103).
+ * endpoint's answer is built from both — `steps` and the `inputs` derived
+ * from them — and a caller that could build only the first half would have
+ * to write the second one itself (#103). `describedWorkflowParametersOf`
+ * joined them for the same reason when the workflow parameters were split
+ * out of the inputs (#324).
  */
-export { describedInputsOf, describedStepsOf } from '../server/utils/grizzle/storedDefinition'
+export { describedInputsOf, describedStepsOf, describedWorkflowParametersOf } from '../server/utils/grizzle/storedDefinition'
 /**
  * The state of a version (#76): whether it can still run, as
  * `GET /api/db/workflows/:id/state` reads it live from Galaxy and the admin

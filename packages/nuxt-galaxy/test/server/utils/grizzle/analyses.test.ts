@@ -1,4 +1,4 @@
-import type { GalaxyDataset } from 'blendtype'
+import type { GalaxyDataset, GalaxyWorkflowParameters } from 'blendtype'
 import { GalaxyFetch } from 'blendtype'
 import { and, eq, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -141,6 +141,52 @@ describe('runAnalysis', () => {
     expect(drizzle.mock.insert).toHaveBeenCalledWith(analyses)
     const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
     expect(analysisValues).toMatchObject({ workflowId: 1, workflowRevision: 3 })
+  })
+})
+
+/**
+ * #324. A workflow parameter's value is kept on the analysis where the
+ * request sent it, in `parameters`, and sent to Galaxy bare under `inputs`,
+ * as Galaxy's 26.1 schema documents. It is not also sent in Galaxy's
+ * `parameters`, whose per-step spelling for it the same schema calls legacy.
+ */
+describe('runAnalysis: a workflow parameter\'s value', () => {
+  it('goes to Galaxy bare under inputs, and stays in the parameters the row keeps', async () => {
+    const drizzle = createMockDrizzle()
+    drizzle.setResult([{ insertedId: 1 }])
+    const galaxy = createBodyRecordingGalaxyLayer(() => mockGalaxyInvocation)
+    // step 3 is a workflow parameter left empty: no value, and not sent in
+    // Galaxy's legacy spelling either, where Galaxy would take the '' over
+    // the step's default
+    const parameters = { 1: { input: 5 }, 2: { cutoff: '10' }, 3: { input: '' } } as unknown as GalaxyWorkflowParameters
+
+    await runAnalysis(
+      'Test Analysis',
+      'galaxy-history-1',
+      { galaxyId: 'galaxy-wf-1', revision: 3 },
+      1,
+      1,
+      'owner-uuid-1',
+      { 0: { galaxyId: 'galaxy-dataset-1', datasetId: 9 } },
+      parameters,
+      {},
+      undefined,
+      { steps: ['1', '3'], values: { 1: 5 } },
+    ).pipe(
+      Effect.provide(drizzle.layer),
+      Effect.provide(galaxy.layer),
+      Effect.runPromise,
+    )
+
+    const invocation = galaxy.requests.find(request => request.url === 'api/workflows/galaxy-wf-1/invocations')
+    expect(invocation?.body).toMatchObject({
+      inputs: { 0: { id: 'galaxy-dataset-1', src: 'hda' }, 1: 5 },
+      parameters: { 2: { cutoff: '10' } },
+    })
+    expect(Object.keys((invocation?.body as { parameters: object }).parameters)).toEqual(['2'])
+    expect(Object.keys((invocation?.body as { inputs: object }).inputs)).toEqual(['0', '1'])
+    const analysisValues = drizzle.mock.insert.mock.results[0]?.value.values.mock.calls[0]?.[0]
+    expect(analysisValues).toMatchObject({ parameters: { 1: { input: 5 }, 2: { cutoff: '10' }, 3: { input: '' } } })
   })
 })
 

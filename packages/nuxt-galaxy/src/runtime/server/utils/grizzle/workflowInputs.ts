@@ -2,8 +2,10 @@
  * The inputs a stored workflow definition declares, read off the definition
  * this server already holds.
  */
-import type { WorkflowStepType } from 'blendtype'
+import type { GalaxyWorkflowParameterInput, WorkflowStepType } from 'blendtype'
 import { Data, Effect } from 'effect'
+import { inputStepIsOptional } from '../../../shared/stepLabel'
+import { workflowParameterDefaultOf } from './storedDefinition'
 
 /**
  * The datamap cannot start the workflow it names.
@@ -57,30 +59,37 @@ const DATASET_INPUT_TYPES: ReadonlySet<WorkflowStepType> = new Set<WorkflowStepT
 const DATASET_INPUT_TYPE_NAMES = DATASET_INPUT_TYPES as ReadonlySet<string>
 
 /**
- * Whether Galaxy would let this step go unsupplied.
+ * A step's saved state, or `null` when there is no reading it.
  *
- * `tool_state` is a JSON *string* in the export format, and the flag inside it
- * is what Galaxy's `WorkflowStep.input_optional` reads. Anything unparseable
- * counts as required, which is the safe direction: it refuses a request this
- * server cannot vouch for rather than passing it on.
+ * `tool_state` is a JSON *string* in the export format. Anything unparseable
+ * reads as no state, which every reader below takes in the safe direction: a
+ * step whose state cannot be read is required and has no default, so a
+ * request this server cannot vouch for is refused rather than passed on.
  */
-function isOptional(step: Record<string, unknown>): boolean {
+function stateOf(step: Record<string, unknown>): Record<string, unknown> | null {
   const toolState = step.tool_state
   if (typeof toolState !== 'string') {
-    return false
+    return null
   }
   try {
     const parsed: unknown = JSON.parse(toolState)
-    if (parsed === null || typeof parsed !== 'object') {
-      return false
-    }
-    // Galaxy reads this as `tool_state.get('optional') or False`, so any
-    // falsy value means required rather than only a literal `false`.
-    return Boolean((parsed as { optional?: unknown }).optional)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
   }
   catch {
-    return false
+    return null
   }
+}
+
+/**
+ * Whether Galaxy would let this step go unsupplied: the flag in its saved
+ * state, read by `inputStepIsOptional`, which the description the form reads
+ * uses too (#325).
+ */
+function isOptional(step: Record<string, unknown>): boolean {
+  const state = stateOf(step)
+  return state !== null && inputStepIsOptional({ tool_inputs: state })
 }
 
 function labelOf(step: Record<string, unknown>): string | null {
@@ -144,7 +153,7 @@ export function declaredInputs(definition: unknown): DeclaredInput[] {
  * sends can land there: only a caller writing datamaps itself reaches that
  * message, and an index is what such a caller keyed the datamap by.
  */
-function nameOf(input: DeclaredInput): string {
+function nameOf(input: Pick<DeclaredInput, 'step' | 'label'>): string {
   return input.label === null
     ? `at step ${input.step}`
     : `"${input.label}"`
@@ -228,6 +237,114 @@ export function datamapMismatchReason(
   return message.charAt(0).toUpperCase() + message.slice(1)
 }
 
+/** One workflow parameter the definition declares, as the start reads it. */
+interface DeclaredWorkflowParameter {
+  readonly step: string
+  readonly label: string | null
+  /** Whether Galaxy runs the workflow with no value for it: optional, or saved with a default. */
+  readonly mayBeLeftEmpty: boolean
+}
+
+/**
+ * Every workflow parameter the definition declares, its `parameter_input`
+ * steps, in step order (#324).
+ */
+function declaredWorkflowParameters(definition: unknown): DeclaredWorkflowParameter[] {
+  const steps = stepsOf(definition)
+  if (steps === null) {
+    return []
+  }
+  return Object.entries(steps)
+    .filter((entry): entry is [string, Record<string, unknown>] => {
+      const [, step] = entry
+      return step !== null && typeof step === 'object'
+    })
+    .filter(([, step]) => step.type === 'parameter_input')
+    .map(([key, step]) => {
+      return {
+        step: key,
+        label: labelOf(step),
+        // Galaxy falls back to the step's default when nothing is supplied
+        // (`InputParameterModule.get_input_value`), so one saved with a
+        // default runs without a value as an optional one does.
+        mayBeLeftEmpty: isOptional(step) || workflowParameterDefaultOf(stateOf(step) ?? {}) !== null,
+      }
+    })
+    .sort((a, b) => byStepIndex(a.step, b.step))
+}
+
+/** A value Galaxy takes for a workflow parameter: a scalar that is not the empty string. */
+function isWorkflowParameterValue(value: unknown): value is GalaxyWorkflowParameterInput {
+  return typeof value === 'boolean'
+    || typeof value === 'number'
+    || (typeof value === 'string' && value !== '')
+}
+
+/** The value the request's `parameters` gives one step, from `{ "<step>": { "input": <value> } }`. */
+function suppliedValue(parameters: Record<string, unknown> | null | undefined, step: string): unknown {
+  const forStep = parameters?.[step]
+  return forStep !== null && typeof forStep === 'object' ? (forStep as { input?: unknown }).input : undefined
+}
+
+/** Each workflow parameter step of a definition, and the value each was given. */
+export interface WorkflowParameterInputs {
+  /** Every step the definition declares as a workflow parameter, given a value or not. */
+  readonly steps: readonly string[]
+  /** The value each was given, by step: only those with a value Galaxy takes. */
+  readonly values: Readonly<Record<string, GalaxyWorkflowParameterInput>>
+}
+
+/**
+ * The value each workflow parameter is given, by step, to send to Galaxy
+ * bare under `inputs` (#324), and every workflow parameter step, so that
+ * none is also sent under `parameters`.
+ *
+ * The request keeps them in `parameters`, as `{ "<step>": { "input": <value> } }`,
+ * which is where the analysis stores them and a copy reads them back from.
+ * Galaxy reads that legacy spelling too, but its 26.1 schema calls it legacy
+ * and documents the bare value under `inputs` instead. A step left empty is
+ * sent under neither: Galaxy would take a `{ input: '' }` over the step's
+ * default. Only a step the definition declares as a workflow parameter is
+ * read, so a tool parameter that happens to be named `input` is never taken
+ * for one.
+ */
+export function workflowParameterInputsOf(
+  definition: unknown,
+  parameters: Record<string, unknown> | null | undefined,
+): WorkflowParameterInputs {
+  const steps = declaredWorkflowParameters(definition).map(({ step }) => step)
+  const values = Object.fromEntries(
+    steps
+      .map(step => [step, suppliedValue(parameters, step)] as const)
+      .filter((entry): entry is readonly [string, GalaxyWorkflowParameterInput] => isWorkflowParameterValue(entry[1])),
+  )
+  return { steps, values }
+}
+
+/**
+ * Why these parameters cannot start this workflow, or `null` when they can:
+ * a workflow parameter that is not optional, has no default, and was given
+ * no value (#324). Galaxy would take such a start and fail its invocation
+ * later, with nothing to show for it but a history.
+ *
+ * Its type and the value's range are Galaxy's to check, and 26.1 does at
+ * request time. A definition with no readable steps refuses nothing, as for
+ * the datamap.
+ */
+export function workflowParameterMismatchReason(
+  definition: unknown,
+  parameters: Record<string, unknown> | null | undefined,
+): string | null {
+  const supplied = workflowParameterInputsOf(definition, parameters).values
+  const missing = declaredWorkflowParameters(definition)
+    .filter(parameter => !parameter.mayBeLeftEmpty && !(parameter.step in supplied))
+  if (missing.length === 0) {
+    return null
+  }
+  const noun = missing.length === 1 ? 'workflow parameter' : 'workflow parameters'
+  return `No value was provided for the ${noun} ${missing.map(nameOf).join(', ')}`
+}
+
 /**
  * Refuse a datamap that cannot start the workflow it names.
  *
@@ -239,9 +356,17 @@ export function datamapMismatchReason(
 export function requireDatamapDeclaresInputs(
   definition: unknown,
   datamap: Record<string, unknown> | null | undefined,
+  parameters: Record<string, unknown> | null | undefined,
 ): Effect.Effect<void, DatamapMismatchError> {
-  const reason = datamapMismatchReason(definition, datamap)
-  return reason === null
-    ? Effect.void
-    : Effect.fail(new DatamapMismatchError({ message: reason }))
+  // Both told at once, as the datamap's own two clauses are: a start missing
+  // a dataset and a workflow parameter's value is refused once, naming both.
+  const reasons = [
+    datamapMismatchReason(definition, datamap),
+    workflowParameterMismatchReason(definition, parameters),
+  ].filter((reason): reason is string => reason !== null)
+  if (reasons.length === 0) {
+    return Effect.void
+  }
+  const message = reasons.map((reason, index) => index === 0 ? reason : reason.charAt(0).toLowerCase() + reason.slice(1)).join('; ')
+  return Effect.fail(new DatamapMismatchError({ message }))
 }

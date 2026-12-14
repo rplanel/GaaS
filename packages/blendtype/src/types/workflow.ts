@@ -4,14 +4,23 @@ import { z } from 'zod'
 
 export type SrcInput = 'hda' | 'ldda' | 'ld' | 'hdca'
 
-export type GalaxyWorkflowInput = Record<
-  string,
-  {
-    id: string
-    src: SrcInput
-    uuid?: string
-  }
->
+/** A dataset or collection an invocation gives one input step. */
+export interface GalaxyWorkflowDatasetInput {
+  id: string
+  src: SrcInput
+  uuid?: string
+}
+
+/**
+ * The value an invocation gives one `parameter_input` step, sent bare: Galaxy
+ * 26.1 refuses a dict there ("workflow parameter inputs cannot be
+ * dictionaries", `lib/galaxy/workflow/run_request.py`), and 22.05 reads the
+ * bare value too.
+ */
+export type GalaxyWorkflowParameterInput = string | number | boolean
+
+/** What an invocation's `inputs` gives each input step, keyed as `inputs_by` says. */
+export type GalaxyWorkflowInput = Record<string, GalaxyWorkflowDatasetInput | GalaxyWorkflowParameterInput>
 
 /**
  * The step types a stored definition can hold.

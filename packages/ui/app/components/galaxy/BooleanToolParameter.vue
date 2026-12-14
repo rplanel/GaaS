@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { GalaxyBooleanToolParameter, WorkflowParameterValue } from 'blendtype'
+import type { ParameterFieldProps } from '../../types/parameterField'
 import { booleanParameterSpelling, isBooleanParameterTrue } from '#imports'
 
 export interface GalaxyBooleanToolParameterProps
-  extends GalaxyBooleanToolParameter {
+  extends GalaxyBooleanToolParameter, ParameterFieldProps {
   /**
    * What the revision saved for this parameter, which is one value of
    * `DescribedStep.tool_inputs` — so `WorkflowParameterValue` and not a
@@ -42,7 +43,7 @@ const proxyValue = computed({
     emit('update:modelValue', booleanParameterSpelling(val))
   },
 })
-const { hint } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(props.help, props.argument)
 </script>
 
 <template>
@@ -62,8 +63,11 @@ const { hint } = useGalaxyHint(props.help, props.argument)
       class="mx-2 w-full"
     >
       <UFormField
+        :name="fieldName"
         :label
-        :help="hint"
+        :required
+        :hint
+        :help
         :ui="{ help: 'text-wrap' }"
       >
         <USwitch v-model="proxyValue" />

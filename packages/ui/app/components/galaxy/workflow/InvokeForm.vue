@@ -6,7 +6,7 @@ import type {
   WorkflowToolParameters,
 } from 'blendtype'
 // import type { SupabaseTypes } from '#build/types/database'
-import type { Database, EncodedGalaxyWorkflowParameter } from 'nuxt-galaxy'
+import type { Database, EncodedGalaxyWorkflowParameter, StartAnalysisWorkflowParameterValue } from 'nuxt-galaxy'
 import type * as z from 'zod'
 import type { Props as WorkflowStepProps } from '../../../components/galaxy/workflow/Step.vue'
 import { NuxtErrorBoundary } from '#components'
@@ -79,7 +79,7 @@ const [DefineStepParameters, StepParameters] = createReusableTemplate<{ stepId: 
  * sees. The rules themselves, the name's and the datamap's, are nuxt-galaxy's
  * (#163).
  */
-const schema = computed(() => startAnalysisSchema<UploadedDatasetDb>(Object.keys(toValue(workflowInputs))))
+const schema = computed(() => startAnalysisSchema<UploadedDatasetDb>(toValue(workflowInputs), toValue(workflowParameters)))
 
 type Schema = z.output<typeof schema.value>
 
@@ -87,13 +87,18 @@ type Schema = z.output<typeof schema.value>
  * `analysisName` is absent until the reader types one. `inputs` is always
  * there, with an absent key for an input nobody has chosen yet: `UForm`
  * validates the object handed to it as `:state`, so a selection kept
- * anywhere else is a selection it cannot refuse (#39).
+ * anywhere else is a selection it cannot refuse (#39). Each Workflow
+ * parameter's value is kept here for the same reason (#324), as its widget
+ * writes it; the schema turns them into what `parameters` carries.
  */
-type FormState = Partial<Pick<Schema, 'analysisName'>> & Pick<Schema, 'inputs'>
+type FormState = Partial<Pick<Schema, 'analysisName'>> & Pick<Schema, 'inputs'> & {
+  workflowParameters: Record<string, StartAnalysisWorkflowParameterValue>
+}
 
 const state = reactive<FormState>({
   analysisName: undefined,
   inputs: {},
+  workflowParameters: {},
 })
 
 /**
@@ -229,10 +234,17 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
   if (toValue(submissionRefused)) {
     return
   }
+  // A Workflow parameter's value is the schema's to send (#324): the model
+  // a copy was decoded into may still hold the one it was first given, which
+  // a reader who cleared it does not want sent again.
+  const workflowParameterSteps = new Set(Object.keys(toValue(workflowParameters)))
+  const toolParameters = Object.fromEntries(
+    Object.entries(toValue(invokeWorkflowParameterModel)).filter(([stepId]) => !workflowParameterSteps.has(stepId)),
+  )
   const created = await startAnalysis({
     name: event.data.analysisName,
     datamap: event.data.inputs,
-    parameters: toValue(invokeWorkflowParameterModel),
+    parameters: { ...toolParameters, ...event.data.workflowParameters },
     workflowId: toValue(props.workflowId),
   })
   // Refused, or answered with no analysis: either way already described.
@@ -275,6 +287,7 @@ const {
   workflowSteps,
   stepToTool,
   workflowInputs,
+  workflowParameters,
   workflowToolSteps,
   workflowParametersModel,
   toolsObj,
@@ -354,8 +367,10 @@ const graphMarks = computed(() => startMarks({
   unavailableByStep: toValue(unavailableByStep),
   unconnectedInputsByStep: toValue(unconnectedInputsByStep),
   galaxyRelease: toValue(galaxyInstance)?.version_major,
-  inputs: Object.keys(toValue(workflowInputs)),
+  inputs: toValue(workflowInputs),
   chosenInputs: state.inputs,
+  workflowParameters: toValue(workflowParameters),
+  workflowParameterValues: state.workflowParameters,
 }))
 
 const hasSteps = computed(() => Object.keys(toValue(workflowSteps)).length > 0)
@@ -384,7 +399,24 @@ const parameterModelSource = computed(() => [
   toValue(analysisId) ?? 'none',
   toValue(dbAnalysis) ? 'loaded' : 'pending',
   Object.keys(toValue(workflowParametersModel)).join(','),
+  Object.keys(toValue(workflowParameters)).join(','),
 ].join('|'))
+
+/**
+ * What each Workflow parameter's field opens with (#324): the value a copied
+ * analysis was given, else the default its author saved, else nothing. A
+ * required boolean with neither opens off, which is what its switch shows:
+ * a switch has no "no value" to show, and refusing one that reads off would
+ * be refusing what the reader sees as a value. An optional one stays without
+ * a value until it is touched, so it is left out as an empty optional is.
+ */
+function seededWorkflowParameters(copied: Record<string, Record<string, unknown>> | undefined) {
+  return Object.fromEntries(Object.entries(toValue(workflowParameters)).map(([stepId, parameter]) => {
+    const fromCopy = copied?.[stepId]?.input as StartAnalysisWorkflowParameterValue
+    const requiredBoolean = parameter.type === 'boolean' && !parameter.optional
+    return [stepId, fromCopy ?? parameter.default ?? (requiredBoolean ? false : undefined)]
+  }))
+}
 
 watch(parameterModelSource, () => {
   // Named rather than `Record<string, any>`: `datamap` is a nullable `Json`
@@ -402,6 +434,7 @@ watch(parameterModelSource, () => {
       dbAnalysisVal.parameters,
     )
     invokeWorkflowParameterModel.value = decodedParameters.value
+    state.workflowParameters = seededWorkflowParameters(decodedParameters.value as Record<string, Record<string, unknown>>)
     // A stored analysis whose datamap no longer covers every input the
     // workflow declares re-runs as a field error on the ones it misses,
     // rather than as a submission with a gap in it. Copied rather than
@@ -412,6 +445,7 @@ watch(parameterModelSource, () => {
   }
   else {
     invokeWorkflowParameterModel.value = workflowParametersModel.value
+    state.workflowParameters = seededWorkflowParameters(undefined)
   }
 }, { immediate: true })
 </script>
@@ -503,12 +537,18 @@ watch(parameterModelSource, () => {
           </template>
         </h3>
 
+        <!--
+          An optional input (#325) says so beside its label, as an optional
+          parameter does, and its choice can be cleared: the workflow runs
+          without it, and the schema leaves it out of the datamap.
+        -->
         <UFormField
-          v-for="(input, stepId) in workflowInputs" :key="stepId" :label="input.label" required
+          v-for="(input, stepId) in workflowInputs" :key="stepId" :label="input.label" :required="!input.optional"
+          :hint="input.optional ? 'Optional' : undefined"
           :name="inputFieldName(stepId)" :data-testid="`workflow-input-${stepId}`"
         >
           <USelectMenu
-            v-model="state.inputs[stepId]" :search-input="{
+            v-model="state.inputs[stepId]" :clear="input.optional" :search-input="{
               placeholder: 'Filter...',
               icon: 'i-lucide-search',
             }" icon="i-material-symbols:dataset"
@@ -517,10 +557,25 @@ watch(parameterModelSource, () => {
         </UFormField>
       </div>
 
+      <!--
+        A value for each Workflow parameter (#324), beside the inputs: like
+        them it is the workflow's own, not a step's, and its error renders on
+        its field here whichever view the steps are shown in.
+      -->
+      <div v-if="Object.keys(workflowParameters).length > 0" class="mt-5 flex flex-col gap-2" data-testid="workflow-parameters">
+        <h3 class="font-bold text-lg">
+          Workflow parameters
+        </h3>
+        <GalaxyWorkflowParameterField
+          v-for="(parameter, stepId) in workflowParameters" :key="stepId"
+          v-model="state.workflowParameters[stepId]" :step-id="String(stepId)" :parameter="parameter"
+        />
+      </div>
+
       <USeparator icon="i-lucide:workflow" class="mt-5 mb-3" />
       <div class="flex items-center justify-between gap-2 mb-2">
         <h3 class="font-bold text-lg">
-          Select workflow parameters
+          Step parameters
         </h3>
         <UFieldGroup size="xs">
           <UButton
@@ -612,10 +667,25 @@ watch(parameterModelSource, () => {
                     <template v-if="state.inputs[selection.stepId]">
                       {{ state.inputs[selection.stepId]?.dataset_name }}
                     </template>
+                    <template v-else-if="workflowInputs[selection.stepId]?.optional">
+                      No dataset chosen. The workflow runs without one; choose one under {{ workflowInputs[selection.stepId]?.label }}, above, to give it one.
+                    </template>
                     <template v-else>
                       No dataset chosen yet. Choose one under {{ workflowInputs[selection.stepId]?.label }}, above.
                     </template>
                   </p>
+                </template>
+                <template v-else-if="workflowParameters[selection.stepId]">
+                  <USeparator label="Value" />
+                  <!--
+                    The same value as the field above (#324), edited in
+                    either: a reader filling the workflow in on the canvas
+                    gives it here.
+                  -->
+                  <GalaxyWorkflowParameterField
+                    v-model="state.workflowParameters[selection.stepId]" :step-id="selection.stepId"
+                    :parameter="workflowParameters[selection.stepId]!"
+                  />
                 </template>
                 <template v-else-if="workflowToolSteps[selection.stepId]">
                   <USeparator label="Parameters" />

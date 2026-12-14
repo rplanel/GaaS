@@ -23,7 +23,7 @@ export type { UsageStatisticsRange, UsageStatisticsRequest } from './runtime/app
 export type { DatasetBlob } from './runtime/app/queries/supabase/datasetsBlob'
 export * from './runtime/app/utils/errors'
 export type { ResultsViewKey, ResultsViewMatch, ResultsViewRung, ResultsViewScope } from './runtime/app/utils/resultsViews'
-export type { StartAnalysisGate } from './runtime/app/utils/startAnalysis'
+export type { StartAnalysisGate, StartAnalysisInput, StartAnalysisWorkflowParameter, StartAnalysisWorkflowParameterValue } from './runtime/app/utils/startAnalysis'
 export type { StartAnalysisFailure } from './runtime/app/utils/startAnalysisFailure'
 export type { CompositeTypes, Database, Enums, Json, Tables, TablesInsert, TablesUpdate } from './runtime/types/database'
 export * from './runtime/types/nuxt-galaxy'

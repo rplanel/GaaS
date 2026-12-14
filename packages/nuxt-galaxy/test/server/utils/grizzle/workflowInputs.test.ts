@@ -1,6 +1,7 @@
 import type { WorkflowStepExport } from 'blendtype'
+import { Effect, Exit } from 'effect'
 import { describe, expect, it } from 'vitest'
-import { datamapMismatchReason, declaredInputs } from '../../../../src/runtime/server/utils/grizzle/workflowInputs'
+import { datamapMismatchReason, declaredInputs, requireDatamapDeclaresInputs, workflowParameterInputsOf, workflowParameterMismatchReason } from '../../../../src/runtime/server/utils/grizzle/workflowInputs'
 import { dataInputStep, workflowDefinition as definitionWithSteps, pauseStep, toolStep } from '../../workflowDefinition'
 
 describe('declaredInputs', () => {
@@ -253,5 +254,109 @@ describe('datamapMismatchReason', () => {
       b: { id: 'ds-b', name: 'b', storage_object_id: 'so-b' },
       a: { id: 'ds-a', name: 'a', storage_object_id: 'so-a' },
     })).toBe('This workflow declares no dataset input at steps a, b')
+  })
+})
+
+/**
+ * #324. A workflow parameter's value arrives in the request's `parameters`,
+ * as `{ "<step>": { "input": <value> } }`, which is where the analysis keeps
+ * it; Galaxy is sent it bare under `inputs`.
+ */
+function aWorkflowParameter(id: number, label: string | null, state: Record<string, unknown>): WorkflowStepExport {
+  return dataInputStep(id, label, { type: 'parameter_input', tool_state: JSON.stringify(state) })
+}
+
+const withParameters = definitionWithSteps({
+  0: dataInputStep(0, 'Reads'),
+  1: aWorkflowParameter(1, 'Threshold', { parameter_type: 'integer', optional: false }),
+  2: aWorkflowParameter(2, 'Mode', { parameter_type: 'text', optional: false, default: 'fast' }),
+  3: aWorkflowParameter(3, 'Note', { parameter_type: 'text', optional: true }),
+  4: toolStep(4, 'cat1', '1.0.0'),
+})
+
+describe('workflowParameterInputsOf', () => {
+  const valuesOf = (definition: unknown, parameters: Record<string, unknown> | undefined) => workflowParameterInputsOf(definition, parameters).values
+
+  it('names every workflow parameter step, given a value or not', () => {
+    expect(workflowParameterInputsOf(withParameters, {}).steps).toEqual(['1', '2', '3'])
+  })
+
+  it('takes each workflow parameter\'s value out of the parameters, by step', () => {
+    expect(valuesOf(withParameters, {
+      1: { input: 5 },
+      2: { input: 'slow' },
+      4: { input: 'a tool step\'s parameter named input' },
+    })).toEqual({ 1: 5, 2: 'slow' })
+  })
+
+  it('takes a false and a 0, which are values', () => {
+    const definition = definitionWithSteps({
+      0: aWorkflowParameter(0, 'Flag', { parameter_type: 'boolean', optional: false }),
+      1: aWorkflowParameter(1, 'Count', { parameter_type: 'integer', optional: false }),
+    })
+
+    expect(valuesOf(definition, { 0: { input: false }, 1: { input: 0 } })).toEqual({ 0: false, 1: 0 })
+  })
+
+  it('takes nothing that is no value: absent, empty, null, or not a scalar', () => {
+    expect(valuesOf(withParameters, {
+      1: { input: '' },
+      2: { input: null },
+      3: { input: { nested: true } },
+    })).toEqual({})
+    expect(valuesOf(withParameters, undefined)).toEqual({})
+  })
+
+  it('takes nothing from a definition it cannot read', () => {
+    expect(valuesOf(null, { 1: { input: 5 } })).toEqual({})
+  })
+})
+
+describe('workflowParameterMismatchReason', () => {
+  it('names a required workflow parameter with no default that was given no value', () => {
+    expect(workflowParameterMismatchReason(withParameters, {})).toBe('No value was provided for the workflow parameter "Threshold"')
+    expect(workflowParameterMismatchReason(withParameters, { 1: { input: '' } })).toBe('No value was provided for the workflow parameter "Threshold"')
+  })
+
+  // The rule the description opens a field on (`workflowParameterDefaultOf`):
+  // a default that is not a scalar is no value Galaxy can run on.
+  it('names one whose saved default is not a value, as if it had none', () => {
+    const definition = definitionWithSteps({
+      0: aWorkflowParameter(0, 'Threshold', { parameter_type: 'integer', optional: false, default: [] }),
+    })
+
+    expect(workflowParameterMismatchReason(definition, {})).toBe('No value was provided for the workflow parameter "Threshold"')
+  })
+
+  it('names every one, and an unlabelled one by its step', () => {
+    const definition = definitionWithSteps({
+      0: aWorkflowParameter(0, 'Threshold', { parameter_type: 'integer', optional: false }),
+      1: aWorkflowParameter(1, null, { parameter_type: 'text', optional: false }),
+    })
+
+    expect(workflowParameterMismatchReason(definition, {})).toBe('No value was provided for the workflow parameters "Threshold", at step 1')
+  })
+
+  it('accepts one given a value, one with a default, and an optional one left empty', () => {
+    expect(workflowParameterMismatchReason(withParameters, { 1: { input: 0 } })).toBeNull()
+  })
+
+  it('refuses nothing for a definition it cannot read', () => {
+    expect(workflowParameterMismatchReason(null, {})).toBeNull()
+  })
+})
+
+describe('requireDatamapDeclaresInputs', () => {
+  it('refuses, with both reasons in one sentence, a start missing a dataset and a workflow parameter', async () => {
+    const exit = await Effect.runPromiseExit(requireDatamapDeclaresInputs(withParameters, {}, {}))
+
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(JSON.stringify(exit)).toContain('No dataset was provided for the input \\"Reads\\"; no value was provided for the workflow parameter \\"Threshold\\"')
+  })
+
+  it('lets through a start that gives every required one', async () => {
+    const exit = await Effect.runPromiseExit(requireDatamapDeclaresInputs(withParameters, { 0: {} }, { 1: { input: 5 } }))
+
+    expect(Exit.isSuccess(exit)).toBe(true)
   })
 })

@@ -112,9 +112,31 @@ describe('workflowDescriptionEffect', () => {
       // the revision was saved with live
       tool_inputs: { n: '3' },
     })
-    expect(description.inputs).toEqual({ 0: { label: 'Input FASTQ', value: '', uuid: 'uuid-0' } })
+    expect(description.inputs).toEqual({ 0: { label: 'Input FASTQ', value: '', uuid: 'uuid-0', optional: false } })
+    expect(description.workflowParameters).toEqual({})
     expect(Object.keys(description.tools)).toEqual([`${FOO}@1.2.3+galaxy0`])
     expect(description.unavailable).toEqual([])
+  })
+
+  // #324: a workflow parameter is described apart from the inputs, so a
+  // start form offers a field for its value rather than a dataset picker.
+  it('describes a workflow parameter apart from the dataset inputs', async () => {
+    const withParameter = {
+      ...workflowDefinition({
+        0: dataInputStep(0, 'Input FASTQ'),
+        1: dataInputStep(1, 'Threshold', { type: 'parameter_input', tool_state: '{"parameter_type": "integer", "optional": false, "default": 3}' }),
+      }),
+      uuid: REVISION_UUID,
+    }
+    const galaxy = galaxyServingTools()
+    const { effect } = describing(databaseHolding(aVersion({ definition: withParameter })), galaxy)
+
+    const description = await Effect.runPromise(effect)
+
+    expect(Object.keys(description.inputs)).toEqual(['0'])
+    expect(description.workflowParameters).toEqual({
+      1: { label: 'Threshold', uuid: 'uuid-1', type: 'integer', optional: false, default: 3, restrictions: null },
+    })
   })
 
   it('keeps both connections of an input fed by two upstream outputs', async () => {

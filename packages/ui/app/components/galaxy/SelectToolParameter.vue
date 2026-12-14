@@ -3,6 +3,7 @@ import type {
   GalaxyMultipleSelectToolParameter,
   GalaxySingleSelectToolParameter,
 } from 'blendtype'
+import type { ParameterFieldProps } from '../../types/parameterField'
 import { computed, selectOptionLabels, selectOptions } from '#imports'
 
 /**
@@ -19,17 +20,24 @@ import { computed, selectOptionLabels, selectOptions } from '#imports'
  * be single-valued.
  */
 export interface GalaxyMultipleSelectToolParameterProps
-  extends GalaxyMultipleSelectToolParameter {
+  extends GalaxyMultipleSelectToolParameter, ParameterFieldProps {
   modelValue: string[]
   disabled?: boolean
   variant?: 'form' | 'display'
+  clear?: boolean
 }
 
 export interface GalaxySingleSelectToolParameterProps
-  extends GalaxySingleSelectToolParameter {
+  extends GalaxySingleSelectToolParameter, ParameterFieldProps {
   modelValue: string
   disabled?: boolean
   variant?: 'form' | 'display'
+  /**
+   * Offer to take the value back to none, which the menu then writes as
+   * `null`. Off for a tool parameter, whose form Galaxy fills in; on for an
+   * optional Workflow parameter, whose options are only its restrictions.
+   */
+  clear?: boolean
 }
 export type GalaxySelectToolParameterProps
   = | GalaxySingleSelectToolParameterProps
@@ -40,6 +48,7 @@ const props = withDefaults(defineProps<GalaxySelectToolParameterProps>(), {
   optional: false,
   disabled: false,
   variant: 'form',
+  clear: false,
 })
 
 const emit = defineEmits(['update:modelValue'])
@@ -79,8 +88,11 @@ const selectedOptionLabels = computed(() => selectOptionLabels(props, toValue(mo
       class="w-full mx-2"
     >
       <UFormField
+        :name="fieldName"
         :help
         :label
+        :required
+        :hint
       >
         <USelectMenu
           v-model="model"
@@ -89,6 +101,7 @@ const selectedOptionLabels = computed(() => selectOptionLabels(props, toValue(mo
           value-key="value"
           :multiple
           :disabled
+          :clear
           class="my-3 w-full"
         />
       </UFormField>

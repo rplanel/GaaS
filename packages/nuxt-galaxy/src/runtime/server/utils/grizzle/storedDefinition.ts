@@ -1,5 +1,5 @@
 import type { GalaxyWorkflowExport, WorkflowStepConnections, WorkflowStepExport, WorkflowStepType, WorkflowSubworkflowExport, WorkflowToolParameters } from 'blendtype'
-import { inputStepLabel, isInputStep } from '../../../shared/stepLabel'
+import { inputStepIsOptional, inputStepLabel, isDatasetInputStep, isInputStep } from '../../../shared/stepLabel'
 
 /**
  * One step of a revision, as this application describes it (#88).
@@ -123,6 +123,12 @@ export interface DescribedWorkflowInput {
   /** Always empty, as Galaxy's own reading of it is. It is the reader who supplies a value. */
   readonly value: string
   readonly uuid: string
+  /**
+   * Whether the workflow runs without a dataset for it (#325), so that the
+   * form can leave it empty and the server, which reads the same flag, does
+   * not refuse the start.
+   */
+  readonly optional: boolean
 }
 
 /**
@@ -300,10 +306,13 @@ export function describedStepsOf(definition: Pick<GalaxyWorkflowExport, 'steps'>
 }
 
 /**
- * The inputs the revision declares, derived exactly as Galaxy derives them
- * for `GET /api/workflows/{id}`: its input steps, keyed by `order_index`,
+ * The inputs the revision declares, derived as Galaxy derives them for
+ * `GET /api/workflows/{id}`: its input steps, keyed by `order_index`,
  * labelled by the author's own label, else by the `name` in the step's saved
- * state, else by what the type is called.
+ * state, else by what the type is called — but only those that take a
+ * dataset. Galaxy lists `parameter_input` steps there too; a start form that
+ * asked for a dataset for one could never be satisfied (#324), so they are
+ * described apart, by `describedWorkflowParametersOf`.
  *
  * Re-derived here rather than read from the live payload because the stored
  * definition is now the source (#88) and it carries no `inputs` list — the
@@ -316,14 +325,114 @@ export function describedStepsOf(definition: Pick<GalaxyWorkflowExport, 'steps'>
 export function describedInputsOf(steps: Record<string, DescribedStep>): Record<string, DescribedWorkflowInput> {
   const inputs: Record<string, DescribedWorkflowInput> = {}
   for (const step of Object.values(steps)) {
-    if (!isInputStep(step)) {
+    if (!isDatasetInputStep(step)) {
       continue
     }
     inputs[String(step.id)] = {
       label: inputStepLabel(step),
       value: '',
       uuid: step.uuid,
+      optional: inputStepIsOptional(step),
     }
   }
   return inputs
+}
+
+/**
+ * The types Galaxy 26.1 lets a workflow parameter take
+ * (`INPUT_PARAMETER_TYPES`, `lib/galaxy/workflow/modules.py`). Anything else
+ * in a saved state is read as `text`, the type Galaxy gives a step it has
+ * none for.
+ */
+const WORKFLOW_PARAMETER_TYPES = ['text', 'integer', 'float', 'boolean', 'color', 'directory_uri'] as const
+
+export type WorkflowParameterType = typeof WORKFLOW_PARAMETER_TYPES[number]
+
+/** A value an author can save as a workflow parameter's default. */
+export type WorkflowParameterDefault = string | number | boolean
+
+/** One of the values a text workflow parameter is restricted to. */
+export interface WorkflowParameterOption {
+  readonly value: string
+  readonly label: string
+}
+
+/**
+ * One **Workflow parameter**: a value the workflow asks for when an analysis
+ * is started, declared as a `parameter_input` step (#324). A start form
+ * offers a field for it built from this; what the reader enters is sent as
+ * the step's value.
+ */
+export interface DescribedWorkflowParameter {
+  readonly label: string
+  readonly uuid: string
+  readonly type: WorkflowParameterType
+  /** Whether the workflow runs with no value for it. */
+  readonly optional: boolean
+  /** The value its author saved, or `null` when they saved none. */
+  readonly default: WorkflowParameterDefault | null
+  /**
+   * The values a text parameter is restricted to, or `null` for one that
+   * takes any. Galaxy reads restrictions on a text parameter only.
+   */
+  readonly restrictions: readonly WorkflowParameterOption[] | null
+}
+
+function workflowParameterTypeOf(state: Readonly<Record<string, unknown>>): WorkflowParameterType {
+  const declared = state.parameter_type
+  return (WORKFLOW_PARAMETER_TYPES as readonly unknown[]).includes(declared) ? declared as WorkflowParameterType : 'text'
+}
+
+/**
+ * The default a Workflow parameter's author saved, or `null` for none: only a
+ * scalar is a value Galaxy can run on. Shared with the start endpoint's
+ * refusal, so what the form opens a field on and what the server lets be
+ * left empty are one rule.
+ */
+export function workflowParameterDefaultOf(state: Readonly<Record<string, unknown>>): WorkflowParameterDefault | null {
+  const saved = state.default
+  return typeof saved === 'string' || typeof saved === 'number' || typeof saved === 'boolean' ? saved : null
+}
+
+/**
+ * The options a list of restrictions offers, read as Galaxy's
+ * `_parameter_def_list_to_options` reads them: an item is a bare value, its
+ * own label, or an object with a `value` and maybe a `label`.
+ */
+function workflowParameterOptionsOf(listed: unknown): WorkflowParameterOption[] | null {
+  if (!Array.isArray(listed) || listed.length === 0) {
+    return null
+  }
+  return listed.flatMap((item): WorkflowParameterOption[] => {
+    if (item !== null && typeof item === 'object' && 'value' in item) {
+      const value = String((item as { value: unknown }).value)
+      const label = (item as { label?: unknown }).label
+      return [{ value, label: label === undefined ? value : String(label) }]
+    }
+    return item === null || item === undefined ? [] : [{ value: String(item), label: String(item) }]
+  })
+}
+
+/**
+ * The workflow parameters the revision declares, keyed by `order_index` as
+ * the inputs are, named as Galaxy names an input step.
+ */
+export function describedWorkflowParametersOf(steps: Record<string, DescribedStep>): Record<string, DescribedWorkflowParameter> {
+  const parameters: Record<string, DescribedWorkflowParameter> = {}
+  for (const step of Object.values(steps)) {
+    if (!isInputStep(step) || step.type !== 'parameter_input') {
+      continue
+    }
+    const state = step.tool_inputs
+    const type = workflowParameterTypeOf(state)
+    parameters[String(step.id)] = {
+      label: inputStepLabel(step),
+      uuid: step.uuid,
+      type,
+      optional: inputStepIsOptional(step),
+      default: workflowParameterDefaultOf(state),
+      restrictions: type === 'text' ? workflowParameterOptionsOf(state.restrictions) : null,
+    }
+  }
+  return parameters
 }

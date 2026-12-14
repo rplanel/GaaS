@@ -64,7 +64,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'Server: Retiring a Version'
   },
   'check-datamap': {
-    text: 'It compares the datamap with the inputs the workflow declares. A required input with no dataset, or a dataset for a step that takes none, is refused with 400 and a sentence naming the input.',
+    text: 'It compares the datamap with the inputs the workflow declares. A required input with no dataset, or a dataset for a step that takes none, is refused with 400 and a sentence naming the input. So is a Workflow parameter that is not optional and has no default, left with no value.',
     ...SERVER_CHECKS
   },
   'create-history': {

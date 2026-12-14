@@ -621,8 +621,16 @@ describe('what the endpoint says that the live payload cannot', () => {
     // with, because the export carries no `inputs` list of its own. Agreeing
     // is the measured fact and not a guarantee: this recording is of the
     // *latest* revision, which is the one Galaxy's own list describes.
-    const { workflowInputs } = await descriptionThroughComposable(ccqtl)
-    expect(workflowInputs.value).toEqual(ccqtl.live.inputs)
+    //
+    // Galaxy lists a `parameter_input` step among them; the description
+    // splits those out as workflow parameters (#324), so it is the two
+    // together, in Galaxy's three fields, that are Galaxy's list.
+    const { workflowInputs, workflowParameters } = await descriptionThroughComposable(ccqtl)
+    const asGalaxyLists = Object.fromEntries([
+      ...Object.entries(workflowInputs.value).map(([step, { label, value, uuid }]) => [step, { label, value, uuid }]),
+      ...Object.entries(workflowParameters.value).map(([step, { label, uuid }]) => [step, { label, value: '', uuid }]),
+    ])
+    expect(asGalaxyLists).toEqual(ccqtl.live.inputs)
   })
 })
 
