@@ -10,7 +10,8 @@
  * never follows them; this checks each against the pages it wrote.
  *
  * It also checks the output's layout, the URL a page starts at when GitLab
- * Pages adds a slash, and the overview's links to the package pages.
+ * Pages adds a slash, the overview's links to the package pages, and that
+ * every absolute link names a public host.
  */
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -165,6 +166,58 @@ describe('the overview\'s Packages section', () => {
   it('links only pages of this site', () => {
     assert.deepEqual(links.filter(href => !href.startsWith('/')), [])
   })
+})
+
+describe('every absolute link names a public host', () => {
+  // The overview once linked https://github/rplanel/GaaS (#321). The crawler
+  // never follows an external link, so generate wrote it without complaint.
+  // A host needs a dot and a top-level domain in letters: no bare name, no
+  // IP address, no localhost or other reserved name, which on the published
+  // site would send a reader to their own machine.
+  const RESERVED = new Set(['localhost', 'local', 'test', 'invalid', 'example', 'internal'])
+
+  function publicHost(href: string): string | undefined {
+    if (!URL.canParse(href))
+      return 'not a URL'
+    const url = new URL(href)
+    const labels = url.hostname.split('.')
+    const top = labels.at(-1)!
+    if (labels.length < 2 || labels.includes(''))
+      return `host "${url.hostname}" has no dot`
+    if (!/^[a-z]{2,}$/i.test(top))
+      return `host "${url.hostname}" does not end in a top-level domain`
+    if (RESERVED.has(top.toLowerCase()))
+      return `host "${url.hostname}" is reserved, not public`
+    return undefined
+  }
+
+  it('reads the hosts it should refuse', () => {
+    assert.equal(publicHost('https://github.com/rplanel/GaaS'), undefined)
+    assert.match(publicHost('https://github/rplanel/GaaS')!, /no dot/)
+    assert.match(publicHost('http://localhost:3000')!, /no dot/)
+    assert.match(publicHost('http://127.0.0.1:54323')!, /top-level domain/)
+    assert.match(publicHost('http://[::1]:3000')!, /no dot/)
+    assert.match(publicHost('https://app.localhost')!, /reserved/)
+    assert.match(publicHost('https://')!, /not a URL/)
+  })
+
+  const routes = prerenderedRoutes()
+
+  it('finds absolute links on the pages generate wrote', () => {
+    const count = routes.reduce((sum, route) => sum + (pageHtml(route).match(/\s(?:href|src)="https?:/g)?.length ?? 0), 0)
+    assert.ok(count > 0, 'some href or src starting with http(s):')
+  })
+
+  for (const route of routes) {
+    it(route, () => {
+      const html = pageHtml(route)
+      const refused = [...html.matchAll(/\s(href|src)="(https?:[^"]*)"/g)].flatMap(([, attribute, link]) => {
+        const why = publicHost(link!.replaceAll('&amp;', '&'))
+        return why === undefined ? [] : [`${attribute}="${link}": ${why}`]
+      })
+      assert.deepEqual(refused, [], `${route} links a host that is not public`)
+    })
+  }
 })
 
 describe('the sync contract links back', () => {
