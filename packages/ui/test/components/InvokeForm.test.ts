@@ -1304,11 +1304,19 @@ describe('a workflow parameter', () => {
       3: aWorkflowParameter({ type: 'boolean', optional: true, label: 'Verbose', uuid: 'parameter-uuid-3' }),
       4: aWorkflowParameter({ type: 'text', optional: true, label: 'Comment', uuid: 'parameter-uuid-4' }),
       5: aWorkflowParameter({ type: 'integer', label: 'Seed', uuid: 'parameter-uuid-5' }),
+      // R12: a restricted one is a select, which says it on its own field
+      6: aWorkflowParameter({
+        type: 'text',
+        optional: true,
+        label: 'Genome',
+        uuid: 'parameter-uuid-6',
+        restrictions: [{ value: 'hg38', label: 'Human' }],
+      }),
     }
     const form = await mountForm()
     await parameterWidget(form, '5', 'GalaxyIntegerToolParameter')
 
-    for (const stepId of ['1', '2', '3', '4']) {
+    for (const stepId of ['1', '2', '3', '4', '6']) {
       expect(parameterField(form, stepId).text(), `step ${stepId}`).toContain('Optional')
     }
     // said once, though the text widget could say it too

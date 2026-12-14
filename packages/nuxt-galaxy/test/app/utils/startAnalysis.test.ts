@@ -138,6 +138,16 @@ describe('startAnalysisSchema: workflow parameters', () => {
     expect(parse({ 1: '' }, { 1: withDefault }).success).toBe(false)
   })
 
+  // R11 of !326: a copied analysis can hold any value, since the server
+  // stores `parameters` unchecked; one Galaxy cannot take is refused on its
+  // field, not sent for the server to drop as no value.
+  it('refuses a value that is not a string, a number or a boolean, on its own field', () => {
+    const parsed = parse({ 1: ['hg38'] }, { 1: requiredParameter })
+
+    expect(parsed.success).toBe(false)
+    expect(parsed.error?.issues.map(issue => issue.path.join('.'))).toEqual(['workflowParameters.1'])
+  })
+
   it('sends nothing for a step the workflow does not declare as a workflow parameter', () => {
     const parsed = parse({ 1: 5, 9: 'stale' }, { 1: requiredParameter })
 
