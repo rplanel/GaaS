@@ -51,10 +51,10 @@ const _noMisspelling: GalaxyToolInputComponentMap = { slect: {} }
  * object it returns and not off the type it `satisfies` — so they are the
  * literal's own keys, whatever annotation it does or does not carry.
  *
- * This pins what the function returns, not the ref the composable reads
- * it into: that map-in-use half is pinned at runtime by
+ * This pins what the function returns, not what each caller does with it:
+ * that map-in-use half is pinned at runtime by
  * `test/composables/useGalaxyToolInputComponent.test.ts`, which hands the
- * composable a recorded `data_collection` parameter unfiltered and expects
+ * lookup a recorded `data_collection` parameter unfiltered and expects
  * no component (!236 R8).
  */
 type MappedKeys = keyof ReturnType<typeof galaxyToolInputComponents>

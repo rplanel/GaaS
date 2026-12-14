@@ -63,15 +63,16 @@ export type GalaxyToolInputComponentMap = Partial<
  * fails in the test-d rather than nowhere.
  *
  * A function, and not a module-scope `const`, because the import cycle is
- * real: `RepeatToolParameter` and `SectionToolParameter` render their
- * children through this map, so they import this module, which imports
- * them back from `#components`. A `const` would read those bindings while
- * `#components` is still mid-initialization, where they answer
- * `undefined` — a repeat's or a section's children then render as
- * nothing, and `RepeatToolParameter.test.ts` and
- * `SectionToolParameter.test.ts` fail while every leaf widget's test
- * still passes. The lookup below calls this on every read, so the map is
- * built when it is read, after the cycle has settled.
+ * real: `ParameterGroupChildren` renders every level's children through
+ * this map and `Conditional` resolves its test parameter with it, so both
+ * import this module, which imports them back from `#components`. A
+ * `const` would read those bindings while `#components` is still
+ * mid-initialization, where they answer `undefined` — a group's children
+ * then render as nothing, and every test that renders through the lookup
+ * (`ParameterGroupChildren.test.ts`, `Conditional.test.ts`,
+ * `Step.test.ts`, `InvokeForm.test.ts`) fails while every leaf widget's
+ * test still passes. The lookup below calls this on every read, so the map
+ * is built when it is read, after the cycle has settled.
  *
  * `section` and `repeat` are not widgets: both are containers that render
  * their own children through this same map, which is how a parameter at
