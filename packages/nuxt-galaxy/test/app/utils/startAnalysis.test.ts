@@ -96,6 +96,61 @@ describe('startAnalysisSchema', () => {
   })
 })
 
+// #324. A Workflow parameter is a value the reader types, kept in the form
+// beside the datasets so its field can be refused as theirs are, and sent in
+// the request's `parameters` as `{ "<step>": { "input": <value> } }`.
+describe('startAnalysisSchema: workflow parameters', () => {
+  const requiredParameter = { optional: false, default: null } as const
+  const optionalParameter = { optional: true, default: null } as const
+  const withDefault = { optional: false, default: 10 } as const
+
+  function parse(workflowParameters: Record<string, unknown>, declared: Parameters<typeof startAnalysisSchema>[1]) {
+    return startAnalysisSchema({}, declared).safeParse({ analysisName: 'x', inputs: {}, workflowParameters })
+  }
+
+  it('sends each value under its step as Galaxy\'s `{ input }`', () => {
+    const parsed = parse({ 1: 5, 2: 'GRCh38', 3: false }, { 1: requiredParameter, 2: requiredParameter, 3: requiredParameter })
+
+    expect(parsed.success && parsed.data.workflowParameters).toEqual({ 1: { input: 5 }, 2: { input: 'GRCh38' }, 3: { input: false } })
+  })
+
+  it.each([
+    ['never typed', undefined],
+    ['cleared', ''],
+    ['emptied by a number box', null],
+  ])('refuses a required one %s, on its own field', (_, value) => {
+    const parsed = parse({ 1: value }, { 1: requiredParameter })
+
+    expect(parsed.success).toBe(false)
+    expect(parsed.error?.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message })))
+      .toEqual([{ path: 'workflowParameters.1', message: 'Required' }])
+  })
+
+  it('leaves out an optional one left empty, and one with a default, so Galaxy takes the default', () => {
+    const parsed = parse({ 1: '', 2: undefined }, { 1: optionalParameter, 2: withDefault })
+
+    expect(parsed.success && parsed.data.workflowParameters).toEqual({})
+  })
+
+  it('sends nothing for a step the workflow does not declare as a workflow parameter', () => {
+    const parsed = parse({ 1: 5, 9: 'stale' }, { 1: requiredParameter })
+
+    expect(parsed.success && parsed.data.workflowParameters).toEqual({ 1: { input: 5 } })
+  })
+
+  it('refuses a form that holds no workflow parameters for a workflow that requires one', () => {
+    const parsed = startAnalysisSchema({}, { 1: requiredParameter }).safeParse({ analysisName: 'x', inputs: {} })
+
+    expect(parsed.success).toBe(false)
+  })
+
+  it('accepts a form with no workflow parameters for a workflow that declares none', () => {
+    const parsed = startAnalysisSchema({}).safeParse({ analysisName: 'x', inputs: {} })
+
+    expect(parsed.success && parsed.data.workflowParameters).toEqual({})
+  })
+})
+
 describe('startAnalysisRefused', () => {
   /** A workflow nothing stops: every tool installed, every input fed, its description read. */
   const runnable = {

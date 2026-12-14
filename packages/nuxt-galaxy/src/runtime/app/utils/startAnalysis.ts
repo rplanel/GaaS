@@ -36,6 +36,22 @@ export interface StartAnalysisInput {
   readonly optional: boolean
 }
 
+/** What the schema needs to know of one Workflow parameter the workflow declares (#324). */
+export interface StartAnalysisWorkflowParameter {
+  /** Whether the workflow runs without a value for it. */
+  readonly optional: boolean
+  /** The value the workflow saved for it, which Galaxy runs on when none is sent. */
+  readonly default: string | number | boolean | null
+}
+
+/** A value a Workflow parameter's field can hold: what its widget writes back. */
+export type StartAnalysisWorkflowParameterValue = string | number | boolean | null | undefined
+
+/** A field left with no value: never typed, cleared, or a number box emptied. */
+function isEmptyValue(value: StartAnalysisWorkflowParameterValue): value is '' | null | undefined {
+  return value === undefined || value === null || value === ''
+}
+
 /**
  * What a form starting an analysis may send, as a schema a UI validates its
  * state against (#163). It was the invoke form's own until #163 moved it here,
@@ -51,10 +67,21 @@ export interface StartAnalysisInput {
  * out of the datamap (#325): the server accepts a datamap without it, and an
  * entry of `null` is not a dataset it could upload.
  *
+ * `workflowParameters` is the description's own `workflowParameters` (#324).
+ * Each one's value is a field of the form, keyed by step, so a required one
+ * left empty is refused on its own field as a dataset input is. One that is
+ * not optional and has no default is required: the server refuses it too.
+ * The output is what the request's `parameters` carries for them, each value
+ * under its step as `{ input: <value> }`, to merge with the steps' tool
+ * parameters. An empty one is left out, so Galaxy runs it on its default.
+ *
  * `Dataset` is whatever the UI's picker writes back for an input, typically
  * the uploaded dataset's row; the server reads its `storage_object_id`.
  */
-export function startAnalysisSchema<Dataset = unknown>(inputs: Readonly<Record<string, StartAnalysisInput>>) {
+export function startAnalysisSchema<Dataset = unknown>(
+  inputs: Readonly<Record<string, StartAnalysisInput>>,
+  workflowParameters: Readonly<Record<string, StartAnalysisWorkflowParameter>> = {},
+) {
   return z.object({
     analysisName: analysisNameSchema,
     inputs: z.object(
@@ -74,6 +101,23 @@ export function startAnalysisSchema<Dataset = unknown>(inputs: Readonly<Record<s
     ).transform(datamap => Object.fromEntries(
       Object.entries(datamap).filter(([, selection]) => selection !== undefined),
     ) as Record<string, Dataset>),
+    workflowParameters: z.object(
+      Object.fromEntries(
+        Object.entries(workflowParameters).map(([stepId, parameter]) => {
+          const scalar = z.custom<StartAnalysisWorkflowParameterValue>(
+            value => value === undefined || value === null || ['string', 'number', 'boolean'].includes(typeof value),
+          )
+          const required = !parameter.optional && parameter.default === null
+          return [stepId, required ? scalar.refine(value => !isEmptyValue(value), REQUIRED) : scalar]
+        }),
+      ),
+    // `prefault`, not `default`: zod 4 hands a `default` back unparsed, so a
+    // form that never held the record would get past a required one.
+    ).prefault({}).transform(values => Object.fromEntries(
+      Object.entries(values)
+        .filter((entry): entry is [string, string | number | boolean] => !isEmptyValue(entry[1]))
+        .map(([stepId, value]) => [stepId, { input: value }]),
+    ) as Record<string, { input: string | number | boolean }>),
   })
 }
 
