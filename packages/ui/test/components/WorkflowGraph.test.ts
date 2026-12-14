@@ -57,14 +57,14 @@ vi.mock('../../app/composables/useDefinedBreakpoints', () => ({
  * Sized, because Vue Flow measures its container: a canvas of no size lays
  * out all the same, but nothing is gained by pretending otherwise.
  */
-async function mountIn(component: unknown, props: Record<string, unknown>) {
+async function mountIn(component: unknown, props: Record<string, unknown>, options?: { attachTo?: Element }) {
   return mountSuspended(defineComponent({
     setup: () => () => h(UApp, () => h(
       'div',
       { style: 'width: 1200px; height: 800px' },
       [h(component as never, props)],
     )),
-  }))
+  }), options)
 }
 
 /**
@@ -916,7 +916,7 @@ describe('galaxyWorkflowGraph, naming a connection', () => {
 })
 
 describe('galaxyWorkflowGraph, what a reader can and cannot do to a step (#332)', () => {
-  /** An input feeding a tool: the one step that may take an anchor on its input side, and the one that may not. */
+  /** An input feeding a tool: the tool may take an anchor on its input side, and the input may not. */
   const chain = {
     0: aStep(0, { type: 'data_input', tool_id: null, tool_version: null }),
     1: aStep(1, { input_connections: { input: { id: 0, output_name: 'output' } } }),
@@ -1088,7 +1088,9 @@ describe('galaxyWorkflowGraphView, its header and its slideover (#332)', () => {
     // canvas; whatever closes that panel takes this test over.
     isSmallDesktopOrMobile.value = true
     const steps = describedSteps(FIXTURES.subworkflowNested)
-    const wrapper = await mountIn(GraphView, { steps })
+    // Attached, so the canvas and the dialog it portals to the body are in
+    // one document, as the rule for dialogs in packages/ui/AGENTS.md asks.
+    const wrapper = await mountIn(GraphView, { steps }, { attachTo: document.body })
     mounted = wrapper
 
     await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
