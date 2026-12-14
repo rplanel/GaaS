@@ -40,6 +40,7 @@ To start a Nuxt 4 application on the UI layer:
 pnpm create nuxt my-gaas-app
 cd my-gaas-app
 pnpm add @gaas/ui@beta @nuxtjs/supabase tailwindcss better-sqlite3
+rm app/app.vue   # the starter's page would hide the layer's
 ```
 
 ```ts
@@ -47,6 +48,14 @@ pnpm add @gaas/ui@beta @nuxtjs/supabase tailwindcss better-sqlite3
 export default defineNuxtConfig({
   extends: ['@gaas/ui'],
 })
+```
+
+```css
+/* app/assets/css/main.css */
+@import 'tailwindcss';
+@import '@nuxt/ui';
+
+@source "../../../node_modules/@gaas/ui";
 ```
 
 The application also needs a Supabase project, a Postgres connection string and a Galaxy account with its API key. The [installation guide](https://gaas-27bbb8.pages.pasteur.fr/get-started/installation) and the [Supabase setup](https://gaas-27bbb8.pages.pasteur.fr/get-started/supabase-setup) cover each step. To build your own interface, install `nuxt-galaxy` without the UI layer. To call Galaxy from any TypeScript code, use `blendtype`.

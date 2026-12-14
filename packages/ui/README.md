@@ -17,6 +17,7 @@ In a Nuxt 4 app:
 
 ```bash
 pnpm add @gaas/ui@beta @nuxtjs/supabase tailwindcss better-sqlite3
+rm app/app.vue   # the starter's page would hide the layer's
 ```
 
 ```ts
