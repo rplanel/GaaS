@@ -2,7 +2,9 @@
 
 The GaaS documentation site, built with [Docus](https://docus.dev) on Nuxt Content. It is published at <https://gaas-27bbb8.pages.pasteur.fr>.
 
-The pages are the Markdown files under `content/`, and their images and other static files are in `public/`. Nothing else in this directory reaches the site. `adr/`, `agents/`, `design/`, `research/` and `LOGGING-SPEC.md` are repository documentation.
+The pages are the Markdown files under `content/`, and their images and other static files are in `public/`. `app/` holds the site's own code over Docus: the components that pages render (the Life of an analysis chart), the app config that sets the header and logo, and the error page. `scripts/` and `test/` check the site.
+
+`adr/`, `agents/`, `design/`, `research/`, `superpowers/`, `LOGGING-SPEC.md` and `workflow-graph-design.md` are repository documentation and never reach the site.
 
 ## Commands
 
