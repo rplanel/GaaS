@@ -26,8 +26,8 @@ const props = withDefaults(defineProps<GalaxyConditionalParameterProps>(), {
 const emit = defineEmits<{ 'update:modelValue': [value: WorkflowConditionalParametersValue] }>()
 const variant = toRef(() => props.variant)
 const { hint } = useGalaxyHint(
-  props.test_param.help,
-  props.test_param.argument,
+  toRef(() => props.test_param.help),
+  toRef(() => props.test_param.argument),
 )
 
 /**

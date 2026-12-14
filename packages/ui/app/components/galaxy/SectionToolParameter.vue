@@ -33,7 +33,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: WorkflowConditionalParam
  */
 const saved = computed(() => parameterGroupValue(props.modelValue))
 
-const { hint } = useGalaxyHint(props.help)
+const { hint } = useGalaxyHint(toRef(() => props.help))
 </script>
 
 <template>

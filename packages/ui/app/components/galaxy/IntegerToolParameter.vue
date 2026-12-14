@@ -34,7 +34,7 @@ const props = withDefaults(defineProps<GalaxyIntegerToolParameterProps>(), {
   optional: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: number | undefined] }>()
-const { hint: help } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(toRef(() => props.help), toRef(() => props.argument))
 
 /**
  * What the box holds: the number of the saved value when it has one, and

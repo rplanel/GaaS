@@ -42,7 +42,7 @@ function setInstance(position: number, instance: WorkflowConditionalParametersVa
   emit('update:modelValue', repeatWithInstance(props.modelValue, position, instance))
 }
 
-const { hint } = useGalaxyHint(props.help)
+const { hint } = useGalaxyHint(toRef(() => props.help))
 </script>
 
 <template>

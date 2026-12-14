@@ -43,7 +43,7 @@ const proxyValue = computed({
     emit('update:modelValue', booleanParameterSpelling(val))
   },
 })
-const { hint: help } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(toRef(() => props.help), toRef(() => props.argument))
 </script>
 
 <template>
