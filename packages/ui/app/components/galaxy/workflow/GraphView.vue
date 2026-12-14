@@ -67,6 +67,13 @@ const stepCount = computed(() => Object.keys(props.steps).length)
  * genuine resize after such a selection still refits — long after nothing
  * the details could still be delivering, short after nothing the reader
  * will have resized a window.
+ *
+ * Both edges of that approximation are taken knowingly. A window the reader
+ * resizes inside the claim's window is answered with the pan rather than
+ * the fit — they have only just chosen a step, and their zoom outlives that
+ * resize too — and a resize of the details delivered after the claim has
+ * lapsed is answered with the fit, which moves the reader. Each is a
+ * window of half a second against a page that resizes when its reader does.
  */
 const detailsResizing = ref(false)
 const lapseDetailsResizing = useTimeoutFn(() => {

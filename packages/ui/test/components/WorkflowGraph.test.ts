@@ -16,6 +16,7 @@
  * hand-written fixture.
  */
 
+import type { VueFlowStore } from '@vue-flow/core'
 import type { JobState } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { GraphSelection } from '../../app/components/galaxy/workflow/Graph.vue'
@@ -86,6 +87,27 @@ async function mountReactive(steps: Record<string, DescribedStep>, marks?: Recor
  */
 function flowOf(wrapper: { find: (selector: string) => { attributes: (name: string) => string | undefined } }) {
   return useVueFlow(wrapper.find('.vue-flow__node').attributes('aria-describedby')!.replace('vue-flow__node-desc-', ''))
+}
+
+/**
+ * Put a step far outside a stubbed frame, for the pan suite and the
+ * frame-resize suite: the frame is 1000 × 600, and the step sits at
+ * 4000 × 50, 120 wide and 60 tall, so everything of it hangs past the
+ * frame's right edge and none of it below the bottom. The suites select
+ * step 9 there; the re-select test arms step 8 there too, so that a pan
+ * wired to the selection itself — which the frame not moving makes
+ * wrong — would be caught.
+ *
+ * The stubs land on the sources the node wrapper derives from — its
+ * watchers reset a `computedPosition` stub on any change of position,
+ * selection or size — so the caller `await`s a tick after, and what the pan
+ * then reads is already derived.
+ */
+function putStepFarOutside(flow: Pick<VueFlowStore, 'dimensions' | 'findNode'>, stepId: string) {
+  flow.dimensions.value = { width: 1000, height: 600 }
+  const node = flow.findNode(stepId)!
+  node.position = { x: 4000, y: 50 }
+  node.dimensions = { width: 120, height: 60 }
 }
 
 /**
@@ -474,8 +496,9 @@ describe('galaxyWorkflowGraph, asking for its opening fit', () => {
  */
 describe('galaxyWorkflowGraph, panning a selected step into view (#333)', () => {
   /**
-   * The canvas with a selected step, its pane readied and its store's
-   * measurements stubbed to a frame of 1000 × 600.
+   * The canvas with a selected step, its pane readied by hand. The step's
+   * box is stubbed far outside the frame by `putStep9FarOutside`; the
+   * `in frame` test moves it back in.
    */
   async function mountWithSelectedStep() {
     const wrapper = await mountIn(Graph, { steps: describedSteps(FIXTURES.subworkflowNested) })
@@ -489,16 +512,9 @@ describe('galaxyWorkflowGraph, panning a selected step into view (#333)', () => 
 
     await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
     await nextTick()
-    // The frame and the node's own box, stubbed on the sources the node
-    // wrapper derives from — its watchers reset a `computedPosition` stub
-    // on any change of position, selection or size — and flushed, so the
-    // pan reads them already derived.
-    flow.dimensions.value = { width: 1000, height: 600 }
-    const node = flow.findNode('9')!
-    node.position = { x: 4000, y: 50 }
-    node.dimensions = { width: 120, height: 60 }
+    putStepFarOutside(flow, '9')
     await nextTick()
-    return { wrapper, flow, setViewport, fitView, node }
+    return { wrapper, flow, setViewport, fitView, node: flow.findNode('9')! }
   }
 
   it('pans the selected step back into frame, keeping the zoom exactly', async () => {
@@ -1382,18 +1398,11 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     return { wrapper, flow, fitView, setViewport }
   }
 
-  /** Select step 9, a `120 × 60` node far off to the right of a `1000 × 600` frame. */
-  async function selectFarStep(wrapper: { find: (selector: string) => { trigger: (event: string) => Promise<void> } }, flow: { dimensions: { value: { width: number, height: number } }, findNode: (id: string) => { dimensions: { width: number, height: number }, position: { x: number, y: number } } | undefined }) {
+  /** Select step 9, stubbed far outside the frame by `putStepFarOutside`. */
+  async function selectFarStep(wrapper: { find: (selector: string) => { trigger: (event: string) => Promise<void> } }, flow: Pick<VueFlowStore, 'dimensions' | 'findNode'>) {
     await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
     await nextTick()
-    // The position, from which the node wrapper derives the
-    // `computedPosition` the pan reads — its watchers reset that on any
-    // change of position, selection or size, so the stubs below are placed
-    // on the source they derive from and flushed before the test goes on.
-    flow.dimensions.value = { width: 1000, height: 600 }
-    const node = flow.findNode('9')!
-    node.position = { x: 4000, y: 50 }
-    node.dimensions = { width: 120, height: 60 }
+    putStepFarOutside(flow, '9')
     await nextTick()
   }
 
@@ -1411,9 +1420,8 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
 
     // The details' arrival resizes the frame — that resize is the
     // selection's own: the zoom the reader chose survives it, and only the
-    // step is panned into the room that is left, 16 px shy of the edge.
-    // 0 + 4000·1 = 4000 screen px, 120 wide, so the translation moves left
-    // by 3136 of the 1000 px frame; the step was in frame top to bottom.
+    // step is panned into the room that is left, by the same translation
+    // the canvas's own pan test works out.
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
       expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
@@ -1447,6 +1455,8 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     // it is the closing's own resize: a fit would move the reader
     // somewhere they did not ask to go, and nothing is selected to pan.
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+    // Past the frame handler's 150 ms debounce, by which any answer would
+    // have been given.
     await new Promise(resolve => setTimeout(resolve, 250))
     expect(fitView).not.toHaveBeenCalled()
     expect(setViewport).not.toHaveBeenCalled()
@@ -1475,6 +1485,35 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     expect(setViewport).not.toHaveBeenCalled()
   })
 
+  it('moves nothing on selecting another step with the details already open', async () => {
+    const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
+    await selectFarStep(wrapper, flow)
+    deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+    await vi.waitFor(() => {
+      expect(setViewport).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+    setViewport.mockClear()
+
+    // Step 8 armed far outside the frame as well, and given a tick to
+    // have that derived before it is pressed: the view pans only when the
+    // frame moves, so a selection the frame answered nothing to must
+    // leave even an outside step where it is.
+    putStepFarOutside(flow, '8')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="8"]').trigger('click')
+    await nextTick()
+
+    // A step is selected by pressing it, so it was in frame when it was
+    // pressed; the frame has not moved since, because the details are
+    // already open — so there is nothing for a pan to add, and nothing
+    // delivered that an answer could wait behind. Past the debounce and
+    // the claim's lapse alike (150 ms and 400 ms), neither has happened.
+    await new Promise(resolve => setTimeout(resolve, 600))
+    expect(fitView).not.toHaveBeenCalled()
+    expect(setViewport).not.toHaveBeenCalled()
+  })
+
   it('refits on a resize that arrives long after a selection that moved nothing', async () => {
     const { wrapper, fitView } = await mountWithFrame()
     await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
@@ -1486,6 +1525,10 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     // here, standing for one; the claim such a selection puts on the next
     // resize lapses, so the reader's next window change is answered with
     // a fit again.
+    //
+    // Past the claim's 400 ms, with room for the handler's 150 ms debounce
+    // behind it — raise the claim in the component and this test fails,
+    // which is what ties the two numbers together.
     await new Promise(resolve => setTimeout(resolve, 450))
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
