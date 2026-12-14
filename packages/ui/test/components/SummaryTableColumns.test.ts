@@ -56,6 +56,9 @@ import { createNodeDuckDB } from '../nodeDuckDB'
  * `ties_rowid.tsv`: `ties.tsv` with a column of its own named `rowid`
  * (`id * 7 % 10`), which hides DuckDB's `rowid` unless moved aside.
  *
+ * `single_floats.parquet`: 4 rows of `id` (INTEGER) and `score` (FLOAT, 32
+ * bits: 5, 1.5, NaN, NULL).
+ *
  * `values.parquet`: 3 rows of `id` (INTEGER, 1 to 3), `ok` (BOOLEAN: true,
  * false, NULL) and `ratio` (FLOAT, 32 bits: 1.1, 0.3, NULL).
  *
@@ -129,6 +132,7 @@ beforeAll(async () => {
       [signedUrl('times.parquet')]: fixture('times.parquet'),
       [signedUrl('nested.parquet')]: fixture('nested.parquet'),
       [signedUrl('values.parquet')]: fixture('values.parquet'),
+      [signedUrl('single_floats.parquet')]: fixture('single_floats.parquet'),
     }),
   })
 }, 30_000)
@@ -375,6 +379,114 @@ describe('the columns configuration', { timeout: 30_000 }, () => {
     // over widened: 1.1 as 1.100000023841858, 0.3 as 0.30000001192092896.
     expect(seen).toEqual([[1, true, 1.1], [2, false, 0.3], [3, null, null]])
     expect(bodyRows(w)).toEqual([['1', 'true', '1.1'], ['2', 'false', '0.3'], ['3', '', '']])
+  })
+
+  it('draws a floating-point column made categories as DuckDB writes it, as its column summary names it (#318)', async () => {
+    // A Galaxy `float` column, read as DOUBLE: JavaScript would draw 10, 5,
+    // 100000000000000000000, 1e-7 and Infinity.
+    written.set('floats.tsv', 'id\tscore\n1\t10\n2\t5\n3\t1e20\n4\t1e-7\n5\tinf\n6\tnan\n')
+    const seen: unknown[] = []
+    const w = await mountTable({
+      source: { bucket: 'analysis_files', path: 'floats.tsv', layout: { headerRow: 'first', types: ['integer', 'decimal'] } },
+      columns: { score: { kind: 'categories', searchable: true } },
+    }, {
+      'score-cell': ({ row }) => {
+        seen[Number(row.original.id) - 1] = row.original.score
+        return h('span', String(row.original.score ?? ''))
+      },
+    })
+    await untilLoaded(w, '6 rows')
+
+    const drawn = ['10.0', '5.0', '1e+20', '1e-07', 'inf']
+    expect(bodyRows(w).map(cells => cells[1])).toEqual([...drawn, ''])
+    // A cell slot gets that text, and NaN as no value, as the ∅ segment counts it.
+    expect(seen).toEqual([...drawn, null])
+    await vi.waitFor(() => expect(summaryOf(w, 'score').findAll('[data-layer="total"] rect[data-value]').map(rect => rect.attributes('data-value')).sort())
+      .toEqual(drawn.toSorted()), { timeout: 15_000 })
+    // NaN is one empty cell, not a `nan` value.
+    expect(summaryOf(w, 'score').find('[data-layer="total"] rect[data-segment="empty"]').exists()).toBe(true)
+
+    // Picking a segment keeps the rows that draw its text.
+    pickSegment(w, 'score', '5.0')
+    await untilRowCount(w, '1 of 6 rows')
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['5.0'])
+    await clearFiltersButton(w)!.trigger('click')
+    await untilRowCount(w, '6 rows')
+    // Picking ∅ keeps the NaN row.
+    const empty = summaryOf(w, 'score').find('[data-layer="total"] rect[data-segment="empty"]')
+    summaryOf(w, 'score').find('svg').element.dispatchEvent(new MouseEvent('click', {
+      clientX: Number(empty.attributes('x')) + Number(empty.attributes('width')) / 2,
+      bubbles: true,
+    }))
+    await untilRowCount(w, '1 of 6 rows')
+    expect(bodyRows(w).map(cells => cells[0])).toEqual(['6'])
+    await clearFiltersButton(w)!.trigger('click')
+    await untilRowCount(w, '6 rows')
+
+    // The search finds the text a cell draws.
+    await untilSearched(w, '1e+20', '1 of 6 rows')
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['1e+20'])
+    // NaN draws nothing, so is no text to find.
+    await untilSearched(w, 'nan', '0 of 6 rows')
+    await untilSearched(w, '', '6 rows')
+
+    // Sorted by number, not by the text drawn: 1e-07 < 5.0 < 10.0 < 1e+20 < inf, NaN last.
+    await sortBy(w, 'score')
+    await untilIds(w, ['4', '2', '1', '3', '5', '6'])
+  })
+
+  it('draws a 32-bit floating-point column made categories as DuckDB writes it (#318)', async () => {
+    // `single_floats.parquet`: `score` FLOAT, 5, 1.5, NaN and NULL. Read back
+    // as a number, 5 would draw `5` where its summary says `5.0`.
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'single_floats.parquet' }, columns: { score: { kind: 'categories' } } })
+    await untilLoaded(w, '4 rows')
+
+    expect(bodyRows(w).map(cells => cells[1])).toEqual(['5.0', '1.5', '', ''])
+    await vi.waitFor(() => expect(summaryOf(w, 'score').findAll('[data-layer="total"] rect[data-value]').map(rect => rect.attributes('data-value')).sort())
+      .toEqual(['1.5', '5.0']), { timeout: 15_000 })
+  })
+
+  it('goes back to the first row when a kind change redraws the rows, and only then (#318)', async () => {
+    const lines = Array.from({ length: 250 }, (_, i) => `${i + 1}\t${['Thoeris', 'Gabija'][i % 2]}\t${i % 3}`)
+    written.set('scrolled.tsv', `id\tsystem\thits\n${lines.join('\n')}\n`)
+    const source: SummaryTableSource = { bucket: 'analysis_files', path: 'scrolled.tsv', layout: { headerRow: 'first', types: ['integer', 'text', 'decimal'] } }
+    const w = await mountTable({ source })
+    await untilLoaded(w, '250 rows')
+    const root = () => w.find('table').element.closest<HTMLElement>('[data-slot="root"]')!
+    await scrollToRow(w, 240)
+    await vi.waitFor(() => expect(bodyRows(w).map(cells => cells[0])).toContain('240'), { timeout: 15_000 })
+
+    // A text column made categories draws nothing otherwise: the rows and the view stay.
+    await w.setProps({ source, columns: { system: { kind: 'categories' } } })
+    await nextTick()
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(root().scrollTop).toBe(240 * 65)
+    expect(bodyRows(w).map(cells => cells[0])).toContain('240')
+
+    // A floating-point column made categories redraws the rows, from the first.
+    await w.setProps({ source, columns: { system: { kind: 'categories' }, hits: { kind: 'categories' } } })
+    await vi.waitFor(() => expect(root().scrollTop).toBe(0), { timeout: 15_000 })
+    // A browser announces the new position with a scroll event; happy-dom does not.
+    root().dispatchEvent(new Event('scroll'))
+    await vi.waitFor(() => expect(bodyRows(w)[0]).toEqual(['1', 'Thoeris', '0.0']), { timeout: 15_000 })
+  })
+
+  it('redraws a floating-point column\'s cells as its kind changes, without loading the table again (#318)', async () => {
+    written.set('floats.tsv', 'id\tscore\n1\t10\n2\t5\n3\tnan\n')
+    const fetched = vi.spyOn(globalThis, 'fetch')
+    const w = await mountTable({ source: { bucket: 'analysis_files', path: 'floats.tsv', layout: { headerRow: 'first', types: ['integer', 'decimal'] } } })
+    await untilLoaded(w, '3 rows')
+    const scores = () => bodyRows(w).map(cells => cells[1])
+    // Numbers, drawn as JavaScript writes them, NaN as nothing.
+    expect(scores()).toEqual(['10', '5', ''])
+    const loads = fetched.mock.calls.length
+
+    await w.setProps({ columns: { score: { kind: 'categories' } } })
+    await vi.waitFor(() => expect(scores()).toEqual(['10.0', '5.0', '']), { timeout: 15_000 })
+
+    await w.setProps({ columns: {} })
+    await vi.waitFor(() => expect(scores()).toEqual(['10', '5', '']), { timeout: 15_000 })
+    expect(fetched.mock.calls.length).toBe(loads)
   })
 
   it('sorts dates and durations by time, not by the text drawn for them', async () => {

@@ -201,6 +201,18 @@ function kindOf(name: string, type: string): SummaryTableColumnKind {
   return props.columns?.[name]?.kind !== 'categories' && isNumbersType(type) ? 'numbers' : 'categories'
 }
 
+/**
+ * The names of the columns made categories, which the rows draw as their
+ * column summary names their values (#318). Watched by value, as `loadKey`
+ * is: changing them redraws the rows, not the table.
+ */
+const categoryColumns = computed(() => configured(config => config.kind === 'categories'))
+watch(() => JSON.stringify(categoryColumns.value), () => {
+  // Rows read again start from the first, and so does the view of them.
+  if (tableRows.value?.drawAsCategories(categoryColumns.value))
+    scrollToFirstRow()
+})
+
 /** The title column `name` is drawn and named by: the configured one, else its name. */
 function titleOf(name: string) {
   return props.columns?.[name]?.title ?? name
@@ -445,6 +457,7 @@ async function loadSource(name: string, { source, numbers, include, exclude }: L
       table: name,
       searchColumn: loaded.searchColumn,
       rowColumn: loaded.rowColumn,
+      categoryColumns: categoryColumns.value,
       selection,
     })
     // Set with the emit: the page is told of a drop only for a name it got.
