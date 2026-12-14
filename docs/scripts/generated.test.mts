@@ -10,9 +10,9 @@
  * never follows them; this checks each against the pages it wrote.
  */
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { before, describe, it } from 'node:test'
 import { lifeOfAnAnalysisExplanations } from '../app/utils/lifeOfAnAnalysisExplanations.ts'
 
 const DOCS = join(import.meta.dirname, '..')
@@ -20,9 +20,9 @@ const PUBLIC = join(DOCS, '.output', 'public')
 
 assert.ok(existsSync(PUBLIC), `${PUBLIC} is missing: run \`pnpm docs:generate\` first`)
 
-/** A route's prerendered HTML; Docus writes `/a/b` as a flat `a/b.html`. */
+/** A route's prerendered HTML, written as `a/b/index.html` (`nuxt.config.ts`). */
 function pageHtml(path: string): string {
-  const file = join(PUBLIC, `${path.replace(/^\//, '')}.html`)
+  const file = join(PUBLIC, path.replace(/^\//, ''), 'index.html')
   assert.ok(existsSync(file), `${path} was not prerendered (${file})`)
   return readFileSync(file, 'utf8')
 }
@@ -31,9 +31,33 @@ function visibleText(html: string): string {
   return html.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
 }
 
-const page = pageHtml('/concepts/life-of-an-analysis')
+describe('every route is a folder with an index.html', () => {
+  // GitLab Pages answers /a/b from the folder a/b/ when one exists, and the
+  // folder exists for every route because it holds the route's _payload.json.
+  // A flat a/b.html beside it is never served: /a/b redirects to /a/b/,
+  // which answers 404 (Docus writes flat files unless the config says not to).
+  it('with no flat .html beside a folder of the same name', () => {
+    const flat: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory())
+          walk(full)
+        else if (entry.name.endsWith('.html') && existsSync(full.slice(0, -'.html'.length)))
+          flat.push(relative(PUBLIC, full))
+      }
+    }
+    walk(PUBLIC)
+    assert.deepEqual(flat, [])
+  })
+})
 
 describe('the prerendered Life of an analysis page', () => {
+  let page = ''
+  before(() => {
+    page = pageHtml('/concepts/life-of-an-analysis')
+  })
+
   it('is titled Life of an analysis', () => {
     assert.match(page, /<title>Life of an analysis - /)
     assert.equal(visibleText(page.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? ''), 'Life of an analysis')

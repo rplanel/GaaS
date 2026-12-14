@@ -24,6 +24,10 @@ export default defineNuxtConfig({
     prerender: {
       routes: ['/'],
       crawlLinks: true,
+      // Docus writes /a/b as a flat a/b.html beside the a/b/ folder that holds
+      // its _payload.json. GitLab Pages serves the folder, so /a/b answered
+      // 404 to anyone arriving from outside the site: write a/b/index.html.
+      autoSubfolderIndex: true,
       // A route that answers an error fails `generate`, which otherwise exits
       // 0 even when every route answers 500 (#214).
       failOnError: true

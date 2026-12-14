@@ -49,7 +49,7 @@ export default defineNuxtConfig({
 })
 ```
 
-The application also needs a Supabase project, a Postgres connection string and a Galaxy account with its API key. The [installation guide](https://gaas-27bbb8.pages.pasteur.fr/get-started/installation.html) and the [Supabase setup](https://gaas-27bbb8.pages.pasteur.fr/get-started/supabase-setup.html) cover each step. To build your own interface, install `nuxt-galaxy` without the UI layer. To call Galaxy from any TypeScript code, use `blendtype`.
+The application also needs a Supabase project, a Postgres connection string and a Galaxy account with its API key. The [installation guide](https://gaas-27bbb8.pages.pasteur.fr/get-started/installation) and the [Supabase setup](https://gaas-27bbb8.pages.pasteur.fr/get-started/supabase-setup) cover each step. To build your own interface, install `nuxt-galaxy` without the UI layer. To call Galaxy from any TypeScript code, use `blendtype`.
 
 ## Develop GaaS
 
