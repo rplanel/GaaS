@@ -61,7 +61,7 @@ let lastBody: Record<string, unknown> | null = null
 let refuseWith: { status: number, message: string } | null = null
 
 function anInput(label: string): DescribedWorkflowInput {
-  return { label, value: '', uuid: `uuid-${label}` }
+  return { label, value: '', uuid: `uuid-${label}`, optional: false }
 }
 
 const TOOL_ID = 'toolshed.g2.bx.psu.edu/repos/iuc/integron_finder/integron_finder/2.0.5'

@@ -4,6 +4,7 @@
  */
 import type { WorkflowStepType } from 'blendtype'
 import { Data, Effect } from 'effect'
+import { inputStepIsOptional } from '../../../shared/stepLabel'
 
 /**
  * The datamap cannot start the workflow it names.
@@ -59,10 +60,11 @@ const DATASET_INPUT_TYPE_NAMES = DATASET_INPUT_TYPES as ReadonlySet<string>
 /**
  * Whether Galaxy would let this step go unsupplied.
  *
- * `tool_state` is a JSON *string* in the export format, and the flag inside it
- * is what Galaxy's `WorkflowStep.input_optional` reads. Anything unparseable
- * counts as required, which is the safe direction: it refuses a request this
- * server cannot vouch for rather than passing it on.
+ * `tool_state` is a JSON *string* in the export format; the flag inside it is
+ * read by `inputStepIsOptional`, which the description the form reads uses too
+ * (#325). Anything unparseable counts as required, which is the safe
+ * direction: it refuses a request this server cannot vouch for rather than
+ * passing it on.
  */
 function isOptional(step: Record<string, unknown>): boolean {
   const toolState = step.tool_state
@@ -71,12 +73,10 @@ function isOptional(step: Record<string, unknown>): boolean {
   }
   try {
     const parsed: unknown = JSON.parse(toolState)
-    if (parsed === null || typeof parsed !== 'object') {
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return false
     }
-    // Galaxy reads this as `tool_state.get('optional') or False`, so any
-    // falsy value means required rather than only a literal `false`.
-    return Boolean((parsed as { optional?: unknown }).optional)
+    return inputStepIsOptional({ tool_inputs: parsed as Record<string, unknown> })
   }
   catch {
     return false

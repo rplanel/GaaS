@@ -152,8 +152,26 @@ describe('describedInputsOf', () => {
     })))
 
     expect(inputs).toEqual({
-      0: { label: 'Phenotype dataset', value: '', uuid: 'uuid-0' },
-      1: { label: 'Covariate dataset', value: '', uuid: 'uuid-1' },
+      0: { label: 'Phenotype dataset', value: '', uuid: 'uuid-0', optional: false },
+      1: { label: 'Covariate dataset', value: '', uuid: 'uuid-1', optional: false },
+    })
+  })
+
+  it('says which inputs the workflow can run without (#325)', () => {
+    // Read where Galaxy's `WorkflowStep.input_optional` reads it, the saved
+    // state's `optional`, and as Galaxy reads it: `get('optional') or False`.
+    const inputs = describedInputsOf(describedStepsOf(workflowDefinition({
+      0: dataInputStep(0, 'Reads'),
+      1: dataInputStep(1, 'Optional extra', { tool_state: '{"optional": true, "tag": null}' }),
+      2: dataInputStep(2, 'Optional collection', { type: 'data_collection_input', tool_state: '{"optional": true, "collection_type": "list"}' }),
+      3: dataInputStep(3, 'Unreadable state', { tool_state: 'not json' }),
+    })))
+
+    expect(Object.fromEntries(Object.entries(inputs).map(([step, input]) => [step, input.optional]))).toEqual({
+      0: false,
+      1: true,
+      2: true,
+      3: false,
     })
   })
 

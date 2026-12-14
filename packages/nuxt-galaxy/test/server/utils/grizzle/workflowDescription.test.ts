@@ -112,7 +112,7 @@ describe('workflowDescriptionEffect', () => {
       // the revision was saved with live
       tool_inputs: { n: '3' },
     })
-    expect(description.inputs).toEqual({ 0: { label: 'Input FASTQ', value: '', uuid: 'uuid-0' } })
+    expect(description.inputs).toEqual({ 0: { label: 'Input FASTQ', value: '', uuid: 'uuid-0', optional: false } })
     expect(Object.keys(description.tools)).toEqual([`${FOO}@1.2.3+galaxy0`])
     expect(description.unavailable).toEqual([])
   })

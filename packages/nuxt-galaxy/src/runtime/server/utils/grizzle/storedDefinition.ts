@@ -1,5 +1,5 @@
 import type { GalaxyWorkflowExport, WorkflowStepConnections, WorkflowStepExport, WorkflowStepType, WorkflowSubworkflowExport, WorkflowToolParameters } from 'blendtype'
-import { inputStepLabel, isInputStep } from '../../../shared/stepLabel'
+import { inputStepIsOptional, inputStepLabel, isInputStep } from '../../../shared/stepLabel'
 
 /**
  * One step of a revision, as this application describes it (#88).
@@ -123,6 +123,12 @@ export interface DescribedWorkflowInput {
   /** Always empty, as Galaxy's own reading of it is. It is the reader who supplies a value. */
   readonly value: string
   readonly uuid: string
+  /**
+   * Whether the workflow runs without a dataset for it (#325), so that the
+   * form can leave it empty and the server, which reads the same flag, does
+   * not refuse the start.
+   */
+  readonly optional: boolean
 }
 
 /**
@@ -323,6 +329,7 @@ export function describedInputsOf(steps: Record<string, DescribedStep>): Record<
       label: inputStepLabel(step),
       value: '',
       uuid: step.uuid,
+      optional: inputStepIsOptional(step),
     }
   }
   return inputs
