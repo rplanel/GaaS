@@ -73,26 +73,26 @@ const testLayer = Layer.succeed(GalaxyFetch, mockFetch)
 
 ## Installation
 
-<!-- automd:pm-install -->
+<!-- automd:pm-install version="beta" -->
 
 ```sh
 # ✨ Auto-detect
-npx nypm install blendtype
+npx nypm install blendtype@beta
 
 # npm
-npm install blendtype
+npm install blendtype@beta
 
 # yarn
-yarn add blendtype
+yarn add blendtype@beta
 
 # pnpm
-pnpm add blendtype
+pnpm add blendtype@beta
 
 # bun
-bun install blendtype
+bun install blendtype@beta
 
 # deno
-deno install npm:blendtype
+deno install npm:blendtype@beta
 ```
 
 <!-- /automd -->
