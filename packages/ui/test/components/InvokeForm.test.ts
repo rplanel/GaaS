@@ -1267,6 +1267,24 @@ describe('a workflow parameter', () => {
     expect(lastBody?.parameters).toMatchObject({ 2: { input: false } })
   })
 
+  // R10 of !326: a rerun keeps the value the earlier analysis ran with.
+  it('opens a copy on the value its analysis was given, over the default, and sends it', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'text', default: 'hg38', label: 'Genome' }) }
+    storedParameters = { 1: { input: 'mm10' } }
+    const form = await mountForm({ analysisId: 13 })
+    const widget = await parameterWidget(form, '1', 'GalaxyTextToolParameter')
+
+    await vi.waitFor(() => {
+      expect(widget.props('modelValue')).toBe('mm10')
+    })
+    await form.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: 'mm10' } })
+  })
+
   it('opens on the default, on a copy whose analysis was given no value for it', async () => {
     workflowParameters = { 1: aWorkflowParameter({ type: 'text', default: 'GRCh38', label: 'Genome' }) }
     storedParameters = {}
@@ -1278,7 +1296,7 @@ describe('a workflow parameter', () => {
     })
   })
 
-  // R5 of !326: the field, not the widget, says it, so every type does.
+  // R5 of !326: every type says it, not only the text widget, which says it once.
   it('says "Optional" beside an optional one of every type, and marks a required one', async () => {
     workflowParameters = {
       1: aWorkflowParameter({ type: 'integer', optional: true, label: 'Minimum length' }),
@@ -1301,6 +1319,59 @@ describe('a workflow parameter', () => {
     expect(required?.props('required')).toBe(true)
     expect(parameterField(form, '5').text()).not.toContain('Optional')
     expect(parameterField(form, '5').text()).toContain('Seed')
+  })
+
+  /** One of each kind of field, and what the control in it is. */
+  const RESTRICTIONS = [{ value: 'hg38', label: 'Human (hg38)' }, { value: 'mm10', label: 'Mouse (mm10)' }]
+  const EVERY_KIND = [
+    { stepId: '1', parameter: aWorkflowParameter({ type: 'integer', label: 'Minimum length' }), control: 'input[role="spinbutton"]' },
+    { stepId: '2', parameter: aWorkflowParameter({ type: 'float', label: 'Threshold', uuid: 'parameter-uuid-2' }), control: 'input[type="number"]' },
+    { stepId: '3', parameter: aWorkflowParameter({ type: 'boolean', label: 'Strict', uuid: 'parameter-uuid-3' }), control: 'button[role="switch"]' },
+    { stepId: '4', parameter: aWorkflowParameter({ type: 'text', label: 'Comment', uuid: 'parameter-uuid-4' }), control: 'input[type="text"]' },
+    { stepId: '5', parameter: aWorkflowParameter({ type: 'text', label: 'Genome', uuid: 'parameter-uuid-5', restrictions: RESTRICTIONS }), control: 'button[aria-haspopup="listbox"]' },
+  ]
+
+  // R9 of !326: a label on a field around the widget's own field named an id
+  // no element had, so the control had no accessible name.
+  it('ties the label of every type to its control', async () => {
+    workflowParameters = Object.fromEntries(EVERY_KIND.map(({ stepId, parameter }) => [stepId, parameter]))
+    const form = await mountForm()
+    await parameterWidget(form, '5', 'GalaxySelectToolParameter')
+
+    for (const { stepId, parameter, control } of EVERY_KIND) {
+      const field = parameterField(form, stepId)
+      const labels = field.findAll('label')
+      expect(labels, `step ${stepId}`).toHaveLength(1)
+      expect(labels[0]!.text(), `step ${stepId}`).toContain(parameter.label)
+      const named = field.element.querySelector(`[id="${labels[0]!.attributes('for')}"]`)
+      expect(named, `step ${stepId}: the element the label names`).not.toBeNull()
+      expect(named!.matches(control), `step ${stepId}: ${named!.outerHTML}`).toBe(true)
+    }
+  })
+
+  // R9 of !326: the error rendered under the field, but the control inside
+  // the widget's own field was not marked invalid, as a dataset picker is.
+  it('marks the control of a required one left empty invalid, described by its error', async () => {
+    // A required boolean opens off, so it is never empty.
+    const empty = EVERY_KIND.filter(({ parameter }) => parameter.type !== 'boolean')
+    workflowParameters = Object.fromEntries(empty.map(({ stepId, parameter }) => [stepId, parameter]))
+    const form = await mountForm()
+    await parameterWidget(form, '5', 'GalaxySelectToolParameter')
+
+    await submit(form)
+
+    for (const { stepId, control } of empty) {
+      await vi.waitFor(() => {
+        expect(parameterField(form, stepId).text(), `step ${stepId}`).toContain('Required')
+      })
+      const box = parameterField(form, stepId).get(control)
+      expect(box.attributes('aria-invalid'), `step ${stepId}`).toBe('true')
+      const described = (box.attributes('aria-describedby') ?? '')
+        .split(' ')
+        .map(id => parameterField(form, stepId).element.querySelector(`[id="${id}"]`)?.textContent?.trim())
+      expect(described, `step ${stepId}`).toContain('Required')
+    }
+    expect(requestsMade).toBe(0)
   })
 
   // R4 of !326: text the float box hands back that is not a number is sent

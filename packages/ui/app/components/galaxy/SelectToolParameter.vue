@@ -3,6 +3,7 @@ import type {
   GalaxyMultipleSelectToolParameter,
   GalaxySingleSelectToolParameter,
 } from 'blendtype'
+import type { ParameterFieldProps } from '../../types/parameterField'
 import { computed, selectOptionLabels, selectOptions } from '#imports'
 
 /**
@@ -19,7 +20,7 @@ import { computed, selectOptionLabels, selectOptions } from '#imports'
  * be single-valued.
  */
 export interface GalaxyMultipleSelectToolParameterProps
-  extends GalaxyMultipleSelectToolParameter {
+  extends GalaxyMultipleSelectToolParameter, ParameterFieldProps {
   modelValue: string[]
   disabled?: boolean
   variant?: 'form' | 'display'
@@ -27,7 +28,7 @@ export interface GalaxyMultipleSelectToolParameterProps
 }
 
 export interface GalaxySingleSelectToolParameterProps
-  extends GalaxySingleSelectToolParameter {
+  extends GalaxySingleSelectToolParameter, ParameterFieldProps {
   modelValue: string
   disabled?: boolean
   variant?: 'form' | 'display'
@@ -87,8 +88,11 @@ const selectedOptionLabels = computed(() => selectOptionLabels(props, toValue(mo
       class="w-full mx-2"
     >
       <UFormField
+        :name="fieldName"
         :help
         :label
+        :required
+        :hint
       >
         <USelectMenu
           v-model="model"

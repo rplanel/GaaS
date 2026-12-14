@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { GalaxyFloatToolParameter } from 'blendtype'
+import type { ParameterFieldProps } from '../../types/parameterField'
 import { useVModel } from '@vueuse/core'
 import { countDecimals } from '../../utils'
 
 export interface GalaxyFloatToolParameterProps
-  extends GalaxyFloatToolParameter {
+  extends GalaxyFloatToolParameter, ParameterFieldProps {
   modelValue: string
   variant?: 'form' | 'display'
 }
@@ -18,7 +19,7 @@ const min = toRef(() => props.min)
 const max = toRef(() => props.max)
 
 const proxyValue = useVModel(props, 'modelValue', emit)
-const { hint } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(props.help, props.argument)
 
 /**
  * What the box says under itself when its value lies outside the range the
@@ -60,8 +61,11 @@ const step = computed(() => {
       class="self-center mx-2"
     >
       <UFormField
+        :name="fieldName"
         :label
-        :help="hint"
+        :required
+        :hint
+        :help
         :error="rangeMessage"
       >
         <UInput

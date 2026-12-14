@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { GalaxyTextToolParameter, WorkflowParameterValue } from 'blendtype'
+import type { ParameterFieldProps } from '../../types/parameterField'
 
 export interface GalaxyTextToolParameterProps
-  extends GalaxyTextToolParameter {
+  extends GalaxyTextToolParameter, ParameterFieldProps {
   /**
    * What the revision saved for this parameter, which is one value of
    * `DescribedStep.tool_inputs` — so `WorkflowParameterValue`, not the string
@@ -41,7 +42,7 @@ const text = computed({
   set: (value: string) => emit('update:modelValue', value),
 })
 
-const { hint } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(props.help, props.argument)
 </script>
 
 <template>
@@ -72,9 +73,11 @@ const { hint } = useGalaxyHint(props.help, props.argument)
         releases, so this is for the 26.x upgrade to revisit.
       -->
       <UFormField
+        :name="fieldName"
         :label
-        :help="hint"
-        :hint="optional ? 'Optional' : undefined"
+        :required
+        :hint="hint ?? (optional ? 'Optional' : undefined)"
+        :help
       >
         <UTextarea
           v-if="area"
