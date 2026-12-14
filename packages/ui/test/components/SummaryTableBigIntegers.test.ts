@@ -1,3 +1,4 @@
+import type { FilterExpr } from '@uwdata/mosaic-sql'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import type { DatasetRow } from 'nuxt-galaxy'
 import type { SummaryTableSource } from '../../app/types/summaryTable'
@@ -5,8 +6,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
-import { MosaicClient, Selection } from '@uwdata/mosaic-core'
-import { count, Query } from '@uwdata/mosaic-sql'
+import { clausePoint, MosaicClient, Selection } from '@uwdata/mosaic-core'
+import { count, Query, sql } from '@uwdata/mosaic-sql'
 import { log } from 'evlog/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
@@ -214,6 +215,45 @@ function histogramFailures(logged: { mock: { calls: unknown[][] } }) {
 
 function placeholder(input: DOMWrapper<HTMLInputElement>) {
   return input.attributes('placeholder')
+}
+
+/**
+ * What a sibling plot gets when it selects `expression` from `table`: the
+ * values, in the table's order, or the message its read of them threw.
+ */
+async function siblingValues(table: string, expression: string) {
+  let read: { values: unknown[] } | { failed: string } | undefined
+  class Reader extends MosaicClient {
+    override query() {
+      return Query.from(table).select({ value: sql`${expression}` })
+    }
+
+    override queryResult(data: unknown) {
+      try {
+        read = { values: (data as { toArray: () => { value: unknown }[] }).toArray().map(row => row.value) }
+      }
+      catch (error) {
+        read = { failed: (error as Error).message }
+      }
+      return this
+    }
+
+    override queryError(error: Error) {
+      read = { failed: error.message }
+      return this
+    }
+  }
+  const reader = new Reader()
+  siblings.push(reader)
+  usePageEngine().coordinator.connect(reader)
+  await vi.waitFor(() => expect(read).toBeDefined(), { timeout: 15_000 })
+  return read
+}
+
+/** How many rows of `table` the filter `predicate` keeps, as a sibling's count would. */
+async function rowsWhere(table: string, predicate: FilterExpr | null) {
+  const counted = await usePageEngine().coordinator.query(Query.from(table).select({ n: count() }).where(predicate ?? []))
+  return Number(counted.toArray()[0]!.n)
 }
 
 describe('a summary table over integers past 2⁵³', { timeout: 30_000 }, () => {
@@ -457,5 +497,46 @@ describe('a summary table over integers past 2⁵³', { timeout: 30_000 }, () =>
     await drag(w, 'stamp', 0, 5)
     await untilLoaded(w, '1 of 4 rows')
     await vi.waitFor(() => expect(sibling.count).toBe(1), { timeout: 15_000 })
+  })
+
+  // What the results-views page tells a sibling's author (#315): a 64-bit
+  // integer from ±2⁵³ throws as it is read, a 128-bit one reads rounded (or,
+  // for a UHUGEINT from 2¹²⁷, wrapped negative), and a cast is the way out.
+  it('reads a Galaxy int column\'s values past 2⁵³ in a sibling plot only through a cast (#315)', async () => {
+    let table: string | undefined
+    const w = await mountTable(
+      galaxyDatasetSource(dataset('big_integer.tabular', { column_types: ['int', 'float'], column_names: [] })),
+      { onTableName: (name: string | undefined) => (table = name) },
+    )
+    await untilLoaded(w, '2 rows')
+    await vi.waitFor(() => expect(table).toBeDefined(), { timeout: 15_000 })
+
+    expect(await siblingValues(table!, 'c1')).toEqual({ failed: 'BigInt exceeds integer number representation: 9007199254740993' })
+    expect(await siblingValues(table!, 'c1::VARCHAR')).toEqual({ values: ['9007199254740993', '7'] })
+    expect(await siblingValues(table!, 'c1::DOUBLE')).toEqual({ values: [9007199254740992, 7] })
+    // A point filter on the value read as a double names no row (R3); on the
+    // text read through VARCHAR, it names its row.
+    expect(await rowsWhere(table!, clausePoint('c1', 9007199254740992, { source: {} }).predicate)).toBe(0)
+    expect(await rowsWhere(table!, clausePoint('c1', '9007199254740993', { source: {} }).predicate)).toBe(1)
+  })
+
+  it('reads a BIGINT or UBIGINT from ±2⁵³ in a sibling plot as failing, and a HUGEINT or UHUGEINT as rounded or wrapped (#315)', async () => {
+    const { coordinator } = usePageEngine()
+    // −2⁵³ and 2⁵³ are the first values flechette refuses (R2); 2¹²⁸ − 1 is a
+    // UHUGEINT past 2¹²⁷, which reads as a wrong negative number (R1).
+    await coordinator.exec(`CREATE OR REPLACE TABLE sibling_integers AS SELECT * FROM (VALUES
+      (-9007199254740992::BIGINT, 9007199254740992::UBIGINT, 9007199254740993::HUGEINT, 9007199254740993::UHUGEINT),
+      (7::BIGINT, 7::UBIGINT, 7::HUGEINT, 340282366920938463463374607431768211455::UHUGEINT)) AS t(i64, u64, i128, u128)`)
+    try {
+      expect(await siblingValues('sibling_integers', 'i64')).toEqual({ failed: 'BigInt exceeds integer number representation: -9007199254740992' })
+      expect(await siblingValues('sibling_integers', 'u64')).toEqual({ failed: 'BigInt exceeds integer number representation: 9007199254740992' })
+      expect(await siblingValues('sibling_integers', 'i128')).toEqual({ values: [9007199254740992, 7] })
+      expect(await siblingValues('sibling_integers', 'u128')).toEqual({ values: [9007199254740992, -1] })
+      expect(await siblingValues('sibling_integers', 'i128::VARCHAR')).toEqual({ values: ['9007199254740993', '7'] })
+      expect(await siblingValues('sibling_integers', 'u128::VARCHAR')).toEqual({ values: ['9007199254740993', '340282366920938463463374607431768211455'] })
+    }
+    finally {
+      await coordinator.exec('DROP TABLE sibling_integers')
+    }
   })
 })
