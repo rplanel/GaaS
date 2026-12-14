@@ -229,16 +229,6 @@ pnpm run supabase:generate:types
 
 This will update `src/runtime/types/database.ts` with the latest schema from your Supabase instance.
 
-### Database schema
-
-If you are using kubernetes to deploy a webservices using GaaS nuxt-galaxy module, you might need to get the database schema as yaml.
-To do that you can use this script like :
-
-```bash
-# Using xclip as an example
-./scripts/kube-db-migrations.sh supabase/migrations/ | xclip -sel clipboard
-```
-
 ## Contributing
 
 nuxt-galaxy is developed in the [GaaS monorepo](https://github.com/rplanel/GaaS). Its root README covers setting up the workspace and running the checks, and [`AGENTS.md`](https://github.com/rplanel/GaaS/blob/main/packages/nuxt-galaxy/AGENTS.md) holds the rules this package follows.
