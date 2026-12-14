@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { GalaxyConditionalParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
 import { conditionalCaseInputs, parameterGroupValue } from '#imports'
-import { useGalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
+import { galaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface GalaxyConditionalParameterProps
   extends GalaxyConditionalParameter {
@@ -44,15 +44,12 @@ const saved = computed(() => parameterGroupValue(props.modelValue))
 const heading = computed(() => props.test_param.label || props.test_param.name)
 
 const selectedInputs = computed(() => conditionalCaseInputs(props, props.modelValue))
-const { inputComponentsObject: inputTestParamComponents }
-  = useGalaxyToolInputComponent([props.test_param])
 
-const inputConditionalComponents = computed(() => {
-  const { inputComponentsObject } = useGalaxyToolInputComponent(
-    toValue(selectedInputs),
-  )
-  return toValue(inputComponentsObject)
-})
+/**
+ * The test parameter's own widget, read by its type the way every level of
+ * the parameter rendering reads one (#342).
+ */
+const testParamComponent = computed(() => galaxyToolInputComponent(props.test_param.type))
 </script>
 
 <template>
@@ -75,7 +72,7 @@ const inputConditionalComponents = computed(() => {
           the case's parameters on the old case.
         -->
         <component
-          :is="inputTestParamComponents?.[props?.test_param.name]?.component"
+          :is="testParamComponent"
           :model-value="saved[props.test_param.name]"
           v-bind="props.test_param"
           :label="heading"
@@ -84,7 +81,7 @@ const inputConditionalComponents = computed(() => {
         />
       </template>
       <template #body>
-        <div v-if="selectedInputs && inputConditionalComponents" class="mx-5 grid grid-flow-row gap-3">
+        <div v-if="selectedInputs" class="mx-5 grid grid-flow-row gap-3">
           <!--
             Only the parameters of the case the bag names, as the section, the
             repeat and `Step.vue` offer theirs: `nuxt-galaxy`'s rule (#185,
@@ -95,7 +92,6 @@ const inputConditionalComponents = computed(() => {
           <GalaxyParameterGroupChildren
             :inputs="selectedInputs"
             :model-value="saved"
-            :parameters-inputs-component="inputConditionalComponents"
             :variant
             row-class="px-4 py-5 mx-5"
             @update:model-value="emit('update:modelValue', $event)"

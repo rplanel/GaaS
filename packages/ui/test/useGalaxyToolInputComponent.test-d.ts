@@ -1,6 +1,5 @@
 /**
- * What `useGalaxyToolInputComponent`'s map may be keyed by, and what it is
- * keyed by (#114).
+ * What the widget map may be keyed by, and what it is keyed by (#114).
  *
  * Every parameter type except `data_collection` may name a widget, and
  * `data_collection` may not — a dataset input is fed by an edge (#97), so

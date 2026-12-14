@@ -34,7 +34,6 @@ const props = withDefaults(defineProps<GalaxyIntegerToolParameterProps>(), {
   optional: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: number | undefined] }>()
-const { label, variant } = props
 const { hint: help } = useGalaxyHint(props.help, props.argument)
 
 /**

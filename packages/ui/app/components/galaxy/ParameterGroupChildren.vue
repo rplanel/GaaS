@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { GalaxyToolParameters, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
-import type { GalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 import { parameterGroupValue, parameterGroupWithChild, parametersSavedIn } from '#imports'
+import { galaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface Props {
   /**
@@ -21,14 +21,9 @@ export interface Props {
    */
   modelValue: WorkflowParameterValue
   /**
-   * Which widget renders one parameter, keyed by the parameter's name, as
-   * `useGalaxyToolInputComponent` builds it. The step hands the map its
-   * screen built for the whole workflow (#87); the other three sites build
-   * their own. `undefined` means the map has not arrived, and a parameter
-   * whose type resolves to no component renders as nothing at all — the
-   * failure #101 and #113 were.
+   * Which of the group's variants a row renders: the editable form, or the
+   * read-only panel a reader consults.
    */
-  parametersInputsComponent?: Record<string, GalaxyToolInputComponent> | undefined
   variant?: 'form' | 'display'
   /**
    * What each row adds to the border every group's rows share. Each site's
@@ -71,7 +66,7 @@ const saved = computed(() => parameterGroupValue(props.modelValue))
  *
  * And one concrete component is not available here. Which widget renders a
  * parameter is decided at run time from `param.type`, in
- * `useGalaxyToolInputComponent`; a `v-for` over `GalaxyToolParameters[]`
+ * `galaxyToolInputComponent`; a `v-for` over `GalaxyToolParameters[]`
  * cannot narrow that discriminant per iteration into a distinct static
  * component, and `v-bind="input"` spreads the whole union regardless.
  * Spelling the six out as a `v-if` chain would typecheck them, and would put
@@ -104,7 +99,7 @@ const saved = computed(() => parameterGroupValue(props.modelValue))
  * conditional's case just as it runs through the step's top level.
  */
 function getComponent(input: GalaxyToolParameters) {
-  return props.parametersInputsComponent?.[input.name]?.component
+  return galaxyToolInputComponent(input.type)
 }
 
 /**

@@ -2,7 +2,6 @@
 import type { AccordionItem } from '@nuxt/ui'
 import type { EncodedGalaxyWorkflowParameter, JobRow } from 'nuxt-galaxy'
 import { computed, isInputStep, toValue, useGalaxyDecodeParameters } from '#imports'
-import { useGalaxyToolsInputComponents } from '../../../composables/galaxy/useGalaxyToolInputComponent'
 
 /**
  * The recorded jobs of an analysis, each with what it ran, what it was sent
@@ -135,14 +134,6 @@ function getToolParameters(stepId: string) {
   const toolName = toValue(stepToTool)[stepId]
   return toolName === undefined ? undefined : toValue(toolInputParameters)[toolName]
 }
-
-// Shared with `InvokeForm`, which built the identical map (#87).
-const toolInputParameterComponent = useGalaxyToolsInputComponents(toolsObj)
-function getParametersInputComponent(stepId: string) {
-  const toolName = toValue(stepToTool)[stepId]
-  const components = toValue(toolInputParameterComponent)
-  return toolName === undefined ? undefined : components?.[toolName]
-}
 </script>
 
 <template>
@@ -227,7 +218,6 @@ function getParametersInputComponent(stepId: string) {
                 variant="display"
                 :workflow-step="workflowSteps[item.stepId]"
                 :tool-parameters="getToolParameters(item.stepId)"
-                :parameters-inputs-component="getParametersInputComponent(item.stepId)"
                 :workflow-parameters-model="workflowParametersModel[item.stepId]"
               />
             </div>

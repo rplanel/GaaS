@@ -1,11 +1,9 @@
-<!-- eslint-disable ts/no-use-before-define -->
 <script setup lang="ts">
 import type { AccordionItem, FormSubmitEvent } from '@nuxt/ui'
 
 import type {
   WorkflowToolParameters,
 } from 'blendtype'
-// import type { SupabaseTypes } from '#build/types/database'
 import type { Database, EncodedGalaxyWorkflowParameter, StartAnalysisWorkflowParameterValue } from 'nuxt-galaxy'
 import type * as z from 'zod'
 import type { Props as WorkflowStepProps } from '../../../components/galaxy/workflow/Step.vue'
@@ -14,7 +12,6 @@ import { computed, ref, startAnalysisRefused, startAnalysisSchema, toValue, useG
 
 import { createReusableTemplate } from '@vueuse/core'
 import { log } from 'evlog/client'
-import { useGalaxyToolsInputComponents } from '../../../composables/galaxy/useGalaxyToolInputComponent'
 import { startMarks } from '../../../utils/startMarks'
 // The same naming the graph draws on a node (#89). It was written here first,
 // and twice would be two answers to "what is this tool called" — the version
@@ -22,7 +19,6 @@ import { startMarks } from '../../../utils/startMarks'
 // toolshed guid carries one (#100).
 import { toolDisplayName } from '../../../utils/toolName'
 
-// type Database = SupabaseTypes.Database
 export type UploadedDatasetDb = Database['galaxy']['Views']['uploaded_datasets_with_storage_path']['Row']
 
 export interface Props {
@@ -71,191 +67,6 @@ const parametersView = ref<'graph' | 'list'>('graph')
  * would be two places a step could say it cannot be edited, and drift.
  */
 const [DefineStepParameters, StepParameters] = createReusableTemplate<{ stepId: string }>()
-
-/**
- * Rebuilt whenever the workflow arrives, because what it declares is what
- * there is to validate: one entry per input, so `required` on those fields is
- * something `UForm` can act on rather than a marker beside a field it never
- * sees. The rules themselves, the name's and the datamap's, are nuxt-galaxy's
- * (#163).
- */
-const schema = computed(() => startAnalysisSchema<UploadedDatasetDb>(toValue(workflowInputs), toValue(workflowParameters)))
-
-type Schema = z.output<typeof schema.value>
-
-/**
- * `analysisName` is absent until the reader types one. `inputs` is always
- * there, with an absent key for an input nobody has chosen yet: `UForm`
- * validates the object handed to it as `:state`, so a selection kept
- * anywhere else is a selection it cannot refuse (#39). Each Workflow
- * parameter's value is kept here for the same reason (#324), as its widget
- * writes it; the schema turns them into what `parameters` carries.
- */
-type FormState = Partial<Pick<Schema, 'analysisName'>> & Pick<Schema, 'inputs'> & {
-  workflowParameters: Record<string, StartAnalysisWorkflowParameterValue>
-}
-
-const state = reactive<FormState>({
-  analysisName: undefined,
-  inputs: {},
-  workflowParameters: {},
-})
-
-/**
- * The name a `UFormField` has to carry for the error zod reports at
- * `inputs.<stepId>` to render against it. `UFormField` matches an error by
- * comparing its `name` to the joined issue path, so the two silently
- * disagreeing renders the error nowhere — which is what `input.uuid` did
- * here, one field over from the name #36 repaired.
- */
-function inputFieldName(stepId: string) {
-  return `inputs.${stepId}`
-}
-
-// Which component renders each parameter, by tool and then by name. Shared
-// with `AnalysisHistoryPanel`, which built the identical map (#87).
-// Passed as a getter: `toolsObj` is declared further down, with the rest of
-// the data fetching, and this file reads it from up here on purpose (see the
-// `ts/no-use-before-define` disable at the top).
-const toolInputParameterComponent = useGalaxyToolsInputComponents(() => toolsObj.value)
-
-const workflowStepsItems = computed<AccordionItem[] | undefined>(() => {
-  const workflowStepsVal = toValue(workflowToolSteps)
-  return Object.entries(workflowStepsVal)
-    .map(([stepId, step]) => ({ value: stepId, label: toolDisplayName(step.tool_id) }))
-})
-
-const workflowStepsToolInfo = computed(() => {
-  const toolsVal = toValue(toolsObj)
-  const stepToToolVal = toValue(stepToTool)
-  const wfStepsToolInfo: {
-    [stepId: string]: {
-      name: string
-      version: string
-      description: string
-    }
-  } = {}
-  for (const [stepId, step] of Object.entries(toValue(workflowToolSteps))) {
-    wfStepsToolInfo[stepId] = {
-      name: toolDisplayName(step.tool_id),
-      version: step.tool_version,
-      // `stepToTool` names the *pin*, which is what the definitions are
-      // keyed by: by bare id a step running one of two pinned versions of a
-      // tool read the other one's description (#100).
-      description: toolsVal[stepToToolVal[stepId] ?? '']?.description ?? '',
-    }
-  }
-  return wfStepsToolInfo
-})
-
-const galaxyWorkflowStepProps = computed(
-  () => {
-    const workflowStepsItemsVal = toValue(workflowStepsItems)
-    const workflowStepsVal = toValue(workflowSteps)
-    const toolInputParametersVal = toValue(toolInputParameters)
-    const toolInputParameterComponentVal = toValue(
-      toolInputParameterComponent,
-    )
-    const workflowParametersModelVal = toValue(invokeWorkflowParameterModel)
-    let props: Record<string, Omit<WorkflowStepProps, 'variant'>> | undefined
-
-    // One map for the whole workflow, built once outside the loop. Written
-    // inside it, as #83 had it, every pass threw away the step before and
-    // only the last one kept an entry: a workflow of two or more tool steps
-    // offered parameters for exactly one of them, and the panels for the rest
-    // rendered empty with nothing on screen to say why.
-    //
-    // `undefined` still means "there is no workflow to describe yet", which
-    // is what the guard below decides; `{}` means the workflow is known and
-    // declares no tool step. Nothing can tell the two apart today — the
-    // template's only read is `galaxyWorkflowStepProps?.[stepId]` — but
-    // keeping the distinction costs nothing and leaves the loading state
-    // legible to the consolidation this derivation is headed for.
-    if (workflowStepsItemsVal && toolInputParameterComponentVal) {
-      const stepToToolVal = toValue(stepToTool)
-      props = {}
-      for (const item of workflowStepsItemsVal) {
-        const { value: stepId } = item
-        if (stepId) {
-          const workflowStep = workflowStepsVal[stepId]
-          // The tool **this step** pins, `<toolId>@<version>`, never its bare
-          // id: a workflow may run the same tool at two versions, and by id
-          // alone one of the two steps was offered the other's parameter list
-          // bound to its own saved values (#100).
-          const pinnedTool = stepToToolVal[stepId]
-          if (workflowStep && pinnedTool !== undefined) {
-            props[stepId] = {
-              workflowStep,
-              toolParameters: toolInputParametersVal[pinnedTool],
-              parametersInputsComponent:
-                toolInputParameterComponentVal[pinnedTool],
-              workflowParametersModel: workflowParametersModelVal[stepId],
-            }
-          }
-        }
-      }
-    }
-    return props
-  },
-)
-
-/**
- * Where `login.vue` sends the reader once they are back in: it navigates to
- * whatever this cookie holds and falls back to the default page. Leaving it
- * unset would drop them somewhere other than the workflow they were starting,
- * which is most of what showing the refusal in place was meant to avoid.
- */
-function rememberThisPage() {
-  redirectInfo.path.value = route.fullPath
-}
-
-/**
- * `UForm` hands the submit event the schema's *output*, so the name arrives
- * already validated as a non-empty string and the datamap already carries a
- * selection for every input the workflow declares. Reading both from
- * `event.data` rather than from `state` is what stops an empty name being a
- * falsy value this function has to guard against: there is no branch left to
- * fall through, because there is no `undefined` to fall through on.
- *
- * It also decides what the datamap may contain: the schema names the inputs
- * this workflow declares, and keeps nothing else, so a selection stored
- * against a step the workflow has since dropped is not sent. The form asks
- * for exactly what it showed.
- */
-async function runAnalysis(event: FormSubmitEvent<Schema>) {
-  // Cleared even when the gate below refuses, so a refusal still on screen
-  // from an earlier attempt is never read as this one's answer. A start that
-  // is sent clears it as well.
-  submitError.value = null
-  // The refusal that does not depend on the button: Enter submits a form
-  // whatever Run's disabled state. `startAnalysisRefused` says what refuses,
-  // and why a description still in flight does not; the alerts above Run
-  // have already named the reason.
-  if (toValue(submissionRefused)) {
-    return
-  }
-  // A Workflow parameter's value is the schema's to send (#324): the model
-  // a copy was decoded into may still hold the one it was first given, which
-  // a reader who cleared it does not want sent again.
-  const workflowParameterSteps = new Set(Object.keys(toValue(workflowParameters)))
-  const toolParameters = Object.fromEntries(
-    Object.entries(toValue(invokeWorkflowParameterModel)).filter(([stepId]) => !workflowParameterSteps.has(stepId)),
-  )
-  const created = await startAnalysis({
-    name: event.data.analysisName,
-    datamap: event.data.inputs,
-    parameters: { ...toolParameters, ...event.data.workflowParameters },
-    workflowId: toValue(props.workflowId),
-  })
-  // Refused, or answered with no analysis: either way already described.
-  if (!created) {
-    return
-  }
-  // Every list of analyses nests under `list()`, the sidebar's included.
-  // Invalidate, never refresh (`packages/ui/AGENTS.md`, #80).
-  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.list() }).catch(() => {})
-  router.push(`/analyses/${created.id}`)
-}
 
 const { data: dbWorkflow } = useQuery(() => workflowByIdQuery({ id: toValue(workflowId), supabase }))
 
@@ -316,6 +127,131 @@ watch(galaxyInstanceError, (failure) => {
     })
   }
 })
+
+/**
+ * Rebuilt whenever the workflow arrives, because what it declares is what
+ * there is to validate: one entry per input, so `required` on those fields is
+ * something `UForm` can act on rather than a marker beside a field it never
+ * sees. The rules themselves, the name's and the datamap's, are nuxt-galaxy's
+ * (#163).
+ */
+const schema = computed(() => startAnalysisSchema<UploadedDatasetDb>(toValue(workflowInputs), toValue(workflowParameters)))
+
+type Schema = z.output<typeof schema.value>
+
+/**
+ * `analysisName` is absent until the reader types one. `inputs` is always
+ * there, with an absent key for an input nobody has chosen yet: `UForm`
+ * validates the object handed to it as `:state`, so a selection kept
+ * anywhere else is a selection it cannot refuse (#39). Each Workflow
+ * parameter's value is kept here for the same reason (#324), as its widget
+ * writes it; the schema turns them into what `parameters` carries.
+ */
+type FormState = Partial<Pick<Schema, 'analysisName'>> & Pick<Schema, 'inputs'> & {
+  workflowParameters: Record<string, StartAnalysisWorkflowParameterValue>
+}
+
+const state = reactive<FormState>({
+  analysisName: undefined,
+  inputs: {},
+  workflowParameters: {},
+})
+
+/**
+ * The name a `UFormField` has to carry for the error zod reports at
+ * `inputs.<stepId>` to render against it. `UFormField` matches an error by
+ * comparing its `name` to the joined issue path, so the two silently
+ * disagreeing renders the error nowhere — which is what `input.uuid` did
+ * here, one field over from the name #36 repaired.
+ */
+function inputFieldName(stepId: string) {
+  return `inputs.${stepId}`
+}
+
+const workflowStepsItems = computed<AccordionItem[] | undefined>(() => {
+  const workflowStepsVal = toValue(workflowToolSteps)
+  return Object.entries(workflowStepsVal)
+    .map(([stepId, step]) => ({ value: stepId, label: toolDisplayName(step.tool_id) }))
+})
+
+const workflowStepsToolInfo = computed(() => {
+  const toolsVal = toValue(toolsObj)
+  const stepToToolVal = toValue(stepToTool)
+  const wfStepsToolInfo: {
+    [stepId: string]: {
+      name: string
+      version: string
+      description: string
+    }
+  } = {}
+  for (const [stepId, step] of Object.entries(toValue(workflowToolSteps))) {
+    wfStepsToolInfo[stepId] = {
+      name: toolDisplayName(step.tool_id),
+      version: step.tool_version,
+      // `stepToTool` names the *pin*, which is what the definitions are
+      // keyed by: by bare id a step running one of two pinned versions of a
+      // tool read the other one's description (#100).
+      description: toolsVal[stepToToolVal[stepId] ?? '']?.description ?? '',
+    }
+  }
+  return wfStepsToolInfo
+})
+
+const galaxyWorkflowStepProps = computed(
+  () => {
+    const workflowStepsItemsVal = toValue(workflowStepsItems)
+    const workflowStepsVal = toValue(workflowSteps)
+    const toolInputParametersVal = toValue(toolInputParameters)
+    const workflowParametersModelVal = toValue(invokeWorkflowParameterModel)
+    let props: Record<string, Omit<WorkflowStepProps, 'variant'>> | undefined
+
+    // One record for the whole workflow, built once outside the loop. Written
+    // inside it, as #83 had it, every pass threw away the step before and
+    // only the last one kept an entry: a workflow of two or more tool steps
+    // offered parameters for exactly one of them, and the panels for the rest
+    // rendered empty with nothing on screen to say why.
+    //
+    // `undefined` still means "there is no workflow to describe yet", which
+    // is what the guard below decides; `{}` means the workflow is known and
+    // declares no tool step. Nothing can tell the two apart today — the
+    // template's only read is `galaxyWorkflowStepProps?.[stepId]` — but
+    // keeping the distinction costs nothing and leaves the loading state
+    // legible to the consolidation this derivation is headed for.
+    if (workflowStepsItemsVal) {
+      const stepToToolVal = toValue(stepToTool)
+      props = {}
+      for (const item of workflowStepsItemsVal) {
+        const { value: stepId } = item
+        if (stepId) {
+          const workflowStep = workflowStepsVal[stepId]
+          // The tool **this step** pins, `<toolId>@<version>`, never its bare
+          // id: a workflow may run the same tool at two versions, and by id
+          // alone one of the two steps was offered the other's parameter list
+          // bound to its own saved values (#100).
+          const pinnedTool = stepToToolVal[stepId]
+          if (workflowStep && pinnedTool !== undefined) {
+            props[stepId] = {
+              workflowStep,
+              toolParameters: toolInputParametersVal[pinnedTool],
+              workflowParametersModel: workflowParametersModelVal[stepId],
+            }
+          }
+        }
+      }
+    }
+    return props
+  },
+)
+
+/**
+ * Where `login.vue` sends the reader once they are back in: it navigates to
+ * whatever this cookie holds and falls back to the default page. Leaving it
+ * unset would drop them somewhere other than the workflow they were starting,
+ * which is most of what showing the refusal in place was meant to avoid.
+ */
+function rememberThisPage() {
+  redirectInfo.path.value = route.fullPath
+}
 
 /**
  * The steps to name above Run, each with the tool that runs it (#97).
@@ -448,6 +384,54 @@ watch(parameterModelSource, () => {
     state.workflowParameters = seededWorkflowParameters(undefined)
   }
 }, { immediate: true })
+
+/**
+ * `UForm` hands the submit event the schema's *output*, so the name arrives
+ * already validated as a non-empty string and the datamap already carries a
+ * selection for every input the workflow declares. Reading both from
+ * `event.data` rather than from `state` is what stops an empty name being a
+ * falsy value this function has to guard against: there is no branch left to
+ * fall through, because there is no `undefined` to fall through on.
+ *
+ * It also decides what the datamap may contain: the schema names the inputs
+ * this workflow declares, and keeps nothing else, so a selection stored
+ * against a step the workflow has since dropped is not sent. The form asks
+ * for exactly what it showed.
+ */
+async function runAnalysis(event: FormSubmitEvent<Schema>) {
+  // Cleared even when the gate below refuses, so a refusal still on screen
+  // from an earlier attempt is never read as this one's answer. A start that
+  // is sent clears it as well.
+  submitError.value = null
+  // The refusal that does not depend on the button: Enter submits a form
+  // whatever Run's disabled state. `startAnalysisRefused` says what refuses,
+  // and why a description still in flight does not; the alerts above Run
+  // have already named the reason.
+  if (toValue(submissionRefused)) {
+    return
+  }
+  // A Workflow parameter's value is the schema's to send (#324): the model
+  // a copy was decoded into may still hold the one it was first given, which
+  // a reader who cleared it does not want sent again.
+  const workflowParameterSteps = new Set(Object.keys(toValue(workflowParameters)))
+  const toolParameters = Object.fromEntries(
+    Object.entries(toValue(invokeWorkflowParameterModel)).filter(([stepId]) => !workflowParameterSteps.has(stepId)),
+  )
+  const created = await startAnalysis({
+    name: event.data.analysisName,
+    datamap: event.data.inputs,
+    parameters: { ...toolParameters, ...event.data.workflowParameters },
+    workflowId: props.workflowId,
+  })
+  // Refused, or answered with no analysis: either way already described.
+  if (!created) {
+    return
+  }
+  // Every list of analyses nests under `list()`, the sidebar's included.
+  // Invalidate, never refresh (`packages/ui/AGENTS.md`, #80).
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.list() }).catch(() => {})
+  router.push(`/analyses/${created.id}`)
+}
 </script>
 
 <template>
@@ -515,10 +499,6 @@ watch(parameterModelSource, () => {
           class="w-full"
         />
       </UFormField>
-      <!-- <USeparator
-            icon="i-lucide-files"
-            class="mt-5 mb-3"
-          /> -->
       <!--
         Gated on what the workflow declares, not on the list of datasets
         having arrived: these fields are where the errors for those inputs
