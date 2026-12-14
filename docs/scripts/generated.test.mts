@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { before, describe, it } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { lifeOfAnAnalysisExplanations } from '../app/utils/lifeOfAnAnalysisExplanations.ts'
 
 const DOCS = join(import.meta.dirname, '..')
@@ -49,6 +50,61 @@ describe('every route is a folder with an index.html', () => {
     }
     walk(PUBLIC)
     assert.deepEqual(flat, [])
+  })
+})
+
+/** Every prerendered route, from the `index.html` files `generate` wrote. */
+function prerenderedRoutes(): string[] {
+  const routes: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory())
+        walk(join(dir, entry.name))
+      else if (entry.name === 'index.html')
+        routes.push(`/${relative(PUBLIC, dir)}`.replace(/\/$/, '') || '/')
+    }
+  }
+  walk(PUBLIC)
+  return routes.sort()
+}
+
+describe('a page loaded at its slash URL drops the slash before the app starts', () => {
+  // GitLab Pages answers /a/b with a redirect to /a/b/. Docus reads the page,
+  // its previous and next pages and its Markdown link from route.path, so the
+  // app must start at /a/b, the path the page was prerendered for
+  // (nuxt.config.ts). This runs the page's own inline scripts that rewrite the
+  // URL, as a browser runs them before the app's module script.
+  function urlAfterInlineScripts(html: string, url: string): string {
+    const entry = html.indexOf('<script type="module"')
+    assert.ok(entry > -1, 'the app\'s module script')
+    const location = new URL(url, 'https://pages.example')
+    const history = {
+      state: null,
+      replaceState: (_state: unknown, _title: string, next: string) => {
+        const moved = new URL(next, location)
+        location.pathname = moved.pathname
+        location.search = moved.search
+        location.hash = moved.hash
+      }
+    }
+    for (const [, attributes, body] of html.slice(0, entry).matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
+      if (!/\bsrc=|type="(?!text\/javascript)/.test(attributes!) && body!.includes('history.replaceState'))
+        runInNewContext(body!, { location, history })
+    }
+    return location.pathname + location.search + location.hash
+  }
+
+  for (const route of prerenderedRoutes().filter(route => route !== '/')) {
+    it(route, () => {
+      const html = pageHtml(route)
+      assert.equal(urlAfterInlineScripts(html, `${route}/`), route)
+      assert.equal(urlAfterInlineScripts(html, `${route}/?q=1#a-heading`), `${route}?q=1#a-heading`)
+      assert.equal(urlAfterInlineScripts(html, route), route)
+    })
+  }
+
+  it('/ stays /', () => {
+    assert.equal(urlAfterInlineScripts(pageHtml('/'), '/?q=1#a'), '/?q=1#a')
   })
 })
 
