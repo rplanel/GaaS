@@ -28,6 +28,7 @@ uv run pytest --cov=gaas_cli     # with coverage; no minimum is enforced
 Test a command through `typer.testing.CliRunner`, and patch a module that exists for any external call. `tests/test_cli.py` runs both examples below; change them together.
 
 ```python
+import typer
 from typer.testing import CliRunner
 from gaas_cli.main import app
 
@@ -36,8 +37,8 @@ runner = CliRunner()
 def test_help():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "biblio" in result.output
-    assert "content" in result.output
+    # the exact groups, so adding, removing or renaming one fails
+    assert sorted(typer.main.get_command(app).commands) == ["biblio", "content"]
 ```
 
 ```python
