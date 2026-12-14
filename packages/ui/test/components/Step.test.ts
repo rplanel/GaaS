@@ -27,11 +27,14 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, it } from 'vitest'
 import { declaredParameter, FIXTURES, loadFixture, toolOfStep } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import BooleanToolParameter from '../../app/components/galaxy/BooleanToolParameter.vue'
+import FloatToolParameter from '../../app/components/galaxy/FloatToolParameter.vue'
 import IntegerToolParameter from '../../app/components/galaxy/IntegerToolParameter.vue'
+import SelectToolParameter from '../../app/components/galaxy/SelectToolParameter.vue'
 import Step from '../../app/components/galaxy/workflow/Step.vue'
 
 const nested = loadFixture(FIXTURES.conditionalRepeatRuntime)
 const ccqtl = loadFixture(FIXTURES.ccqtlToday)
+const availability = loadFixture(FIXTURES.toolAvailability)
 
 /**
  * One step's panel, built the way `InvokeForm` builds it: the offered
@@ -150,5 +153,47 @@ describe('a step whose tool declares a text parameter', () => {
     await wrapper.get('input[name="add_covar"]').setValue('covar1,Sex')
 
     expect(workflowParametersModel.add_covar).toBe('covar1,Sex')
+  })
+})
+
+describe('a step whose tool declares a select parameter', () => {
+  // R5 of !328's first review: `select` was the one mapped type no test
+  // rendered through the group lookup, so a change that stopped it
+  // resolving — the #101/#113 defect class, a parameter rendering as
+  // nothing at all — left the whole suite green. Pinned from the
+  // recording, as #113 pinned `text`: `ccqtl-today` offers step 2
+  // `indiv_marker` at its top level.
+  it('offers step 2 its indiv_marker, labelled', async () => {
+    // Throws unless the recording declares it a `select` parameter.
+    const { label } = declaredParameter(ccqtl, '2', 'indiv_marker', 'select')
+    expect(label).not.toBe('')
+
+    const { wrapper } = await mountStep('2', 'form', ccqtl)
+
+    const select = wrapper.findAllComponents(SelectToolParameter)
+      .find(input => input.props('name') === 'indiv_marker')
+    expect(select).toBeDefined()
+    expect(wrapper.text()).toContain(label)
+  })
+})
+
+describe('a step whose tool declares a float parameter', () => {
+  // R5, continued: `float` was the other one. The only recorded float is
+  // `gaps`, declared at the top level of clipkit, step 2 of the
+  // `tool-availability` recording — the fixture that recording's own suite
+  // pins the described tools of — so this reaches for it rather than
+  // waiting on a recording closer to `ccqtl-today`.
+  it('offers step 2 its gaps, labelled, with a box to type in', async () => {
+    // Throws unless the recording declares it a `float` parameter.
+    const { label } = declaredParameter(availability, '2', 'gaps', 'float')
+    expect(label).not.toBe('')
+
+    const { wrapper } = await mountStep('2', 'form', availability)
+
+    const float = wrapper.findAllComponents(FloatToolParameter)
+      .find(input => input.props('name') === 'gaps')
+    expect(float).toBeDefined()
+    expect(wrapper.text()).toContain(label)
+    expect(float!.find('input').exists()).toBe(true)
   })
 })
