@@ -123,7 +123,21 @@ describe('what a conditional puts on screen', () => {
     // `<component :is>`, which checks no type (#111), so the conditional
     // reads what it is given as the section does rather than failing to
     // render the step.
-    const wrapper = await mountOpen(null)
+    //
+    // And a render error here must fail the test, not be swallowed: with
+    // the case's body left to render for a conditional that names no case,
+    // its children would render against no inputs at all (`reading
+    // 'filter'`), and Vue's default handler only prints that. What keeps
+    // the body from rendering — the guard on the case's inputs — is what
+    // this pins, so the test watches the errors Vue hands an app-level
+    // handler and expects none.
+    const renderErrors: unknown[] = []
+    const wrapper = await mountSuspended(Conditional, {
+      props: { ...conflict, modelValue: null },
+      global: { config: { errorHandler: (error: unknown) => { renderErrors.push(error) } } },
+    })
+    await wrapper.get('button[aria-expanded]').trigger('click')
+    expect(renderErrors).toEqual([])
     expect(wrapper.get('button[aria-expanded]').text()).toContain('How should conflicts (or potential conflicts) be handled?')
     expect(wrapper.findAllComponents(TextToolParameter)).toHaveLength(0)
   })
