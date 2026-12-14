@@ -10,8 +10,8 @@
     "@type": "Organization",
     "name": "Institut Pasteur"
   },
-  "codeRepository": "https://gitlab.pasteur.fr/hub/GaaS",
-  "issueTracker": "https://gitlab.pasteur.fr/hub/GaaS/-/issues",
+  "codeRepository": "https://gitlab.pasteur.fr/gaas/GaaS",
+  "issueTracker": "https://gitlab.pasteur.fr/gaas/GaaS/-/issues",
   "dateModified": "2026-10-30",
   "author": [
     {
@@ -35,7 +35,7 @@
     "Vue"
   ],
   "softwareRequirements": [
-    "Node.js 20+",
+    "Node.js ^22.22.3 || ^24.15.0 || >=26",
     "pnpm 10.27.0"
   ],
   "developmentStatus": "active",
