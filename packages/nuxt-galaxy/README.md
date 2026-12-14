@@ -120,8 +120,6 @@ const { data } = await client
 
 The module also exports domain-specific types for working with Galaxy analyses, workflows, and other entities:
 
-### Available Galaxy Types
-
 ### Example: Working with Analyses
 
 ```typescript
