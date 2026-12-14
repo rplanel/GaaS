@@ -18,7 +18,7 @@ import type { DescribedStep } from 'nuxt-galaxy'
 import type { StepMark } from '../../app/utils/stepMarks'
 import { UApp } from '#components'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
-import { useVueFlow } from '@vue-flow/core'
+import { useVueFlow, VueFlow } from '@vue-flow/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { FIXTURES } from '../../../nuxt-galaxy/test/characterisation/fixtures'
@@ -407,6 +407,53 @@ describe('galaxyWorkflowGraph, on a subworkflow step', () => {
     await nextTick()
 
     expect(selections.at(-1)).toMatchObject({ stepId: '1', path: ['8'] })
+  })
+})
+
+/**
+ * The view a graph opens on (#329).
+ *
+ * Under happy-dom Vue Flow never measures and `pane-ready` never fires, so
+ * these tests emit both events from the canvas's `VueFlow` itself, in each
+ * order a browser can deliver them, and hear whether the canvas asks Vue Flow
+ * for a fit. `fitView` is mocked: whether a fit then shows every step is the
+ * browser's to say.
+ */
+describe('galaxyWorkflowGraph, asking for its opening fit', () => {
+  /** The fit button's own options, which the opening fit must share. */
+  const FIT = { padding: 0.15, duration: 300 }
+
+  async function mountWithFlow() {
+    const wrapper = await mountIn(Graph, { steps: describedSteps(FIXTURES.fanIn) })
+    mounted = wrapper
+    const flow = flowOf(wrapper)
+    const fitView = vi.spyOn(flow, 'fitView').mockResolvedValue(true)
+    return { flow, fitView, vueFlow: wrapper.findComponent(VueFlow) }
+  }
+
+  it('asks for a fit once the pane is ready when the nodes were initialised first', async () => {
+    const { flow, fitView, vueFlow } = await mountWithFlow()
+
+    vueFlow.vm.$emit('nodesInitialized', flow.nodes.value)
+    vueFlow.vm.$emit('paneReady', flow)
+    await nextTick()
+
+    expect(fitView).toHaveBeenCalledWith(FIT)
+  })
+
+  it('asks for a fit again when the nodes are initialised after the pane is ready', async () => {
+    // The usual order. The fit at pane-ready comes before the nodes are
+    // measured, and Vue Flow fits only measured nodes, so this second fit is
+    // the one that frames the graph.
+    const { flow, fitView, vueFlow } = await mountWithFlow()
+    vueFlow.vm.$emit('paneReady', flow)
+    await nextTick()
+    fitView.mockClear()
+
+    vueFlow.vm.$emit('nodesInitialized', flow.nodes.value)
+    await nextTick()
+
+    expect(fitView).toHaveBeenCalledWith(FIT)
   })
 })
 
