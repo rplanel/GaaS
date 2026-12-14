@@ -454,6 +454,21 @@ describe('the playground\'s start page', () => {
       expect(requestsMade).toBe(0)
     })
 
+    // R1 of !326: the box shows it unticked, so unticked is what it sends.
+    it('opens a required boolean with no default unticked, and starts with false', async () => {
+      workflowParameters = { 1: aWorkflowParameter({ type: 'boolean', label: 'Strict' }) }
+      const page = await mountPage()
+      await chooseTheWorkflow(page)
+      const box = await parameterBox(page, '1')
+      expect((box.element as HTMLInputElement).checked).toBe(false)
+
+      await fillIn(page, { name: 'Integron run', datasets: {} })
+      await submit(page)
+
+      await vi.waitFor(() => expect(requestsMade).toBe(1))
+      expect(sentParameters()).toMatchObject({ 1: { input: false } })
+    })
+
     it('opens on the default, and offers a restricted one\'s values to choose from', async () => {
       workflowParameters = {
         1: aWorkflowParameter({ type: 'text', label: 'Genome', default: 'hg38', restrictions: [{ value: 'hg38', label: 'Human' }, { value: 'mm10', label: 'Mouse' }] }),
@@ -470,6 +485,23 @@ describe('the playground\'s start page', () => {
       await vi.waitFor(() => expect(requestsMade).toBe(1))
       expect(sentParameters()).toMatchObject({ 1: { input: 'mm10' } })
     })
+  })
+
+  // R2 of !326: Q5, an optional input's choice can be taken back.
+  it('leaves out an optional input whose dataset was chosen, then taken back', async () => {
+    workflowInputs = { 0: anInput('Replicon'), 1: { ...anInput('Extra reads'), optional: true } }
+    const page = await mountPage()
+    await chooseTheWorkflow(page)
+
+    await fillIn(page, { name: 'Integron run', datasets: { 0: 'reads.fastq', 1: 'genome.fasta' } })
+    // `setValue` picks a disabled option too, which a reader cannot
+    const none = page.findAll('select[name="inputs.1"] option').find(option => option.text() === 'No dataset')
+    expect(none?.attributes('disabled')).toBeUndefined()
+    await choose(page, 'select[name="inputs.1"]', 'No dataset')
+    await submit(page)
+
+    await vi.waitFor(() => expect(requestsMade).toBe(1))
+    expect(lastBody?.datamap).toEqual({ 0: DATASETS[0] })
   })
 
   // The browser's `required` lets spaces through. The schema trims first, so
