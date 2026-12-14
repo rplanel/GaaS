@@ -15,7 +15,7 @@
  * button is disabled by, so a node and the button cannot disagree.
  */
 
-import type { StartAnalysisWorkflowParameter, StartAnalysisWorkflowParameterValue, UnavailableTool } from 'nuxt-galaxy'
+import type { StartAnalysisInput, StartAnalysisWorkflowParameter, StartAnalysisWorkflowParameterValue, UnavailableTool } from 'nuxt-galaxy'
 import type { StepMark } from './stepMarks'
 import { unconnectedInputsRefuseInvocation, workflowParameterMissing } from '#imports'
 
@@ -33,7 +33,7 @@ export interface StartMarksGate {
    * The workflow's inputs, by step, as its description declares them. Every
    * one needs a dataset but those it can run without (#325).
    */
-  readonly inputs: Readonly<Record<string, { readonly optional: boolean }>>
+  readonly inputs: Readonly<Record<string, StartAnalysisInput>>
   /** The dataset chosen for each input so far; an absent or empty key is none. */
   readonly chosenInputs: Readonly<Record<string, unknown>>
   /** The workflow's Workflow parameters, by step, as its description declares them (#324). */

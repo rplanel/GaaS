@@ -118,13 +118,22 @@ describe('startMarks', () => {
       expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: false } }))['1']).toBeUndefined()
     })
 
-    it('leaves one unmarked that is optional, or has a default Galaxy runs on', () => {
+    it('leaves an optional one unmarked while it has no value', () => {
       const marks = startMarks(gate({
-        workflowParameters: { 1: { optional: true, default: null }, 2: { optional: false, default: 10 } },
+        workflowParameters: { 1: { optional: true, default: null } },
         workflowParameterValues: {},
       }))
 
       expect(marks).toEqual({})
+    })
+
+    // The field opens on the default; emptied, it refuses the start as the
+    // field says, so the node says so too.
+    it('marks a required one with a default once it is emptied', () => {
+      const workflowParameters = { 1: { optional: false, default: 10 } }
+
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: 10 } }))['1']).toBeUndefined()
+      expect(startMarks(gate({ workflowParameters, workflowParameterValues: { 1: '' } }))['1']?.state).toBe('cannotRun')
     })
   })
 

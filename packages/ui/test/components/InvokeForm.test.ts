@@ -1235,6 +1235,49 @@ describe('a workflow parameter', () => {
     expect(lastBody?.parameters).toMatchObject({ 1: { input: 'mm10' } })
   })
 
+  // Q8: a required one is refused empty, a default only fills it in first.
+  it('refuses a required one with a default once the reader empties it', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'text', default: 'GRCh38', label: 'Genome' }) }
+    const form = await mountForm()
+    const widget = await parameterWidget(form, '1', 'GalaxyTextToolParameter')
+
+    widget.vm.$emit('update:modelValue', '')
+    await nextTick()
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(parameterField(form, '1').text()).toContain('Required')
+    })
+    expect(requestsMade).toBe(0)
+  })
+
+  it('leaves an optional boolean out until the reader sets it, and opens a required one off', async () => {
+    workflowParameters = {
+      1: aWorkflowParameter({ type: 'boolean', optional: true, label: 'Verbose' }),
+      2: aWorkflowParameter({ type: 'boolean', label: 'Strict', uuid: 'parameter-uuid-2' }),
+    }
+    const form = await mountForm()
+    await parameterWidget(form, '1', 'GalaxyBooleanToolParameter')
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).not.toHaveProperty('1')
+    expect(lastBody?.parameters).toMatchObject({ 2: { input: false } })
+  })
+
+  it('opens on the default, on a copy whose analysis was given no value for it', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'text', default: 'GRCh38', label: 'Genome' }) }
+    storedParameters = {}
+    const form = await mountForm({ analysisId: 13 })
+    const widget = await parameterWidget(form, '1', 'GalaxyTextToolParameter')
+
+    await vi.waitFor(() => {
+      expect(widget.props('modelValue')).toBe('GRCh38')
+    })
+  })
+
   it('offers again, on a copy, the value the earlier analysis was given, and sends it once', async () => {
     workflowParameters = { 1: aWorkflowParameter() }
     storedParameters = { 1: { input: 7 } }

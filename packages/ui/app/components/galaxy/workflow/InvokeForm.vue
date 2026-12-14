@@ -404,15 +404,17 @@ const parameterModelSource = computed(() => [
 
 /**
  * What each Workflow parameter's field opens with (#324): the value a copied
- * analysis was given, else the default its author saved. A boolean with
- * neither opens off, which is what its switch shows, rather than with no
- * value its switch cannot show.
+ * analysis was given, else the default its author saved, else nothing. A
+ * required boolean with neither opens off, which is what its switch shows:
+ * a switch has no "no value" to show, and refusing one that reads off would
+ * be refusing what the reader sees as a value. An optional one stays without
+ * a value until it is touched, so it is left out as an empty optional is.
  */
 function seededWorkflowParameters(copied: Record<string, Record<string, unknown>> | undefined) {
   return Object.fromEntries(Object.entries(toValue(workflowParameters)).map(([stepId, parameter]) => {
     const fromCopy = copied?.[stepId]?.input as StartAnalysisWorkflowParameterValue
-    const seeded = copied ? fromCopy : parameter.default
-    return [stepId, seeded ?? (parameter.type === 'boolean' && copied === undefined ? false : undefined)]
+    const requiredBoolean = parameter.type === 'boolean' && !parameter.optional
+    return [stepId, fromCopy ?? parameter.default ?? (requiredBoolean ? false : undefined)]
   }))
 }
 
