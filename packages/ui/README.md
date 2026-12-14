@@ -13,7 +13,7 @@ GaaS is in beta: install from the `beta` tag. [Documentation](https://gaas-27bbb
 
 ## Quick setup
 
-In a Nuxt 4 app:
+In a Nuxt 4 app created with the Nuxt UI module (`pnpm create nuxt`, then select Nuxt UI when prompted):
 
 ```bash
 pnpm add @gaas/ui@beta @nuxtjs/supabase tailwindcss better-sqlite3

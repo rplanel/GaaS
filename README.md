@@ -37,7 +37,7 @@ The workspace also holds [`docs/`](docs), the documentation site, and [`playgrou
 To start a Nuxt 4 application on the UI layer:
 
 ```bash
-pnpm create nuxt my-gaas-app
+pnpm create nuxt my-gaas-app   # select the Nuxt UI module when prompted
 cd my-gaas-app
 pnpm add @gaas/ui@beta @nuxtjs/supabase tailwindcss better-sqlite3
 rm app/app.vue   # the starter's page would hide the layer's
