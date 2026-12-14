@@ -14,6 +14,7 @@ import { AnalysisFiles } from './analysisFiles'
 import { finalizeAnalysisMonitoringEffect, insertAnalysisMonitoringEffect } from './analysisMonitoring'
 import { insertAnalysisInputEffect, updateInputDatasetMetadataEffect } from './datasets/input'
 import { takeExactlyOne, takeUniqueOrNull } from './helper'
+import { describeNotAnInvocation, isGalaxyInvocation } from './invocationShape'
 import { UNFINISHED_INVOCATION_STATES } from './sync/unfinished'
 
 export { isInvocationTerminalState } from './analysisMonitoring'
@@ -49,6 +50,14 @@ export interface AnalysisInputDataset {
 
 /** The datasets an analysis is started with, by input step. */
 export type AnalysisInputDatasets = Record<string, AnalysisInputDataset>
+
+/**
+ * Galaxy took the invocation, and answered the read of it with something
+ * that is not one — a maintenance or proxy page above all (#261).
+ */
+export class NotAnInvocationError extends Data.TaggedError('NotAnInvocationError')<{
+  readonly message: string
+}> { }
 
 export function runAnalysis(
   analysisName: string,
@@ -88,6 +97,22 @@ export function runAnalysis(
 
     }
     const invocation = yield* bt.getInvocationEffect(galaxyInvocation.id)
+    // stored on the row below and read by every later sync, so an answer
+    // that is not an invocation fails the start before any row is written
+    // (#261), as #260 made it fail a sync; the caller's compensation then
+    // takes the prepared history back out. The caller reads the message, so
+    // what Galaxy sent goes to the log only.
+    if (!isGalaxyInvocation(invocation)) {
+      yield* Effect.logError('invocation answer is not an invocation').pipe(
+        Effect.annotateLogs({
+          galaxyInvocationId: galaxyInvocation.id,
+          galaxyAnswer: describeNotAnInvocation(invocation),
+        }),
+      )
+      return yield* Effect.fail(new NotAnInvocationError({
+        message: 'Galaxy did not confirm that the analysis started',
+      }))
+    }
     const newAnalysis = {
       name: analysisName,
       historyId,

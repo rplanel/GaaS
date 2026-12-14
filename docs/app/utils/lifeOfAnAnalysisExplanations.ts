@@ -78,7 +78,7 @@ export const lifeOfAnAnalysisExplanations = {
     linkText: 'blendtype: File Uploads'
   },
   'invoke': {
-    text: 'The server asks Galaxy to run the revision the version is pinned to, on the uploaded datasets and with the parameters the user changed. Galaxy answers with an invocation.',
+    text: 'The server asks Galaxy to run the revision the version is pinned to, on the uploaded datasets and with the parameters the user changed. Galaxy answers with an invocation, which the server reads back. If Galaxy answers that read with something else, such as a maintenance page, the history is taken back out and the caller is answered with 503.',
     to: '/packages/blendtype/workflows#invoking-a-workflow',
     linkText: 'blendtype: Invoking a Workflow'
   },

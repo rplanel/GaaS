@@ -56,6 +56,7 @@ class WorkflowRetiredError extends Data.TaggedError('WorkflowRetiredError')<{ re
 class CreateGalaxyHistoryError extends Data.TaggedError('CreateGalaxyHistoryError')<{ readonly message: string }> {}
 class GalaxyServiceUnavailable extends Data.TaggedError('GalaxyServiceUnavailable')<{ readonly message: string }> {}
 class CheckGalaxyHealthError extends Data.TaggedError('CheckGalaxyHealthError')<{ readonly message: string }> {}
+class NotAnInvocationError extends Data.TaggedError('NotAnInvocationError')<{ readonly message: string }> {}
 // `blendtype`'s own failure for a Galaxy call, with the shape it gives a
 // refused invocation: the status Galaxy answered and the sentence it wrote.
 class WorkflowError extends Data.TaggedError('WorkflowError')<{ readonly message: string, readonly workflowId?: string, readonly statusCode?: number }> {}
@@ -471,6 +472,25 @@ describe('post /api/db/analyses', () => {
           cause: expect.stringContaining('the following required tools are not installed: fastp (version 0.23.4)'),
         }),
       )
+      expect(mocks.discardPreparedHistoryEffect).toHaveBeenCalledWith(
+        mockDbHistory.galaxyId,
+        mockDbHistory.id,
+      )
+    })
+
+    // #261. Galaxy took the invocation and answered the read of it with
+    // something else, a maintenance page above all: Galaxy being unwell, as
+    // when it prepares nothing, so the same 503.
+    it('takes it back out and answers 503 when Galaxy\'s answer is not an invocation', async () => {
+      mocks.runAnalysis.mockReturnValue(
+        Effect.fail(new NotAnInvocationError({ message: 'Galaxy did not confirm that the analysis started' })),
+      )
+      const handler = await loadHandler()
+
+      await expect(handler(event)).rejects.toMatchObject({
+        statusCode: 503,
+        statusMessage: 'Galaxy did not confirm that the analysis started',
+      })
       expect(mocks.discardPreparedHistoryEffect).toHaveBeenCalledWith(
         mockDbHistory.galaxyId,
         mockDbHistory.id,
