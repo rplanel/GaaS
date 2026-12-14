@@ -1,73 +1,45 @@
-# Nuxt Layer Starter
+# @gaas/ui
 
-Create Nuxt extendable layer with this GitHub template.
+The Nuxt layer of [GaaS](https://github.com/rplanel/GaaS) (Galaxy as a Service): the pages, layouts and components of a web application that runs [Galaxy](https://galaxyproject.org) workflows for its users. It is built with [Nuxt UI](https://ui.nuxt.com) and Tailwind CSS over the [`nuxt-galaxy`](https://www.npmjs.com/package/nuxt-galaxy) module, which it installs.
 
-## Setup
+- **Workflows:** each published workflow drawn as a graph, with the start form that starts an analysis, its parameters set on the graph or in a list.
+- **Analyses:** each analysis's jobs as they run, its results in the results view written for its workflow (or the generic one), and a rerun page. Tabular outputs open as summary tables you can filter, sort and search, queried in the browser.
+- **Datasets:** upload and manage the datasets an analysis takes.
+- **Administration:** publish a Galaxy workflow as a version, read whether each version can still run, retire versions, manage users, and read usage statistics.
+- **Accounts:** sign-in, sign-up, email confirmation and profile pages.
+- **Wiki:** Markdown pages from your app's `content/`, with search, navigation and DOI citations followed by a bibliography.
 
-Make sure to install the dependencies:
+GaaS is in beta: install from the `beta` tag. [Documentation](https://gaas-27bbb8.pages.pasteur.fr/packages/gaas-ui) · [Release notes](https://github.com/rplanel/GaaS/blob/main/CHANGELOG.md)
 
-```bash
-pnpm install
-```
+## Quick setup
 
-## Working on your layer
-
-Your layer is at the root of this repository, it is exactly like a regular Nuxt project, except you can publish it on NPM.
-
-The `.playground` directory should help you on trying your layer during development.
-
-Running `pnpm dev` will prepare and boot `.playground` directory, which imports your layer itself.
-
-## Distributing your layer
-
-Your Nuxt layer is shaped exactly the same as any other Nuxt project, except you can publish it on NPM.
-
-To do so, you only have to check if `files` in `package.json` are valid, then run:
+In a Nuxt 4 app:
 
 ```bash
-npm publish --access public
+pnpm add @gaas/ui@beta @nuxtjs/supabase tailwindcss better-sqlite3
 ```
-
-Once done, your users will only have to run:
-
-```bash
-npm install --save your-layer
-```
-
-Then add the dependency to their `extends` in `nuxt.config`:
 
 ```ts
-defineNuxtConfig({
-  extends: 'your-layer'
+// nuxt.config.ts
+export default defineNuxtConfig({
+  extends: ['@gaas/ui'],
 })
 ```
 
-## Development Server
+```css
+/* app/assets/css/main.css */
+@import 'tailwindcss';
+@import '@nuxt/ui';
 
-Start the development server on http://localhost:3000
-
-```bash
-pnpm dev
+@source "../../../node_modules/@gaas/ui";
 ```
 
-## Production
+The app also needs the Galaxy and Supabase settings `nuxt-galaxy` reads. The [installation guide](https://gaas-27bbb8.pages.pasteur.fr/get-started/installation) walks through each step, and the [package documentation](https://gaas-27bbb8.pages.pasteur.fr/packages/gaas-ui) covers the landing page, results views and the wiki.
 
-Build the application for production:
+## Contributing
 
-```bash
-pnpm build
-```
+`@gaas/ui` is developed in the [GaaS monorepo](https://github.com/rplanel/GaaS). Its root README covers setting up the workspace and running the checks, and [`AGENTS.md`](https://github.com/rplanel/GaaS/blob/main/packages/ui/AGENTS.md) holds the rules this package follows.
 
-Or statically generate it with:
+## Licence
 
-```bash
-pnpm generate
-```
-
-Locally preview production build:
-
-```bash
-pnpm preview
-```
-
-Checkout the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
+MIT, copyright Institut Pasteur.
