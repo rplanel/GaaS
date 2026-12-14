@@ -14,7 +14,7 @@
 
 import type { GraphDirection, WorkflowGraphEdge, WorkflowGraphNode } from '../app/utils/workflowGraph'
 import { Position } from '@vue-flow/core'
-import { anchorAlong, connectionPath, handleSides } from '../app/utils/workflowGraph'
+import { anchorAlong, connectionPath, handleSides } from '../app/utils/workflowGraphLayout'
 
 export interface Point {
   readonly x: number

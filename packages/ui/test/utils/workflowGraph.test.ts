@@ -12,7 +12,8 @@
 import type { EdgeLabel, NodeLabel } from '@dagrejs/dagre'
 import type { JobState } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
-import type { ConnectionRoute, GraphDirection } from '../../app/utils/workflowGraph'
+import type { GraphDirection } from '../../app/utils/workflowGraph'
+import type { ConnectionRoute } from '../../app/utils/workflowGraphLayout'
 import { Graph, layout } from '@dagrejs/dagre'
 import { getBezierPath, Position } from '@vue-flow/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,16 +22,18 @@ import { aStep, describedSteps } from '../../../nuxt-galaxy/test/describedSteps'
 import { stepMarks } from '../../app/utils/stepMarks'
 import { toolDisplayName } from '../../app/utils/toolName'
 import {
-  anchorAlong,
-  animatedEdges,
-  connectionPath,
-  dagreGraph,
-  handleSides,
   stepNodeLabel,
   stepsAtPath,
   subworkflowTrail,
   workflowGraph,
 } from '../../app/utils/workflowGraph'
+import {
+  anchorAlong,
+  animatedEdges,
+  connectionPath,
+  dagreGraph,
+  handleSides,
+} from '../../app/utils/workflowGraphLayout'
 import { crossings, drawnLine, entersStep } from '../drawnLines'
 
 /**
