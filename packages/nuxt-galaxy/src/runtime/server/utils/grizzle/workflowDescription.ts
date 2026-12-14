@@ -1,6 +1,6 @@
 import type { GalaxyFetch, GalaxyTool } from 'blendtype'
 import type { GalaxyCache } from '../galaxyCache'
-import type { DescribedStep, DescribedWorkflowInput } from './storedDefinition'
+import type { DescribedStep, DescribedWorkflowInput, DescribedWorkflowParameter } from './storedDefinition'
 import type { GalaxyUserNotFoundError, GetCurrentUserError } from './user'
 import type { UnavailableTool } from './workflowTools'
 import { galaxyWorkflowExportSchema } from 'blendtype'
@@ -9,7 +9,7 @@ import { Data, Effect } from 'effect'
 import { workflows } from '../../db/schema/galaxy/workflows'
 import { Drizzle } from '../drizzle'
 import { takeUniqueOrNull } from './helper'
-import { describedInputsOf, describedStepsOf, predatesWidenedSchema } from './storedDefinition'
+import { describedInputsOf, describedStepsOf, describedWorkflowParametersOf, predatesWidenedSchema } from './storedDefinition'
 import { getCurrentUserEffect } from './user'
 import { pinnedToolsOfSteps, resolvePinnedToolsEffect } from './workflowTools'
 
@@ -97,7 +97,10 @@ export class ReadStoredDefinitionError extends Data.TaggedError('ReadStoredDefin
  */
 export interface WorkflowDescription {
   readonly steps: Record<string, DescribedStep>
+  /** The dataset inputs, each saying whether the workflow runs without it. */
   readonly inputs: Record<string, DescribedWorkflowInput>
+  /** The values the workflow asks for at start, its `parameter_input` steps (#324). */
+  readonly workflowParameters: Record<string, DescribedWorkflowParameter>
   readonly tools: Record<string, GalaxyTool>
   readonly unavailable: UnavailableTool[]
 }
@@ -187,6 +190,7 @@ export function workflowDescriptionEffect(
     return {
       steps,
       inputs: describedInputsOf(steps),
+      workflowParameters: describedWorkflowParametersOf(steps),
       tools,
       unavailable,
     }

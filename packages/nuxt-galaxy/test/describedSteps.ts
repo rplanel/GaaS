@@ -21,11 +21,11 @@
 import type { GalaxyTool } from 'blendtype'
 import type { GalaxyCache } from '../src/runtime/server/utils/galaxyCache'
 import type { ResolvedTools } from '../src/runtime/server/utils/grizzle/workflowTools'
-import type { DescribedStep, DescribedWorkflowInput } from '../src/runtime/types/nuxt-galaxy'
+import type { DescribedStep, DescribedWorkflowInput, DescribedWorkflowParameter } from '../src/runtime/types/nuxt-galaxy'
 import type { WorkflowFixture } from './characterisation/fixtures'
 import { GalaxyApiError, GalaxyFetch, galaxyWorkflowExportSchema } from 'blendtype'
 import { Effect, Layer } from 'effect'
-import { describedInputsOf, describedStepsOf } from '../src/runtime/server/utils/grizzle/storedDefinition'
+import { describedInputsOf, describedStepsOf, describedWorkflowParametersOf } from '../src/runtime/server/utils/grizzle/storedDefinition'
 import { pinnedToolsOfSteps, resolvePinnedToolsEffect } from '../src/runtime/server/utils/grizzle/workflowTools'
 import { loadFixture } from './characterisation/fixtures'
 
@@ -47,9 +47,10 @@ import { loadFixture } from './characterisation/fixtures'
 export function describedRevision(fixture: WorkflowFixture): {
   steps: Record<string, DescribedStep>
   inputs: Record<string, DescribedWorkflowInput>
+  workflowParameters: Record<string, DescribedWorkflowParameter>
 } {
   const steps = describedStepsOf(galaxyWorkflowExportSchema.loose().parse(fixture.exported))
-  return { steps, inputs: describedInputsOf(steps) }
+  return { steps, inputs: describedInputsOf(steps), workflowParameters: describedWorkflowParametersOf(steps) }
 }
 
 /**
@@ -84,9 +85,9 @@ const rememberingNothing: GalaxyCache = {
  * answer for a pin throws, rather than guess: that recording is incomplete.
  */
 export async function describedAnswer(fixture: WorkflowFixture): Promise<ReturnType<typeof describedRevision> & ResolvedTools> {
-  const { steps, inputs } = describedRevision(fixture)
+  const { steps, inputs, workflowParameters } = describedRevision(fixture)
   if (!fixture.manifest.toolsRecorded) {
-    return { steps, inputs, tools: {}, unavailable: [] }
+    return { steps, inputs, workflowParameters, tools: {}, unavailable: [] }
   }
   // Checked here rather than in the replay: a fetch that fails is folded by
   // the split into `unreachable`, so a missing answer would be served as an
@@ -106,7 +107,7 @@ export async function describedAnswer(fixture: WorkflowFixture): Promise<ReturnT
     Effect.provide(Layer.succeed(GalaxyFetch, replayingGalaxy(fixture))),
     Effect.runPromise,
   )
-  return { steps, inputs, ...resolved }
+  return { steps, inputs, workflowParameters, ...resolved }
 }
 
 /**

@@ -144,6 +144,8 @@ export function useGalaxyWorkflowDescription(
 
   const workflowSteps = computed<Record<string, DescribedStep>>(() => toValue(description)?.steps ?? {})
   const workflowInputs = computed(() => toValue(description)?.inputs ?? {})
+  /** The values the workflow asks for at start, its `parameter_input` steps (#324). */
+  const workflowParameters = computed(() => toValue(description)?.workflowParameters ?? {})
 
   /**
    * The steps that run a tool: type `tool`, with both a `tool_id` and a
@@ -300,6 +302,7 @@ export function useGalaxyWorkflowDescription(
     description,
     workflowSteps,
     workflowInputs,
+    workflowParameters,
     workflowToolSteps,
     workflowParametersModel,
     stepToTool,

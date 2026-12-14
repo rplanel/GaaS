@@ -65,6 +65,7 @@ describe('a built-in tool pinned at two versions, one of them unavailable', () =
   const description: WorkflowDescription = {
     steps: { 1: toolStep(1, CUT, '1.0.2'), 2: toolStep(2, CUT, '1.0.1') },
     inputs: {},
+    workflowParameters: {},
     tools: { [`${CUT}@1.0.2`]: cut102 },
     unavailable: [{ toolId: CUT, toolVersion: '1.0.1', reason: 'version_mismatch', servedVersion: '1.0.2' }],
   }

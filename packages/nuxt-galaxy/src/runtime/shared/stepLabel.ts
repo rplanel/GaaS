@@ -47,6 +47,17 @@ export function isInputStep<T extends LabellableStep>(
 }
 
 /**
+ * Whether this input step takes a dataset, which makes it an **Input** in
+ * GaaS's sense. A `parameter_input` step is a **Workflow parameter** instead:
+ * no dataset fills it (#324).
+ */
+export function isDatasetInputStep<T extends LabellableStep>(
+  step: T,
+): step is T & { type: 'data_input' | 'data_collection_input' } {
+  return step.type === 'data_input' || step.type === 'data_collection_input'
+}
+
+/**
  * What to call an input step: the author's own label, else the `name` in the
  * step's saved state, else what the type is called.
  *

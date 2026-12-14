@@ -1,6 +1,8 @@
 import type { WorkflowStepExport } from 'blendtype'
 import { describe, expect, it } from 'vitest'
-import { describedInputsOf, describedStepsOf, predatesWidenedSchema } from '../../../../src/runtime/server/utils/grizzle/storedDefinition'
+import { describedInputsOf, describedStepsOf, describedWorkflowParametersOf, predatesWidenedSchema } from '../../../../src/runtime/server/utils/grizzle/storedDefinition'
+import { FIXTURES, loadFixture } from '../../../characterisation/fixtures'
+import { describedRevision } from '../../../describedSteps'
 import { connection, dataInputStep, pauseStep, subworkflowStep, toolStep, workflowDefinition } from '../../workflowDefinition'
 
 /**
@@ -182,15 +184,25 @@ describe('describedInputsOf', () => {
       0: dataInputStep(0, null, { tool_state: '{"optional": false, "name": "Named in state"}' }),
       1: dataInputStep(1, null),
       2: dataInputStep(2, null, { type: 'data_collection_input' }),
-      3: dataInputStep(3, null, { type: 'parameter_input' }),
     })))
 
     expect(Object.values(inputs).map(input => input.label)).toEqual([
       'Named in state',
       'Input Dataset',
       'Input Dataset Collection',
-      'Input Parameter',
     ])
+  })
+
+  // #324. Galaxy counts a `parameter_input` step among a workflow's inputs;
+  // no dataset fills it, so a start form asking for one could never be
+  // satisfied. It is a workflow parameter, described on its own.
+  it('declares no input for a workflow parameter', () => {
+    const inputs = describedInputsOf(describedStepsOf(workflowDefinition({
+      0: dataInputStep(0, 'Reads'),
+      1: dataInputStep(1, 'Threshold', { type: 'parameter_input', tool_state: '{"parameter_type": "integer", "optional": false}' }),
+    })))
+
+    expect(Object.keys(inputs)).toEqual(['0'])
   })
 
   it('declares no input for a tool step', () => {
@@ -200,6 +212,99 @@ describe('describedInputsOf', () => {
     })))
 
     expect(Object.keys(inputs)).toEqual(['0'])
+  })
+})
+
+/**
+ * #324. What a start form needs to offer a field for each workflow parameter:
+ * the step's saved state, read as Galaxy's `InputParameterModule` reads it
+ * (`get_runtime_inputs`, `lib/galaxy/workflow/modules.py` at 26.1).
+ */
+describe('describedWorkflowParametersOf', () => {
+  function aWorkflowParameter(id: number, label: string | null, state: Record<string, unknown>) {
+    return dataInputStep(id, label, { type: 'parameter_input', tool_state: JSON.stringify(state) })
+  }
+
+  it('describes the three a real export carries, required and with no default', () => {
+    // The parameter steps of the `subworkflow-nested` recording, verbatim.
+    const parameters = describedWorkflowParametersOf(describedStepsOf(workflowDefinition({
+      0: dataInputStep(0, 'Reads'),
+      1: aWorkflowParameter(1, 'reference genome', { validators: [], restrictOnConnections: true, parameter_type: 'text', optional: false }),
+      4: aWorkflowParameter(4, 'Barcode Size is same size of the Read', { validators: [], parameter_type: 'boolean', optional: false }),
+      7: aWorkflowParameter(7, 'Number of expected cells', { validators: [], parameter_type: 'integer', optional: false }),
+    })))
+
+    expect(parameters).toEqual({
+      1: { label: 'reference genome', uuid: 'uuid-1', type: 'text', optional: false, default: null, restrictions: null },
+      4: { label: 'Barcode Size is same size of the Read', uuid: 'uuid-4', type: 'boolean', optional: false, default: null, restrictions: null },
+      7: { label: 'Number of expected cells', uuid: 'uuid-7', type: 'integer', optional: false, default: null, restrictions: null },
+    })
+  })
+
+  it('carries a default and the optional flag the author gave it', () => {
+    const parameters = describedWorkflowParametersOf(describedStepsOf(workflowDefinition({
+      0: aWorkflowParameter(0, 'Threshold', { parameter_type: 'float', optional: true, default: 0.5 }),
+      1: aWorkflowParameter(1, 'Keep going', { parameter_type: 'boolean', optional: false, default: false }),
+    })))
+
+    expect(parameters[0]).toMatchObject({ type: 'float', optional: true, default: 0.5 })
+    expect(parameters[1]).toMatchObject({ type: 'boolean', optional: false, default: false })
+  })
+
+  it('reads a text parameter\'s restrictions as options, each a value with a label', () => {
+    const parameters = describedWorkflowParametersOf(describedStepsOf(workflowDefinition({
+      0: aWorkflowParameter(0, 'Mode', { parameter_type: 'text', optional: false, restrictions: ['fast', { value: 'slow', label: 'Thorough' }] }),
+      // Galaxy reads restrictions on a text parameter only.
+      1: aWorkflowParameter(1, 'Count', { parameter_type: 'integer', optional: false, restrictions: ['1', '2'] }),
+    })))
+
+    expect(parameters[0]?.restrictions).toEqual([
+      { value: 'fast', label: 'fast' },
+      { value: 'slow', label: 'Thorough' },
+    ])
+    expect(parameters[1]?.restrictions).toBeNull()
+  })
+
+  it('names one by the label, then the name in its state, then what Galaxy calls the type', () => {
+    const parameters = describedWorkflowParametersOf(describedStepsOf(workflowDefinition({
+      0: aWorkflowParameter(0, null, { parameter_type: 'text', optional: false, name: 'Named in state' }),
+      1: aWorkflowParameter(1, null, { parameter_type: 'text', optional: false }),
+    })))
+
+    expect(parameters[0]?.label).toBe('Named in state')
+    expect(parameters[1]?.label).toBe('Input Parameter')
+  })
+
+  it('reads a state with no type as text, which is Galaxy\'s default', () => {
+    const parameters = describedWorkflowParametersOf(describedStepsOf(workflowDefinition({
+      0: dataInputStep(0, 'Unreadable', { type: 'parameter_input', tool_state: 'not json' }),
+    })))
+
+    expect(parameters[0]).toMatchObject({ type: 'text', optional: false, default: null, restrictions: null })
+  })
+
+  // On a recording that has them: three `parameter_input` steps among the
+  // eight Galaxy's `GET /api/workflows/{id}` lists as inputs. Split out, and
+  // the two lists together, in Galaxy's three fields, are still its list.
+  it('splits a recorded workflow\'s parameters out of the inputs Galaxy lists, losing none', () => {
+    const recorded = loadFixture(FIXTURES.subworkflowNested)
+    const { inputs, workflowParameters } = describedRevision(recorded)
+
+    expect(Object.keys(workflowParameters)).toEqual(['1', '4', '7'])
+    expect(Object.keys(inputs)).toEqual(['0', '2', '3', '5', '6'])
+    expect(Object.fromEntries([
+      ...Object.entries(inputs).map(([step, { label, value, uuid }]) => [step, { label, value, uuid }]),
+      ...Object.entries(workflowParameters).map(([step, { label, uuid }]) => [step, { label, value: '', uuid }]),
+    ])).toEqual(recorded.live.inputs)
+  })
+
+  it('describes no dataset input and no tool step', () => {
+    const parameters = describedWorkflowParametersOf(describedStepsOf(workflowDefinition({
+      0: dataInputStep(0, 'Reads'),
+      1: toolStep(1, FOO, '1.2.3+galaxy0'),
+    })))
+
+    expect(parameters).toEqual({})
   })
 })
 
