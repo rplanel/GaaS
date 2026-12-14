@@ -54,15 +54,20 @@ function isEmptyValue(value: StartAnalysisWorkflowParameterValue): value is '' |
 
 /**
  * Whether a Workflow parameter holding this value would refuse the start
- * (#324): one that is not optional and has no default, left empty. The one
- * verdict the start schema refuses by and a UI marks a step by, so a field's
- * error and a graph's Cannot run cannot disagree. The server refuses the same.
+ * (#324): one that is not optional, left empty. The one verdict the start
+ * schema refuses by and a UI marks a step by, so a field's error and a
+ * graph's Cannot run cannot disagree.
+ *
+ * Stricter than the server, which refuses only one with no default, since
+ * Galaxy runs the others on it: a form opens such a field on its default, so
+ * a reader who empties it is told rather than left looking at an empty field
+ * Galaxy would fill.
  */
 export function workflowParameterMissing(
   parameter: StartAnalysisWorkflowParameter,
   value: StartAnalysisWorkflowParameterValue,
 ): boolean {
-  return !parameter.optional && parameter.default === null && isEmptyValue(value)
+  return !parameter.optional && isEmptyValue(value)
 }
 
 /**
@@ -83,7 +88,7 @@ export function workflowParameterMissing(
  * `workflowParameters` is the description's own `workflowParameters` (#324).
  * Each one's value is a field of the form, keyed by step, so a required one
  * left empty is refused on its own field as a dataset input is. One that is
- * not optional and has no default is required: the server refuses it too.
+ * not optional is required (`workflowParameterMissing`).
  * The output is what the request's `parameters` carries for them, each value
  * under its step as `{ input: <value> }`, to merge with the steps' tool
  * parameters. An empty one is left out, so Galaxy runs it on its default.

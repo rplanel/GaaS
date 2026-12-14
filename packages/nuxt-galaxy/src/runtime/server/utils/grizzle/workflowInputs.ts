@@ -5,6 +5,7 @@
 import type { GalaxyWorkflowParameterInput, WorkflowStepType } from 'blendtype'
 import { Data, Effect } from 'effect'
 import { inputStepIsOptional } from '../../../shared/stepLabel'
+import { workflowParameterDefaultOf } from './storedDefinition'
 
 /**
  * The datamap cannot start the workflow it names.
@@ -260,15 +261,13 @@ function declaredWorkflowParameters(definition: unknown): DeclaredWorkflowParame
     })
     .filter(([, step]) => step.type === 'parameter_input')
     .map(([key, step]) => {
-      const state = stateOf(step)
-      const saved = state?.default
       return {
         step: key,
         label: labelOf(step),
         // Galaxy falls back to the step's default when nothing is supplied
         // (`InputParameterModule.get_input_value`), so one saved with a
         // default runs without a value as an optional one does.
-        mayBeLeftEmpty: isOptional(step) || (saved !== undefined && saved !== null),
+        mayBeLeftEmpty: isOptional(step) || workflowParameterDefaultOf(stateOf(step) ?? {}) !== null,
       }
     })
     .sort((a, b) => byStepIndex(a.step, b.step))

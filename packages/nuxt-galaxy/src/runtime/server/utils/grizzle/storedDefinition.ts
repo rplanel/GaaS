@@ -383,7 +383,13 @@ function workflowParameterTypeOf(state: Readonly<Record<string, unknown>>): Work
   return (WORKFLOW_PARAMETER_TYPES as readonly unknown[]).includes(declared) ? declared as WorkflowParameterType : 'text'
 }
 
-function workflowParameterDefaultOf(state: Readonly<Record<string, unknown>>): WorkflowParameterDefault | null {
+/**
+ * The default a Workflow parameter's author saved, or `null` for none: only a
+ * scalar is a value Galaxy can run on. Shared with the start endpoint's
+ * refusal, so what the form opens a field on and what the server lets be
+ * left empty are one rule.
+ */
+export function workflowParameterDefaultOf(state: Readonly<Record<string, unknown>>): WorkflowParameterDefault | null {
   const saved = state.default
   return typeof saved === 'string' || typeof saved === 'number' || typeof saved === 'boolean' ? saved : null
 }

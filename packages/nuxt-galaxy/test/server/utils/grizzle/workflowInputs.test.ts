@@ -318,6 +318,16 @@ describe('workflowParameterMismatchReason', () => {
     expect(workflowParameterMismatchReason(withParameters, { 1: { input: '' } })).toBe('No value was provided for the workflow parameter "Threshold"')
   })
 
+  // The rule the description opens a field on (`workflowParameterDefaultOf`):
+  // a default that is not a scalar is no value Galaxy can run on.
+  it('names one whose saved default is not a value, as if it had none', () => {
+    const definition = definitionWithSteps({
+      0: aWorkflowParameter(0, 'Threshold', { parameter_type: 'integer', optional: false, default: [] }),
+    })
+
+    expect(workflowParameterMismatchReason(definition, {})).toBe('No value was provided for the workflow parameter "Threshold"')
+  })
+
   it('names every one, and an unlabelled one by its step', () => {
     const definition = definitionWithSteps({
       0: aWorkflowParameter(0, 'Threshold', { parameter_type: 'integer', optional: false }),

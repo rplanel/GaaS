@@ -126,10 +126,16 @@ describe('startAnalysisSchema: workflow parameters', () => {
       .toEqual([{ path: 'workflowParameters.1', message: 'Required' }])
   })
 
-  it('leaves out an optional one left empty, and one with a default, so Galaxy takes the default', () => {
-    const parsed = parse({ 1: '', 2: undefined }, { 1: optionalParameter, 2: withDefault })
+  it('leaves out an optional one left empty, so Galaxy runs without it', () => {
+    const parsed = parse({ 1: '', 2: undefined }, { 1: optionalParameter, 2: optionalParameter })
 
     expect(parsed.success && parsed.data.workflowParameters).toEqual({})
+  })
+
+  // The field opens on the default; emptied, it is refused rather than sent
+  // as nothing for Galaxy to fill in behind the reader's back.
+  it('refuses a required one with a default, once emptied', () => {
+    expect(parse({ 1: '' }, { 1: withDefault }).success).toBe(false)
   })
 
   it('sends nothing for a step the workflow does not declare as a workflow parameter', () => {
@@ -158,7 +164,8 @@ describe('workflowParameterMissing', () => {
     ['a required one given 0', { optional: false, default: null }, 0, false],
     ['a required one given false', { optional: false, default: null }, false, false],
     ['an optional one with no value', { optional: true, default: null }, undefined, false],
-    ['one with a default and no value', { optional: false, default: 'a' }, null, false],
+    ['a required one with a default, cleared', { optional: false, default: 'a' }, '', true],
+    ['an optional one with a default and no value', { optional: true, default: 'a' }, null, false],
   ] as const)('%s: %s', (_, parameter, value, missing) => {
     expect(workflowParameterMissing(parameter, value)).toBe(missing)
   })

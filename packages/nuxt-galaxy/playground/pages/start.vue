@@ -76,15 +76,16 @@ watch(workflowParametersModel, (saved) => {
 
 /**
  * The value typed or chosen for each Workflow parameter (#324), by step,
- * opening on the default its author saved. A boolean with none opens
- * unticked, which is what its box shows. Reseeded when another workflow is
- * chosen, as the parameters are.
+ * opening on the default its author saved. A required boolean with none
+ * opens unticked, which is what its box shows; an optional one has no value
+ * until it is ticked or unticked, and is left out until then. Reseeded when
+ * another workflow is chosen, as the parameters are.
  */
 const workflowParameterValues = ref<Record<string, StartAnalysisWorkflowParameterValue>>({})
 watch(workflowParameters, (declared) => {
   workflowParameterValues.value = Object.fromEntries(Object.entries(declared).map(([stepId, parameter]) => [
     stepId,
-    parameter.default ?? (parameter.type === 'boolean' ? false : undefined),
+    parameter.default ?? (parameter.type === 'boolean' && !parameter.optional ? false : undefined),
   ]))
 }, { immediate: true })
 
