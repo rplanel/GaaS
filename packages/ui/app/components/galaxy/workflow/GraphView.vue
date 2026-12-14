@@ -4,19 +4,23 @@ import type { StepMark } from '../../../utils/stepMarks'
 import type { GraphDirection } from '../../../utils/workflowGraph'
 import type { GraphSelection } from './Graph.vue'
 import { computed, ref, useTemplateRef, watch } from '#imports'
-import { useDefinedBreakpoints } from '../../../composables/useDefinedBreakpoints'
+import { useDebounceFn, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 
 /**
- * The canvas and the panel beside it (#89).
+ * The canvas and the details of the step it is looking at (#89, #333).
  *
- * One component for the pair because the pair is the arrangement, and it is
- * the arrangement the design settled on: a panel *beside* the canvas rather
- * than forms inside the nodes, becoming a slideover below the small-screen
- * breakpoint where there is no room for two columns (Q9).
+ * One component for the pair because the pair is the arrangement, and the
+ * arrangement is decided by the room the graph view itself has, not by the
+ * window: the graph takes the whole width until a step is selected, and the
+ * details then take their share — beside the graph while the graph view's
+ * own container is at least 1024 px wide, under it below that, where the
+ * page scrolls. No slideover: the details are one labelled region with a
+ * close button of their own, mounted once whatever the width, so a screen
+ * may put a live job block in `#detail` (#90) without ever drawing it twice.
  *
  * It takes no mode. Whichever screen mounts it supplies the steps, and #90
- * and #91 differ only in what they add to the panel through `#detail` and in
- * which per-step marks they hand the canvas.
+ * and #91 differ only in what they add to the details through `#detail` and
+ * in which per-step marks they hand the canvas.
  */
 
 const props = withDefaults(defineProps<{
@@ -30,8 +34,6 @@ const props = withDefaults(defineProps<{
   marks?: Record<string, StepMark>
 }>(), { marks: () => ({}) })
 
-const { isSmallDesktopOrMobile } = useDefinedBreakpoints()
-
 const direction = ref<GraphDirection>('LR')
 const selection = ref<GraphSelection | undefined>(undefined)
 
@@ -39,44 +41,80 @@ const graph = useTemplateRef<{
   fit: () => void
   clearSelection: () => void
   openSubworkflow: (stepId: string) => void
+  panSelectionIntoView: () => void
 } | null>('graph')
+
+const frame = useTemplateRef<HTMLDivElement>('frame')
 
 const stepCount = computed(() => Object.keys(props.steps).length)
 
 /**
- * Whether the slideover is open.
+ * Whether the details' own coming or going is resizing the frame (#333).
  *
- * Driven by there being a selection rather than kept as a second flag: a node
- * press has to open the panel, and two pieces of state saying whether a step
- * is being looked at would disagree the first time one of them was set
- * elsewhere. Closing it clears the selection, so the node stops being drawn
- * as selected at the same moment its panel goes away.
+ * The frame answers a selection with its box: narrower while the details
+ * sit beside it, shorter while they sit under it. That resize must not
+ * cost the reader their zoom — it is answered with a pan of the selected
+ * step into the room that is left, never a fit — while any other resize of
+ * the frame is the reader's window changing shape, and refits the graph.
+ * Told from one flip to the next, not from every selection: selecting
+ * another step with the details already there moves nothing about the
+ * frame, so it claims no resize, and the next one that arrives is the
+ * reader's.
+ *
+ * A tall, narrow viewport is the one place a selection moves nothing at
+ * all: below the 1024 px container the columns are one, and both height
+ * clamps reach the same ceiling. The timer then lets the claim lapse, so a
+ * genuine resize after such a selection still refits — long after nothing
+ * the details could still be delivering, short after nothing the reader
+ * will have resized a window.
  */
-const detailOpen = computed({
-  get: () => selection.value !== undefined,
-  set: (open: boolean) => {
-    if (!open) {
-      graph.value?.clearSelection()
-    }
-  },
+const detailsResizing = ref(false)
+const lapseDetailsResizing = useTimeoutFn(() => {
+  detailsResizing.value = false
+}, 400, { immediate: false })
+watch(() => selection.value !== undefined, () => {
+  detailsResizing.value = true
+  lapseDetailsResizing.start()
 })
+
+/**
+ * What a resize of the frame does, once it has stopped coming: debounced,
+ * because a dragged window delivers one per frame and one answer after the
+ * drag serves them all.
+ */
+const frameResized = useDebounceFn(() => {
+  if (detailsResizing.value) {
+    detailsResizing.value = false
+    if (selection.value !== undefined) {
+      graph.value?.panSelectionIntoView()
+    }
+    return
+  }
+  graph.value?.fit()
+}, 150)
+useResizeObserver(frame, frameResized)
 
 function openSubworkflow(stepId: string) {
   graph.value?.openSubworkflow(stepId)
 }
-
-// A canvas that was laid out while it had no room — inside a slideover that
-// was closed, or before the column beside it appeared — is fitted to whatever
-// size it has now.
-watch(isSmallDesktopOrMobile, () => graph.value?.fit())
 </script>
 
 <template>
-  <div class="flex flex-col gap-3" data-testid="workflow-graph-view">
+  <div class="@container flex flex-col gap-3" data-testid="workflow-graph-view">
     <div class="flex items-center justify-between gap-2">
-      <p class="text-sm text-dimmed">
-        {{ stepCount }} step{{ stepCount === 1 ? '' : 's' }}
-      </p>
+      <div class="flex flex-col">
+        <p class="text-sm text-dimmed">
+          {{ stepCount }} step{{ stepCount === 1 ? '' : 's' }}
+        </p>
+        <!--
+          The cue the always-there panel used to carry: the details take
+          room only while a step is selected, so the reader needs to be told
+          what selecting one buys.
+        -->
+        <p v-if="!selection" class="text-xs text-dimmed">
+          Select a step to see what it runs and what feeds it
+        </p>
+      </div>
       <div class="flex items-center gap-1">
         <!--
           Icon and label only. It read `LR` / `TB` on screen, which is the
@@ -104,14 +142,33 @@ watch(isSmallDesktopOrMobile, () => graph.value?.fit())
       </div>
     </div>
 
-    <!-- A graph needs room, and this is how much of the viewport it is given. -->
-    <div class="flex gap-4 min-h-0 h-[60vh]">
+    <!--
+      One column until a step is selected. Then the details take their share
+      of the room the graph view itself has — by a container query rather
+      than the viewport, because on the analysis page the graph sits inside
+      a dashboard panel and it is the panel's width that decides: beside the
+      graph from a 1024 px container, between a fifth and a third of the
+      room and never narrower than 20rem nor wider than 30rem; under the
+      graph below that, full width, and the page scrolls.
+    -->
+    <div
+      class="grid grid-cols-1 gap-4"
+      :class="selection ? '@5xl:grid-cols-[minmax(0,1fr)_clamp(20rem,36cqw,30rem)]' : ''"
+      data-testid="graph-arrangement"
+    >
       <!--
         A border rather than a ring: the canvas clips what overflows it, and a
         ring is a shadow drawn outside the box, so its edges are cut off and
         only the corners survive.
       -->
-      <div class="flex-1 min-w-0 border border-default rounded-[calc(var(--ui-radius)*2)] overflow-hidden">
+      <div
+        ref="frame"
+        class="min-w-0 border border-default rounded-[calc(var(--ui-radius)*2)] overflow-hidden"
+        :class="selection
+          ? 'h-[clamp(16rem,38dvh,56rem)] @5xl:h-[clamp(22rem,65dvh,56rem)]'
+          : 'h-[clamp(22rem,65dvh,56rem)]'"
+        data-testid="graph-frame"
+      >
         <!--
           Client-only because Vue Flow measures the DOM to lay a node out, so
           there is nothing for it to render on the server.
@@ -132,35 +189,34 @@ watch(isSmallDesktopOrMobile, () => graph.value?.fit())
         </ClientOnly>
       </div>
 
-      <!-- beside the canvas where there is room for two columns -->
-      <div
-        v-if="!isSmallDesktopOrMobile"
-        class="w-80 shrink-0 overflow-y-auto pe-1"
+      <!--
+        The details of the selected step: a labelled region of the page,
+        closed by its own button, which clears the graph's selection so the
+        node stops being drawn as selected the moment its details go away.
+        Mounted only while there is a step to show, so the graph has the
+        whole width until then.
+      -->
+      <section
+        v-if="selection"
+        aria-label="Step details"
+        class="min-w-0 border border-default rounded-[calc(var(--ui-radius)*2)] p-4 @5xl:h-[clamp(22rem,65dvh,56rem)] @5xl:overflow-y-auto"
         data-testid="graph-detail-panel"
       >
+        <div class="flex justify-end -mt-2 -me-2">
+          <UButton
+            size="xs"
+            variant="ghost"
+            color="neutral"
+            icon="i-lucide:x"
+            aria-label="Close the step details"
+            data-testid="graph-detail-close"
+            @click="graph?.clearSelection()"
+          />
+        </div>
         <slot name="detail" :selection="selection" :open-subworkflow="openSubworkflow">
           <GalaxyWorkflowGraphStepDetails :selection="selection" @open="openSubworkflow" />
         </slot>
-      </div>
+      </section>
     </div>
-
-    <!--
-      And a slideover below it (Q9). Rendered only on that side of the
-      breakpoint rather than always: two copies of the panel would mean two
-      copies of whatever a screen slots into it, and #90 slots a live job
-      block in here.
-    -->
-    <USlideover
-      v-if="isSmallDesktopOrMobile"
-      v-model:open="detailOpen"
-      title="Step"
-      data-testid="graph-detail-slideover"
-    >
-      <template #body>
-        <slot name="detail" :selection="selection" :open-subworkflow="openSubworkflow">
-          <GalaxyWorkflowGraphStepDetails :selection="selection" @open="openSubworkflow" />
-        </slot>
-      </template>
-    </USlideover>
   </div>
 </template>

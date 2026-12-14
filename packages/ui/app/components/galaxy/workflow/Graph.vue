@@ -3,7 +3,7 @@ import type { VueFlowStore } from '@vue-flow/core'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { StepMark } from '../../../utils/stepMarks'
 import type { GraphDirection, WorkflowGraphNodeData } from '../../../utils/workflowGraph'
-import { computed, nextTick, ref, useId, watch } from '#imports'
+import { computed, nextTick, ref, shallowRef, useId, watch } from '#imports'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { Handle, Panel, useVueFlow, VueFlow } from '@vue-flow/core'
@@ -223,7 +223,14 @@ function describeDangling(dangling: readonly string[]): { title: string, descrip
   }
 }
 
-const flow = ref<VueFlowStore | undefined>(undefined)
+/**
+ * The pane's store once it is ready, unreactive on the outside: a deep `ref`
+ * would wrap the store in a proxy that unwraps its inner refs, so
+ * `dimensions` and `viewport` would stop answering through `.value` —
+ * the shape the store's own type names. The store is reactive already,
+ * inside.
+ */
+const flow = shallowRef<VueFlowStore | undefined>(undefined)
 
 /**
  * Fits here as well as on `nodes-initialized`, because Vue Flow can report
@@ -243,6 +250,56 @@ function onPaneReady(instance: VueFlowStore) {
 
 function fit() {
   flow.value?.fitView({ padding: 0.15, duration: 300 })
+}
+
+/**
+ * Pan the selected step back into the frame, moving the translation only
+ * (#333): the zoom is the reader's, and a fit would choose another one.
+ *
+ * Called when the step's own details take room from the frame, which is the
+ * one resize a selection causes: the step was pressed, so it was in frame,
+ * and only the frame shrinking around it can have pushed it out. The
+ * shortest translation that brings it fully back in is taken, on each axis
+ * it is missing from, with a little margin so it does not sit flush against
+ * the frame's edge.
+ */
+function panSelectionIntoView() {
+  const instance = flow.value
+  if (instance == null || selectedStepId.value == null) {
+    return
+  }
+  const node = instance.findNode(selectedStepId.value)
+  if (node == null) {
+    return
+  }
+  const { width: frameWidth, height: frameHeight } = instance.dimensions.value
+  if (frameWidth === 0 || frameHeight === 0) {
+    return
+  }
+  const viewport = instance.viewport.value
+  const margin = 16
+  const left = viewport.x + node.computedPosition.x * viewport.zoom
+  const top = viewport.y + node.computedPosition.y * viewport.zoom
+  const right = left + node.dimensions.width * viewport.zoom
+  const bottom = top + node.dimensions.height * viewport.zoom
+  let x = viewport.x
+  let y = viewport.y
+  if (left < margin) {
+    x += margin - left
+  }
+  else if (right > frameWidth - margin) {
+    x += frameWidth - margin - right
+  }
+  if (top < margin) {
+    y += margin - top
+  }
+  else if (bottom > frameHeight - margin) {
+    y += frameHeight - margin - bottom
+  }
+  if (x === viewport.x && y === viewport.y) {
+    return
+  }
+  instance.setViewport({ x, y, zoom: viewport.zoom }, { duration: 300 })
 }
 
 function select(stepId: string | undefined) {
@@ -289,6 +346,8 @@ defineExpose({
   clearSelection: () => select(undefined),
   /** Draw a subworkflow's own graph, as pressing the node's own control does. */
   openSubworkflow: open,
+  /** Pan the selected step back into frame without touching the zoom. */
+  panSelectionIntoView,
 })
 
 /**
@@ -340,6 +399,14 @@ watch(graph, () => updateNodeInternals(), { flush: 'post' })
     the graph out again from the definition. Saving the positions would mean a
     stored layout of a revision that cannot change and a reader who can never
     get the computed one back.
+
+    The wheel is the page's to scroll (#333): a canvas that ate every turn
+    left the page stranded under it, and at the zoom floor it did nothing at
+    all. `zoom-on-scroll` off hands the wheel back, `prevent-scrolling` off
+    stops the canvas from swallowing it. Zoom stays reachable — by the
+    buttons, by the pinch, and by Ctrl+wheel, which Vue Flow's own zoom
+    filter treats as the pinch, so `zoom-on-pinch` staying on is what keeps
+    that way open.
   -->
   <VueFlow
     :id="flowId"
@@ -352,6 +419,9 @@ watch(graph, () => updateNodeInternals(), { flush: 'post' })
     :elements-selectable="true"
     :only-render-visible-elements="false"
     :delete-key-code="null"
+    :zoom-on-scroll="false"
+    :zoom-on-pinch="true"
+    :prevent-scrolling="false"
     class="size-full"
     data-testid="workflow-graph"
     @pane-ready="onPaneReady"
