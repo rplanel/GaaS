@@ -36,11 +36,6 @@ packages/gaas-cli/
 │   ├── biblio/                  # Zotero/CrossRef commands
 │   ├── content/                 # content conversion commands
 │   │   └── collection/
-│   ├── meili/                   # MeiliSearch commands
-│   │   ├── document/
-│   │   ├── index/
-│   │   ├── key/
-│   │   └── task/
 │   └── schema/
 │       └── utils.py             # reusable Pydantic validators
 └── tests/                       # pytest tests (tests/test_cli.py)
@@ -112,6 +107,18 @@ uv run ruff check src/gaas_cli/newgroup/ src/gaas_cli/main.py
 uv run black src/gaas_cli/newgroup/ src/gaas_cli/main.py
 ```
 
+6. Update `test_help` and its documented example. The test pins the exact
+list of registered groups, so it fails until the new group is in it. Put
+`"newgroup"` in the expected list in `tests/test_cli.py`, and in the same
+`test_help` example in `packages/gaas-cli/AGENTS.md`, which the package
+requires to change together:
+
+```python
+assert sorted(typer.main.get_command(app).commands) == ["biblio", "content", "newgroup"]
+```
+
+Then run `uv run pytest`: `test_help` passes again.
+
 ## Adding a command to an existing group
 
 Add an `@app.command()` decorated function in the relevant `__init__.py`. Use `ctx.obj.get("verbose", False)` to respect the global `--verbose` flag.
@@ -168,10 +175,6 @@ def list_items():
     ...
 ```
 
-### Document loaders
-
-Document parsing lives in `src/gaas_cli/meili/document/loader.py`. It supports JSON, CSV, and Parquet from files or stdin.
-
 ### Pydantic validators
 
 Reusable validators are in `src/gaas_cli/schema/utils.py`:
@@ -212,10 +215,9 @@ Do not edit manually:
 
 - **DO** create admin/data-operation commands.
 - **DO** use Pandas/PyArrow for data processing.
-- **DO** integrate with MeiliSearch for search operations.
 - **DO NOT** add Galaxy API logic here — Galaxy integration lives in the
-  TypeScript packages (`blendtype`, `nuxt-galaxy`); gaas-cli talks to Zotero,
-  CrossRef and MeiliSearch.
+  TypeScript packages (`blendtype`, `nuxt-galaxy`); gaas-cli talks to Zotero
+  and CrossRef.
 - **DO NOT** access databases directly — use API endpoints.
 - **DO NOT** handle user authentication — that lives in the Nuxt layer.
 

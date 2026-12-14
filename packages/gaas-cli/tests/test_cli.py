@@ -8,6 +8,7 @@ Keep them in sync when you change the documented examples.
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from gaas_cli.biblio.crossref import gen_crossref_record
@@ -20,8 +21,8 @@ runner = CliRunner()
 def test_help():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "biblio" in result.output
-    assert "meili" in result.output
+    # the exact groups, so adding, removing or renaming one fails
+    assert sorted(typer.main.get_command(app).commands) == ["biblio", "content"]
 
 
 def test_gen_crossref_record_mocked():

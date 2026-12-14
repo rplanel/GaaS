@@ -6,7 +6,6 @@ from rich.console import Console
 # from dotenv import dotenv_values
 import gaas_cli.biblio as biblio
 import gaas_cli.content as content
-import gaas_cli.meili as meili
 
 # Get version from _version.py (generated at build time by uv-dynamic-versioning)
 try:
@@ -32,12 +31,6 @@ app.add_typer(
     content.app,
     name="content",
     help="Manage Nuxt content (Wiki).",
-)
-
-app.add_typer(
-    meili.app,
-    name="meili",
-    help="Manage MeiliSearch instances and indexes.",
 )
 
 # @app.command()

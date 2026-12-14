@@ -1,6 +1,6 @@
 # gaas-cli
 
-A Python CLI (Typer and Rich) for GaaS's data chores: Zotero and CrossRef bibliography, Nuxt Content collections and MeiliSearch. It sits outside the pnpm workspace and is managed with uv. Galaxy is not its business: Galaxy integration lives in the TypeScript packages.
+A Python CLI (Typer and Rich) for GaaS's data chores: Zotero and CrossRef bibliography and Nuxt Content collections. It sits outside the pnpm workspace and is managed with uv. Galaxy is not its business: Galaxy integration lives in the TypeScript packages.
 
 Every command below runs from `packages/gaas-cli`, through `uv run`, so the versions `uv.lock` pins run rather than whatever is on `PATH`.
 
@@ -8,14 +8,14 @@ Every command below runs from `packages/gaas-cli`, through `uv run`, so the vers
 
 ```bash
 uv sync                          # dependencies, the dev group and the CLI, editable
-uv run gaas --help               # every command group; `uv run gaas meili --help` for one
+uv run gaas --help               # every command group; `uv run gaas biblio --help` for one
 uv run ruff check .              # lint; `--fix` to apply fixes
 uv run black src/                # format
 ```
 
 CI runs neither Ruff nor Black, only the tests. Run both before you hand work over.
 
-The `meili` commands read `MEILI_HOST` and `MEILI_MASTER_KEY`, and the `biblio` commands `GAAS_ZOTERO_API_KEY`, `GAAS_ZOTERO_LIBRARY_ID` and `GAAS_ZOTERO_COLLECTION_ID`, through Typer's `envvar=`: a value given on the command line wins, as an option (`--key`) or, for the library and collection IDs, as a positional argument. Importing `biblio`, which every command does, also calls `load_dotenv()`, so the nearest `.env` in or above `src/gaas_cli/biblio/` sets any of them, `MEILI_*` included.
+The `biblio` commands read `GAAS_ZOTERO_API_KEY`, `GAAS_ZOTERO_LIBRARY_ID` and `GAAS_ZOTERO_COLLECTION_ID` through Typer's `envvar=`: a value given on the command line wins, as an option (`--key`) or, for the library and collection IDs, as a positional argument. Importing `biblio`, which every command does, also calls `load_dotenv()`, so the nearest `.env` in or above `src/gaas_cli/biblio/` sets any of them.
 
 ## Testing
 
@@ -28,6 +28,7 @@ uv run pytest --cov=gaas_cli     # with coverage; no minimum is enforced
 Test a command through `typer.testing.CliRunner`, and patch a module that exists for any external call. `tests/test_cli.py` runs both examples below; change them together.
 
 ```python
+import typer
 from typer.testing import CliRunner
 from gaas_cli.main import app
 
@@ -36,8 +37,8 @@ runner = CliRunner()
 def test_help():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "biblio" in result.output
-    assert "meili" in result.output
+    # the exact groups, so adding, removing or renaming one fails
+    assert sorted(typer.main.get_command(app).commands) == ["biblio", "content"]
 ```
 
 ```python
