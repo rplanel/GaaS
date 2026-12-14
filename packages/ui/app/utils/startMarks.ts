@@ -29,8 +29,11 @@ export interface StartMarksGate {
   readonly unconnectedInputsByStep: Readonly<Record<string, Parameters<typeof unconnectedInputsRefuseInvocation>[0]>>
   /** The release the Galaxy instance runs; `undefined` until it is known. */
   readonly galaxyRelease: string | undefined
-  /** The workflow's input steps, by id. Every one of them needs a dataset. */
-  readonly inputs: readonly string[]
+  /**
+   * The workflow's inputs, by step, as its description declares them. Every
+   * one needs a dataset but those it can run without (#325).
+   */
+  readonly inputs: Readonly<Record<string, { readonly optional: boolean }>>
   /** The dataset chosen for each input so far; an absent or empty key is none. */
   readonly chosenInputs: Readonly<Record<string, unknown>>
 }
@@ -60,9 +63,9 @@ export function startMarks(gate: StartMarksGate): Record<string, StepMark> {
     }
   }
   // Refused by the form's own schema rather than by Galaxy, but refused all
-  // the same: Run does nothing until every input has a dataset.
-  for (const stepId of gate.inputs) {
-    if (gate.chosenInputs[stepId] == null) {
+  // the same: Run does nothing until every required input has a dataset.
+  for (const [stepId, input] of Object.entries(gate.inputs)) {
+    if (!input.optional && gate.chosenInputs[stepId] == null) {
       marks[stepId] = CANNOT_RUN
     }
   }

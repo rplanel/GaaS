@@ -159,16 +159,21 @@ async function startAnalysis() {
       </p>
       <p v-for="(input, stepId) in workflowInputs" :key="stepId">
         <label>
-          {{ input.label }}
+          {{ input.label }}<template v-if="input.optional"> (optional)</template>
+          <!--
+            An optional input (#325) may be left without a dataset, chosen
+            first or not: its empty option stays pickable, and the schema
+            leaves it out of the datamap.
+          -->
           <select
             v-model="datamap[stepId]"
             :name="inputFieldName(stepId)"
-            required
+            :required="!input.optional"
             :aria-invalid="issueId(inputFieldName(stepId)) !== undefined"
             :aria-describedby="issueId(inputFieldName(stepId))"
           >
-            <option :value="undefined" disabled>
-              Choose a dataset
+            <option :value="undefined" :disabled="!input.optional">
+              {{ input.optional ? 'No dataset' : 'Choose a dataset' }}
             </option>
             <option v-for="(dataset, index) in datasets ?? []" :key="dataset.id ?? index" :value="dataset">
               {{ dataset.dataset_name }}

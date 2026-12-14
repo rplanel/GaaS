@@ -17,7 +17,7 @@ function gate(over: Partial<StartMarksGate> = {}): StartMarksGate {
     unavailableByStep: {},
     unconnectedInputsByStep: {},
     galaxyRelease: '26.1',
-    inputs: [],
+    inputs: {},
     chosenInputs: {},
     ...over,
   }
@@ -74,7 +74,7 @@ describe('startMarks', () => {
 
   describe('an input step of the workflow', () => {
     it('is marked until a dataset is chosen for it, and unmarked once one is', () => {
-      const inputs = ['0', '1']
+      const inputs = { 0: { optional: false }, 1: { optional: false } }
 
       const before = startMarks(gate({ inputs, chosenInputs: {} }))
       const after = startMarks(gate({ inputs, chosenInputs: { 0: { id: 7 } } }))
@@ -88,7 +88,16 @@ describe('startMarks', () => {
     // `USelectMenu` writes `undefined` back when a choice is cleared, so the
     // key outlives the dataset.
     it('is marked again once its choice is cleared', () => {
-      expect(startMarks(gate({ inputs: ['0'], chosenInputs: { 0: undefined } }))['0']?.state).toBe('cannotRun')
+      expect(startMarks(gate({ inputs: { 0: { optional: false } }, chosenInputs: { 0: undefined } }))['0']?.state).toBe('cannotRun')
+    })
+
+    // #325: Galaxy runs the workflow without it, so nothing refuses the
+    // submission on its account.
+    it('leaves an optional one unmarked while no dataset is chosen for it', () => {
+      const marks = startMarks(gate({ inputs: { 0: { optional: false }, 1: { optional: true } }, chosenInputs: {} }))
+
+      expect(marks['0']?.state).toBe('cannotRun')
+      expect(marks['1']).toBeUndefined()
     })
   })
 
@@ -101,7 +110,7 @@ describe('startMarks', () => {
   it('marks nothing when nothing would refuse the submission', () => {
     expect(startMarks(gate({
       unavailableByStep: { 2: unreachable },
-      inputs: ['0'],
+      inputs: { 0: { optional: false } },
       chosenInputs: { 0: { id: 7 } },
     }))).toEqual({})
   })

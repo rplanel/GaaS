@@ -982,6 +982,127 @@ describe('workflow inputs the reader has to choose', () => {
   })
 })
 
+/**
+ * #325. A workflow may declare a dataset input optional: Galaxy runs it
+ * without one, and the server accepts a datamap that leaves it out.
+ */
+describe('an optional input', () => {
+  function anOptionalInput(label: string, uuid: string): DescribedWorkflowInput {
+    return { ...anInput(label, uuid), optional: true }
+  }
+
+  /** The `UFormField` an input's picker sits in, found by the name it carries. */
+  function formFieldOf(form: Awaited<ReturnType<typeof mountForm>>, stepId: string) {
+    const field = form
+      .findAllComponents({ name: 'UFormField' })
+      .find(candidate => candidate.props('name') === `inputs.${stepId}`)
+    if (!field) {
+      throw new Error(`no field is rendered for step ${stepId}`)
+    }
+    return field
+  }
+
+  it('says so beside its label, and is not marked required', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: anOptionalInput('Extra reads', 'input-uuid-1'),
+    }
+    const form = await mountForm()
+    await inputFieldOf(form, '1')
+
+    expect(formFieldOf(form, '1').props('required')).toBe(false)
+    expect(inputField(form, '1').text()).toContain('Optional')
+    // the control: a required input is still marked so, and not called optional
+    expect(formFieldOf(form, '0').props('required')).toBe(true)
+    expect(inputField(form, '0').text()).not.toContain('Optional')
+  })
+
+  it('starts the analysis with only the required inputs chosen, leaving it out of the datamap', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: anOptionalInput('Extra reads', 'input-uuid-1'),
+    }
+    const form = await mountForm()
+    await inputFieldOf(form, '1')
+
+    await choose(form, '0', DATASETS[0]!)
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.datamap).toEqual({ 0: expect.objectContaining({ storage_object_id: 'so-reads' }) })
+    expect(inputField(form, '1').text()).not.toContain('Required')
+  })
+
+  it('offers to clear its choice, and leaves it out of the datamap once cleared', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: anOptionalInput('Extra reads', 'input-uuid-1'),
+    }
+    const form = await mountForm()
+    await inputFieldOf(form, '1')
+
+    expect(pickerOf(form, '1').props('clear')).toBeTruthy()
+    expect(pickerOf(form, '0').props('clear')).toBeFalsy()
+
+    await choose(form, '0', DATASETS[0]!)
+    await choose(form, '1', DATASETS[1]!)
+    await pickerOf(form, '1').findComponent({ name: 'ComboboxRoot' }).setValue(undefined)
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(Object.keys(lastBody?.datamap as object)).toEqual(['0'])
+  })
+
+  it('sends a dataset the reader chose for it', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: anOptionalInput('Extra reads', 'input-uuid-1'),
+    }
+    const form = await mountForm()
+    await inputFieldOf(form, '1')
+
+    await choose(form, '0', DATASETS[0]!)
+    await choose(form, '1', DATASETS[1]!)
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody).toMatchObject({
+      datamap: {
+        0: { storage_object_id: 'so-reads' },
+        1: { storage_object_id: 'so-genome' },
+      },
+    })
+  })
+
+  it('offers again, on a copy, the dataset the earlier analysis chose for it', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: anOptionalInput('Extra reads', 'input-uuid-1'),
+    }
+    storedDatamap = { 0: DATASETS[0]!, 1: DATASETS[1]! }
+    const form = await mountForm({ analysisId: 13 })
+    await inputFieldOf(form, '1')
+
+    await form.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody).toMatchObject({
+      datamap: {
+        0: { storage_object_id: 'so-reads' },
+        1: { storage_object_id: 'so-genome' },
+      },
+    })
+  })
+})
+
 // #44: the picker offered **Create "…"** for any text typed, and clicking it
 // did nothing: `USelectMenu` only emits `create`, and nothing here listened.
 // The picker chooses among datasets already uploaded, so it offers nothing
@@ -1805,6 +1926,20 @@ describe('starting an analysis from the graph', () => {
     })
     // The list is not rendered beside it: one view at a time.
     expect(form.findAllComponents({ name: 'UAccordion' })).toHaveLength(0)
+  })
+
+  it('leaves an optional input unmarked while it has no dataset (#325)', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: { ...anInput('Extra reads', 'input-uuid-1'), optional: true },
+    }
+    workflowSteps = { 0: anInputStep(0), 1: anInputStep(1), 2: aToolStep(2, TOOL_A) }
+    const form = await mountGraph()
+
+    await vi.waitFor(() => {
+      expect(node(form, '0').attributes('data-state')).toBe('cannotRun')
+    })
+    expect(node(form, '1').attributes('data-state')).toBe('unmarked')
   })
 
   it('marks only the steps that would refuse the submission', async () => {

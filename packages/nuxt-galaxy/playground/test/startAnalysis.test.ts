@@ -386,6 +386,23 @@ describe('the playground\'s start page', () => {
     await vi.waitFor(() => expect(page.find('[role="status"]').text()).toBe('Analysis 7 started.'))
   })
 
+  // #325: the workflow runs without an optional input, so the page neither
+  // requires it nor sends a gap for it.
+  it('starts the analysis with an optional input left empty, leaving it out of the datamap', async () => {
+    workflowInputs = { 0: anInput('Replicon'), 1: { ...anInput('Extra reads'), optional: true } }
+    workflowSteps = {}
+    const page = await mountPage()
+
+    await startAnalysis(page, { name: 'Integron run', datasets: { 0: 'reads.fastq' } })
+
+    await vi.waitFor(() => expect(requestsMade).toBe(1))
+    expect(lastBody?.datamap).toEqual({ 0: DATASETS[0] })
+    const optionalPicker = page.get('select[name="inputs.1"]')
+    expect(optionalPicker.attributes('required')).toBeUndefined()
+    expect(page.get('select[name="inputs.0"]').attributes('required')).toBeDefined()
+    expect(optionalPicker.element.closest('label')?.textContent).toContain('(optional)')
+  })
+
   // The browser's `required` lets spaces through. The schema trims first, so
   // they are the empty name it refuses; the test above is the control that a
   // padded name does go.

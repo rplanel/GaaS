@@ -354,7 +354,7 @@ const graphMarks = computed(() => startMarks({
   unavailableByStep: toValue(unavailableByStep),
   unconnectedInputsByStep: toValue(unconnectedInputsByStep),
   galaxyRelease: toValue(galaxyInstance)?.version_major,
-  inputs: Object.keys(toValue(workflowInputs)),
+  inputs: toValue(workflowInputs),
   chosenInputs: state.inputs,
 }))
 
@@ -503,12 +503,18 @@ watch(parameterModelSource, () => {
           </template>
         </h3>
 
+        <!--
+          An optional input (#325) says so beside its label, as an optional
+          parameter does, and its choice can be cleared: the workflow runs
+          without it, and the schema leaves it out of the datamap.
+        -->
         <UFormField
-          v-for="(input, stepId) in workflowInputs" :key="stepId" :label="input.label" required
+          v-for="(input, stepId) in workflowInputs" :key="stepId" :label="input.label" :required="!input.optional"
+          :hint="input.optional ? 'Optional' : undefined"
           :name="inputFieldName(stepId)" :data-testid="`workflow-input-${stepId}`"
         >
           <USelectMenu
-            v-model="state.inputs[stepId]" :search-input="{
+            v-model="state.inputs[stepId]" :clear="input.optional" :search-input="{
               placeholder: 'Filter...',
               icon: 'i-lucide-search',
             }" icon="i-material-symbols:dataset"
@@ -611,6 +617,9 @@ watch(parameterModelSource, () => {
                   <p class="text-sm" data-testid="graph-input-dataset">
                     <template v-if="state.inputs[selection.stepId]">
                       {{ state.inputs[selection.stepId]?.dataset_name }}
+                    </template>
+                    <template v-else-if="workflowInputs[selection.stepId]?.optional">
+                      No dataset chosen. The workflow runs without one; choose one under {{ workflowInputs[selection.stepId]?.label }}, above, to give it one.
                     </template>
                     <template v-else>
                       No dataset chosen yet. Choose one under {{ workflowInputs[selection.stepId]?.label }}, above.
