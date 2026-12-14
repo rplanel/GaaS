@@ -83,7 +83,7 @@ const DATASETS = [
 ] satisfies UploadedDatasetDb[]
 
 function anInput(label: string, uuid: string): DescribedWorkflowInput {
-  return { label, value: '', uuid }
+  return { label, value: '', uuid, optional: false }
 }
 
 /**

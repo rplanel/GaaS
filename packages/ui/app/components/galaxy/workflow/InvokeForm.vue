@@ -79,7 +79,7 @@ const [DefineStepParameters, StepParameters] = createReusableTemplate<{ stepId: 
  * sees. The rules themselves, the name's and the datamap's, are nuxt-galaxy's
  * (#163).
  */
-const schema = computed(() => startAnalysisSchema<UploadedDatasetDb>(Object.keys(toValue(workflowInputs))))
+const schema = computed(() => startAnalysisSchema<UploadedDatasetDb>(toValue(workflowInputs)))
 
 type Schema = z.output<typeof schema.value>
 

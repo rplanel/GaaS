@@ -7,15 +7,19 @@ import { startAnalysisRefused, startAnalysisSchema } from '../../../src/runtime/
  * `@gaas/ui`'s invoke form reads both; its own test pins what a reader sees.
  */
 
+/** An input as the description declares it, required unless said otherwise. */
+const required = { optional: false } as const
+const optional = { optional: true } as const
+
 /** Each issue a refused form carries, as the path a field is named by and its sentence. */
-function issuesOf(form: unknown, inputs: string[] = []) {
+function issuesOf(form: unknown, inputs: Record<string, { optional: boolean }> = {}) {
   const parsed = startAnalysisSchema(inputs).safeParse(form)
   return parsed.success ? [] : parsed.error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message }))
 }
 
 describe('startAnalysisSchema', () => {
   it('sends the name trimmed', () => {
-    const parsed = startAnalysisSchema([]).parse({ analysisName: '  Integrons of E. coli  ', inputs: {} })
+    const parsed = startAnalysisSchema({}).parse({ analysisName: '  Integrons of E. coli  ', inputs: {} })
 
     expect(parsed.analysisName).toBe('Integrons of E. coli')
   })
@@ -47,7 +51,7 @@ describe('startAnalysisSchema', () => {
     const reads = { storage_object_id: 'object-1', dataset_name: 'reads.fasta' }
     const dropped = { storage_object_id: 'object-2', dataset_name: 'old.fasta' }
 
-    const parsed = startAnalysisSchema(['0']).parse({ analysisName: 'Integrons', inputs: { 0: reads, 3: dropped } })
+    const parsed = startAnalysisSchema({ 0: required }).parse({ analysisName: 'Integrons', inputs: { 0: reads, 3: dropped } })
 
     expect(parsed.inputs).toEqual({ 0: reads })
   })
@@ -58,9 +62,36 @@ describe('startAnalysisSchema', () => {
     ['never chosen', undefined],
     ['cleared', null],
   ])('refuses an input whose dataset was %s as required', (_, selection) => {
-    expect(issuesOf({ analysisName: 'Integrons', inputs: { 2: selection } }, ['0', '2'])).toEqual([
+    expect(issuesOf({ analysisName: 'Integrons', inputs: { 2: selection } }, { 0: required, 2: required })).toEqual([
       { path: 'inputs.0', message: 'Required' },
       { path: 'inputs.2', message: 'Required' },
+    ])
+  })
+
+  // #325. Galaxy runs the workflow without an optional input, and the server
+  // accepts a datamap that leaves one out, so the form does too.
+  it.each([
+    ['never chosen', undefined],
+    ['cleared', null],
+  ])('accepts an optional input whose dataset was %s, and leaves it out of the datamap', (_, selection) => {
+    const reads = { storage_object_id: 'object-1', dataset_name: 'reads.fasta' }
+
+    const parsed = startAnalysisSchema({ 0: required, 1: optional }).parse({ analysisName: 'Integrons', inputs: { 0: reads, 1: selection } })
+
+    expect(parsed.inputs).toEqual({ 0: reads })
+  })
+
+  it('sends a dataset chosen for an optional input', () => {
+    const extra = { storage_object_id: 'object-2', dataset_name: 'extra.fasta' }
+
+    const parsed = startAnalysisSchema({ 1: optional }).parse({ analysisName: 'Integrons', inputs: { 1: extra } })
+
+    expect(parsed.inputs).toEqual({ 1: extra })
+  })
+
+  it('still refuses a required input left empty beside an optional one', () => {
+    expect(issuesOf({ analysisName: 'Integrons', inputs: {} }, { 0: required, 1: optional })).toEqual([
+      { path: 'inputs.0', message: 'Required' },
     ])
   })
 })

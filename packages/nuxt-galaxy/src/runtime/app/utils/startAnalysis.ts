@@ -30,36 +30,50 @@ export const analysisNameSchema = z
   .min(1, REQUIRED)
   .max(256, 'Must be at most 256 characters')
 
+/** What the schema needs to know of one input the workflow declares. */
+export interface StartAnalysisInput {
+  /** Whether the workflow runs without a dataset for it (#325). */
+  readonly optional: boolean
+}
+
 /**
  * What a form starting an analysis may send, as a schema a UI validates its
  * state against (#163). It was the invoke form's own until #163 moved it here,
  * so that any UI refuses what `@gaas/ui` refuses and sends what it sends.
  *
  * Rebuilt per workflow, because what the workflow declares is what there is
- * to validate: `inputs` names each input it declares by its step index, the
- * key the datamap uses. That is also what decides what the datamap may
- * contain: `z.object` keeps nothing it does not name, so a dataset stored
+ * to validate: `inputs` is the description's own `inputs`, keyed by step
+ * index, the key the datamap uses. That is also what decides what the datamap
+ * may contain: `z.object` keeps nothing it does not name, so a dataset stored
  * against a step the workflow has since dropped is not sent.
+ *
+ * An optional input may be left empty, chosen or cleared, and is then left
+ * out of the datamap (#325): the server accepts a datamap without it, and an
+ * entry of `null` is not a dataset it could upload.
  *
  * `Dataset` is whatever the UI's picker writes back for an input, typically
  * the uploaded dataset's row; the server reads its `storage_object_id`.
  */
-export function startAnalysisSchema<Dataset = unknown>(inputs: readonly string[]) {
+export function startAnalysisSchema<Dataset = unknown>(inputs: Readonly<Record<string, StartAnalysisInput>>) {
   return z.object({
     analysisName: analysisNameSchema,
     inputs: z.object(
       Object.fromEntries(
-        inputs.map(stepId => [
-          stepId,
+        Object.entries(inputs).map(([stepId, input]) => {
           // There is nothing to check about a selection beyond its being
           // there: the picker writes back one of the rows it was given.
-          z.custom<Dataset>(
+          const chosen = z.custom<Dataset>(
             selection => selection !== undefined && selection !== null,
             REQUIRED,
-          ),
-        ]),
+          )
+          // `null` folds into absent, so a cleared picker and one never
+          // opened send the same datamap.
+          return [stepId, input.optional ? chosen.nullish().transform(selection => selection ?? undefined) : chosen]
+        }),
       ),
-    ),
+    ).transform(datamap => Object.fromEntries(
+      Object.entries(datamap).filter(([, selection]) => selection !== undefined),
+    ) as Record<string, Dataset>),
   })
 }
 

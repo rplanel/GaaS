@@ -122,7 +122,7 @@ async function startAnalysis() {
   // Validated before the gate, as @gaas/ui's form is, so a refused start
   // still says what is missing. Sent is what the schema outputs: the name
   // trimmed, and the datamap holding only the inputs this workflow declares.
-  const parsed = startAnalysisSchema<Dataset>(Object.keys(workflowInputs.value))
+  const parsed = startAnalysisSchema<Dataset>(workflowInputs.value)
     .safeParse({ analysisName: analysisName.value, inputs: datamap.value })
   if (!parsed.success) {
     issues.value = Object.fromEntries(parsed.error.issues.map(issue => [issue.path.join('.'), issue.message]))
