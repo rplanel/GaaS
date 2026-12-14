@@ -16,7 +16,7 @@ uv run gaas --help
 
 | Command | What it does |
 | --- | --- |
-| `gaas biblio fetch` | Saves the items of a Zotero collection to a JSON file. |
+| `gaas biblio fetch` | Saves each item of a Zotero collection as its own JSON file in a folder (`--output`, `biblio/` by default). |
 | `gaas biblio fetch-crossref` | Unfinished: takes no DOI and fetches nothing yet ([#330](https://gitlab.pasteur.fr/gaas/GaaS/-/issues/330)). |
 | `gaas biblio sync-dois` | Adds to the Zotero collection, with their CrossRef metadata, the DOIs a content directory cites that the collection lacks. |
 | `gaas biblio dois-in-zotero` | Lists the DOIs the Zotero collection holds. |
