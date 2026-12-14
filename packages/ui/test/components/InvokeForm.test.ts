@@ -1278,6 +1278,46 @@ describe('a workflow parameter', () => {
     })
   })
 
+  // R5 of !326: the field, not the widget, says it, so every type does.
+  it('says "Optional" beside an optional one of every type, and marks a required one', async () => {
+    workflowParameters = {
+      1: aWorkflowParameter({ type: 'integer', optional: true, label: 'Minimum length' }),
+      2: aWorkflowParameter({ type: 'float', optional: true, label: 'Threshold', uuid: 'parameter-uuid-2' }),
+      3: aWorkflowParameter({ type: 'boolean', optional: true, label: 'Verbose', uuid: 'parameter-uuid-3' }),
+      4: aWorkflowParameter({ type: 'text', optional: true, label: 'Comment', uuid: 'parameter-uuid-4' }),
+      5: aWorkflowParameter({ type: 'integer', label: 'Seed', uuid: 'parameter-uuid-5' }),
+    }
+    const form = await mountForm()
+    await parameterWidget(form, '5', 'GalaxyIntegerToolParameter')
+
+    for (const stepId of ['1', '2', '3', '4']) {
+      expect(parameterField(form, stepId).text(), `step ${stepId}`).toContain('Optional')
+    }
+    // said once, though the text widget could say it too
+    expect(parameterField(form, '4').text().match(/Optional/g)).toHaveLength(1)
+    const required = form
+      .findAllComponents({ name: 'UFormField' })
+      .find(candidate => candidate.props('name') === 'workflowParameters.5')
+    expect(required?.props('required')).toBe(true)
+    expect(parameterField(form, '5').text()).not.toContain('Optional')
+    expect(parameterField(form, '5').text()).toContain('Seed')
+  })
+
+  // R4 of !326: text the float box hands back that is not a number is sent
+  // as typed, for Galaxy to refuse, not as a `NaN` JSON turns into `null`.
+  it('sends text a float box hands back that is not a number as typed', async () => {
+    workflowParameters = { 1: aWorkflowParameter({ type: 'float', label: 'Threshold' }) }
+    const form = await mountForm()
+    ;(await parameterWidget(form, '1', 'GalaxyFloatToolParameter')).vm.$emit('update:modelValue', '1e')
+    await nextTick()
+    await submit(form)
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).toMatchObject({ 1: { input: '1e' } })
+  })
+
   it('offers again, on a copy, the value the earlier analysis was given, and sends it once', async () => {
     workflowParameters = { 1: aWorkflowParameter() }
     storedParameters = { 1: { input: 7 } }
@@ -1307,6 +1347,49 @@ describe('a workflow parameter', () => {
       expect(requestsMade).toBe(1)
     })
     expect(lastBody?.parameters).not.toHaveProperty('1')
+  })
+
+  // R6 on !326: the select offers only the restrictions, so without a clear a
+  // value, once there, could never be taken back to none (Q8).
+  it('offers to clear a restricted optional one, and sends nothing for it once cleared', async () => {
+    workflowParameters = {
+      1: aWorkflowParameter({
+        type: 'text',
+        optional: true,
+        label: 'Genome',
+        restrictions: [{ value: 'hg38', label: 'Human (hg38)' }, { value: 'mm10', label: 'Mouse (mm10)' }],
+      }),
+    }
+    storedParameters = { 1: { input: 'mm10' } }
+    const form = await mountForm({ analysisId: 13 })
+    const widget = await parameterWidget(form, '1', 'GalaxySelectToolParameter')
+    await vi.waitFor(() => {
+      expect(widget.props('modelValue')).toBe('mm10')
+    })
+
+    await parameterField(form, '1').get('[data-slot="trailingClear"]').trigger('click')
+    await nextTick()
+    await form.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(requestsMade).toBe(1)
+    })
+    expect(lastBody?.parameters).not.toHaveProperty('1')
+  })
+
+  it('offers no clear for a restricted required one', async () => {
+    const restrictions = [{ value: 'hg38', label: 'Human (hg38)' }, { value: 'mm10', label: 'Mouse (mm10)' }]
+    workflowParameters = {
+      1: aWorkflowParameter({ type: 'text', label: 'Genome', default: 'hg38', restrictions }),
+      2: aWorkflowParameter({ type: 'text', optional: true, label: 'Other genome', default: 'hg38', restrictions, uuid: 'parameter-uuid-2' }),
+    }
+    const form = await mountForm()
+    await parameterWidget(form, '1', 'GalaxySelectToolParameter')
+    await parameterWidget(form, '2', 'GalaxySelectToolParameter')
+
+    // the control: the optional one, holding a value as well, offers it
+    expect(parameterField(form, '2').find('[data-slot="trailingClear"]').exists()).toBe(true)
+    expect(parameterField(form, '1').find('[data-slot="trailingClear"]').exists()).toBe(false)
   })
 })
 
@@ -2178,6 +2261,26 @@ describe('starting an analysis from the graph', () => {
 
     await vi.waitFor(() => {
       expect(node(form, '1').attributes('data-state')).toBe('unmarked')
+    })
+  })
+
+  // R3 of !326: the panel does not tell the reader to choose a dataset the
+  // workflow runs without.
+  it('says in the panel that an optional input with no dataset runs without one', async () => {
+    workflowInputs = {
+      0: anInput('Sequence data', 'input-uuid-0'),
+      1: { ...anInput('Extra reads', 'input-uuid-1'), optional: true },
+    }
+    workflowSteps = { 0: anInputStep(0), 1: anInputStep(1), 2: aToolStep(2, TOOL_A) }
+    const form = await mountGraph()
+
+    await selectNode(form, '1')
+    await vi.waitFor(() => {
+      expect(detail(form).find('[data-testid="graph-input-dataset"]').text()).toContain('The workflow runs without one')
+    })
+    await selectNode(form, '0')
+    await vi.waitFor(() => {
+      expect(detail(form).find('[data-testid="graph-input-dataset"]').text()).toContain('No dataset chosen yet')
     })
   })
 

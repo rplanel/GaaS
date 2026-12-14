@@ -16,9 +16,13 @@ import { computed } from '#imports'
  *
  * The outer `UFormField` carries the name the start schema reports a missing
  * value at, `workflowParameters.<step>`, so the error renders under the
- * widget; the widget's own field carries the label and the "Optional" beside
- * it. A `color` or `directory_uri` one is typed as text, and a text one with
- * `restrictions` is chosen from them; `suggestions` are #344's.
+ * widget, and the label, its required mark and "Optional" beside it, as a
+ * dataset input's field does: only the text widget would say "Optional",
+ * and none marks a value required, so the widget is handed no label of its
+ * own (R5 of !326). A `color` or `directory_uri` one is typed as text, and a text one with
+ * `restrictions` is chosen from them, and when optional can be cleared back to
+ * no value, since its options are the restrictions only; `suggestions` are
+ * #344's.
  */
 export interface Props {
   stepId: string
@@ -32,7 +36,8 @@ const emit = defineEmits<{ 'update:modelValue': [value: StartAnalysisWorkflowPar
 /** What every widget's props share: what a tool parameter declares beyond its type. */
 const base = computed(() => ({
   name: `workflow-parameter-${props.stepId}`,
-  label: props.parameter.label,
+  // The outer field's: a second one inside would repeat it.
+  label: '',
   argument: null,
   help: '',
   refresh_on_change: false,
@@ -67,6 +72,8 @@ const text = computed<GalaxyTextToolParameter>(() => ({
   ...base.value,
   model_class: 'TextToolParameter',
   type: 'text',
+  // The outer field says "Optional"; the text widget would say it again.
+  optional: false,
   value: spelling.value,
   area: false,
   datalist: [],
@@ -123,13 +130,20 @@ function writeBoolean(written: string) {
 </script>
 
 <template>
-  <UFormField :name="`workflowParameters.${stepId}`" :data-testid="`workflow-parameter-${stepId}`">
+  <UFormField
+    :name="`workflowParameters.${stepId}`"
+    :label="parameter.label"
+    :required="!parameter.optional"
+    :hint="parameter.optional ? 'Optional' : undefined"
+    :data-testid="`workflow-parameter-${stepId}`"
+  >
     <GalaxySelectToolParameter
       v-if="select"
       v-bind="select"
       :model-value="spelling"
+      :clear="parameter.optional"
       variant="form"
-      @update:model-value="(chosen: string) => emit('update:modelValue', chosen)"
+      @update:model-value="(chosen: string | null) => emit('update:modelValue', chosen)"
     />
     <GalaxyIntegerToolParameter
       v-else-if="parameter.type === 'integer'"
