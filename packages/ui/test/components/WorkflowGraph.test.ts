@@ -15,6 +15,7 @@
 
 import type { JobState } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
+import type { GraphSelection } from '../../app/components/galaxy/workflow/Graph.vue'
 import type { StepMark } from '../../app/utils/stepMarks'
 import { UApp } from '#components'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -25,8 +26,10 @@ import { FIXTURES } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import { aStep, describedSteps } from '../../../nuxt-galaxy/test/describedSteps'
 import Graph from '../../app/components/galaxy/workflow/Graph.vue'
 import GraphConnection from '../../app/components/galaxy/workflow/GraphConnection.vue'
+import GraphStepDetails from '../../app/components/galaxy/workflow/GraphStepDetails.vue'
 import GraphView from '../../app/components/galaxy/workflow/GraphView.vue'
 import { stepMarks } from '../../app/utils/stepMarks'
+import { stepStateAccent } from '../../app/utils/stepStateLook'
 import { workflowGraph } from '../../app/utils/workflowGraph'
 
 /**
@@ -98,6 +101,27 @@ async function mountReactive(steps: Record<string, DescribedStep>, marks?: Recor
  */
 function flowOf(wrapper: { find: (selector: string) => { attributes: (name: string) => string | undefined } }) {
   return useVueFlow(wrapper.find('.vue-flow__node').attributes('aria-describedby')!.replace('vue-flow__node-desc-', ''))
+}
+
+/**
+ * The canvas, hearing every selection it emits, `undefined` included: the
+ * claims about what clears a selection are about that `undefined`.
+ */
+async function mountListening(steps: Record<string, DescribedStep>, marks?: Record<string, StepMark>) {
+  const selections: (GraphSelection | undefined)[] = []
+  const wrapper = await mountSuspended(defineComponent({
+    setup: () => () => h(UApp, () => h(Graph, {
+      steps,
+      marks,
+      onSelect: (selection: GraphSelection | undefined) => selections.push(selection),
+    })),
+  }), { attachTo: document.body })
+  return { wrapper, selections }
+}
+
+/** Whether a step is drawn as the selected one. */
+function ringed(wrapper: { find: (selector: string) => { classes: () => string[] } }, id: string) {
+  return wrapper.find(`[data-testid="workflow-node-${id}"]`).classes().includes('ring-primary')
 }
 
 /**
@@ -888,5 +912,264 @@ describe('galaxyWorkflowGraph, naming a connection', () => {
 
     expect(edgeOf(wrapper, READS).exists()).toBe(true)
     expect(namesShown(wrapper)).toEqual([])
+  })
+})
+
+describe('galaxyWorkflowGraph, what a reader can and cannot do to a step (#332)', () => {
+  /** An input feeding a tool: the one step that may take an anchor on its input side, and the one that may not. */
+  const chain = {
+    0: aStep(0, { type: 'data_input', tool_id: null, tool_version: null }),
+    1: aStep(1, { input_connections: { input: { id: 0, output_name: 'output' } } }),
+  }
+
+  it('gives an input step no anchor on its input side, and a tool step one', async () => {
+    // Nothing can feed an input step, so an anchor there is one an edge could
+    // be routed into and never is.
+    const wrapper = await mountIn(Graph, { steps: chain })
+    mounted = wrapper
+
+    expect(wrapper.findAll('.vue-flow__node[data-id="0"] .vue-flow__handle.target')).toHaveLength(0)
+    expect(wrapper.findAll('.vue-flow__node[data-id="0"] .vue-flow__handle.source')).toHaveLength(1)
+    expect(wrapper.findAll('.vue-flow__node[data-id="1"] .vue-flow__handle.target')).toHaveLength(1)
+  })
+
+  it('rings the selected step, and only that one', async () => {
+    const { wrapper } = await mountListening(chain)
+    mounted = wrapper
+    expect(ringed(wrapper, '1')).toBe(false)
+
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="workflow-node-1"]').classes()).toEqual(expect.arrayContaining(['ring-2', 'ring-primary']))
+    expect(ringed(wrapper, '0')).toBe(false)
+  })
+
+  it('colours a step down its side by what it is doing, and an unmarked one not at all', async () => {
+    const wrapper = await mountIn(Graph, { steps: chain, marks: stepMarks(chain, [{ step_id: 1, state: 'running' }]) })
+    mounted = wrapper
+
+    const accent = (id: string) => wrapper.find<HTMLElement>(`[data-testid="workflow-node-${id}"]`).element.style.borderInlineStartColor
+    expect(accent('1')).toBe(stepStateAccent('running'))
+    expect(accent('1')).not.toBe('transparent')
+    expect(accent('0')).toBe('transparent')
+  })
+
+  it('lets a press on the background clear the selection', async () => {
+    const { wrapper, selections } = await mountListening(chain)
+    mounted = wrapper
+
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+    expect(selections.at(-1)).toMatchObject({ stepId: '1' })
+
+    await wrapper.find('.vue-flow__pane').trigger('click')
+    await nextTick()
+
+    expect(selections.at(-1)).toBeUndefined()
+    expect(ringed(wrapper, '1')).toBe(false)
+  })
+
+  it('deletes nothing when a reader presses Backspace or Delete on a selected step or connection', async () => {
+    // The canvas draws a stored definition; Vue Flow's default would remove
+    // the selected step from the drawing, and nothing would bring it back.
+    const { wrapper } = await mountListening(chain)
+    mounted = wrapper
+
+    // Both at once through the store, as a reader holding the multi-select
+    // key would, since a plain press selects only one.
+    const flow = flowOf(wrapper)
+    flow.multiSelectionActive.value = true
+    flow.addSelectedNodes([flow.findNode('1')!])
+    flow.addSelectedEdges([flow.edges.value[0]!])
+    await nextTick()
+    // A positive control: Vue Flow holds both as selected, which is what its
+    // delete key acts on.
+    expect(wrapper.find('.vue-flow__node[data-id="1"]').classes()).toContain('selected')
+    expect(wrapper.find('.vue-flow__edge').classes()).toContain('selected')
+
+    for (const key of ['Backspace', 'Delete']) {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true }))
+      await nextTick()
+      document.body.dispatchEvent(new KeyboardEvent('keyup', { key, code: key, bubbles: true }))
+      await nextTick()
+    }
+
+    expect(wrapper.findAll('.vue-flow__node')).toHaveLength(2)
+    expect(wrapper.findAll('.vue-flow__edge')).toHaveLength(1)
+  })
+
+  it('opens nothing, and keeps the selection, for a step that embeds no workflow', async () => {
+    // `undefined` is not `null`: an id this level does not hold has no
+    // subworkflow either, and must not be drilled into.
+    const { wrapper, selections } = await mountListening(chain)
+    mounted = wrapper
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+
+    const graph = wrapper.findComponent(Graph).vm as unknown as { openSubworkflow: (stepId: string) => void }
+    graph.openSubworkflow('99')
+    graph.openSubworkflow('1')
+    await nextTick()
+
+    expect(selections.at(-1)).toMatchObject({ stepId: '1' })
+    expect(ringed(wrapper, '1')).toBe(true)
+    expect(wrapper.findAll('.vue-flow__node')).toHaveLength(2)
+  })
+})
+
+describe('galaxyWorkflowGraph, the selection inside a subworkflow (#332)', () => {
+  const steps = describedSteps(FIXTURES.subworkflowNested)
+
+  it('emits the drawn level\'s steps with a nested step, not the workflow\'s', async () => {
+    const { wrapper, selections } = await mountListening(steps)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+
+    expect(Object.keys(selections.at(-1)!.level)).toEqual(Object.keys(steps['8']!.subworkflow!.steps))
+  })
+
+  it('opens a subworkflow from its node\'s button without selecting the node', async () => {
+    // The button sits on the node, so a press that reached the node too would
+    // select step 8 of the level just opened, which is another step. Only
+    // because that level has a step 8 is such a press heard at all.
+    expect(steps['8']!.subworkflow!.steps['8']).toBeDefined()
+    const { wrapper, selections } = await mountListening(steps)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-trail-8"]').exists()).toBe(true)
+    expect(selections.filter(selection => selection !== undefined)).toEqual([])
+  })
+
+  it('clears the selection on the way back up the trail', async () => {
+    const { wrapper, selections } = await mountListening(steps)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+    expect(selections.at(-1)).toMatchObject({ stepId: '1', path: ['8'] })
+
+    await wrapper.find('[data-testid="graph-trail-root"]').trigger('click')
+    await nextTick()
+
+    expect(selections.at(-1)).toBeUndefined()
+    // Step 1 of the workflow itself is another step, and is not drawn as selected.
+    expect(ringed(wrapper, '1')).toBe(false)
+  })
+})
+
+describe('galaxyWorkflowGraphView, its header and its slideover (#332)', () => {
+  it('counts one step in the singular', async () => {
+    const wrapper = await mountIn(GraphView, { steps: { 0: aStep(0) } })
+    mounted = wrapper
+
+    expect(wrapper.find('[data-testid="workflow-graph-view"] p').text()).toBe('1 step')
+  })
+
+  it('counts several steps in the plural', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountIn(GraphView, { steps })
+    mounted = wrapper
+
+    expect(wrapper.find('[data-testid="workflow-graph-view"] p').text()).toBe(`${Object.keys(steps).length} steps`)
+  })
+
+  it('clears the selection when the slideover is closed', async () => {
+    // #333 and #340 replace the slideover with a panel stacked under the
+    // canvas; whatever closes that panel takes this test over.
+    isSmallDesktopOrMobile.value = true
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountIn(GraphView, { steps })
+    mounted = wrapper
+
+    await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(wrapper.find('[data-testid="workflow-node-9"]').classes()).toContain('ring-primary')
+
+    const close = dialog!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')
+    expect(close).not.toBeNull()
+    close!.click()
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="workflow-node-9"]').classes()).not.toContain('ring-primary')
+  })
+})
+
+describe('galaxyWorkflowGraphStepDetails (#332)', () => {
+  /** A labelled input feeding a tool of a version its id does not spell. */
+  const level = {
+    0: aStep(0, { type: 'data_input', label: 'Raw reads', tool_id: null, tool_version: null }),
+    1: aStep(1, { tool_version: '9.8.7', input_connections: { input: { id: 0, output_name: 'output' } } }),
+  }
+
+  /** The panel for one step of a level of the workflow itself. */
+  function detailsOf(stepId: string, stepsOfLevel: Record<string, DescribedStep>) {
+    return mountIn(GraphStepDetails, { selection: { stepId, step: stepsOfLevel[stepId]!, path: [], level: stepsOfLevel } })
+  }
+
+  it('names each step feeding the selected one by its label as well as its number', async () => {
+    const wrapper = await detailsOf('1', level)
+    mounted = wrapper
+
+    // The number is today's order index; #336 makes it Galaxy's, counting from 1.
+    expect(wrapper.text()).toContain('#0 Raw reads · output')
+    expect(wrapper.text()).not.toContain('no such step')
+  })
+
+  it('shows the tool\'s version beside its name', async () => {
+    const wrapper = await detailsOf('1', level)
+    mounted = wrapper
+
+    // Beside the name with a `·` today; #337 moves the version to a line of its own.
+    expect(wrapper.text()).toContain('· 9.8.7')
+  })
+
+  it('counts the steps a subworkflow runs, and says why it lists no outputs', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const step = steps['8']!
+    const nestedCount = Object.keys(step.subworkflow!.steps).length
+    // What makes the wording reachable: Galaxy lists no outputs on it.
+    expect(step.outputs).toEqual([])
+    expect(nestedCount).toBeGreaterThan(0)
+    const wrapper = await detailsOf('8', steps)
+    mounted = wrapper
+
+    expect(wrapper.text()).toContain(`Runs a workflow of ${nestedCount} steps.`)
+    expect(wrapper.text()).toContain('The definition lists no outputs on a subworkflow step')
+    expect(wrapper.text()).not.toContain('Nothing this definition names.')
+  })
+})
+
+describe('galaxyWorkflowGraph, routing a connection whose target is dragged (#332)', () => {
+  // As in the routing block above: where the line runs is never read, only
+  // whether it is drawn through its route, one cubic per piece, or as one
+  // bezier between its anchors.
+  it('draws a connection as one bezier once a reader drags the step it leads into', async () => {
+    const steps = describedSteps(FIXTURES.ccqtlToday)
+    const routed = workflowGraph(steps).edges.filter(edge => edge.data.route !== null)
+    const wrapper = await mountIn(Graph, { steps })
+    mounted = wrapper
+
+    const cubics = (id: string) => wrapper.find(`.vue-flow__edge[data-id="${id}"] path.vue-flow__edge-path`).attributes('d')!.split(' C').length - 1
+    const moving = routed[0]!
+    expect(cubics(moving.id)).toBe(moving.data.route!.through.length + 1)
+
+    flowOf(wrapper).updateNode(moving.target, { position: { x: 999, y: 777 } })
+    await nextTick()
+
+    expect(cubics(moving.id)).toBe(1)
   })
 })
