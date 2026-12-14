@@ -107,6 +107,18 @@ uv run ruff check src/gaas_cli/newgroup/ src/gaas_cli/main.py
 uv run black src/gaas_cli/newgroup/ src/gaas_cli/main.py
 ```
 
+6. Update `test_help` and its documented example. The test pins the exact
+list of registered groups, so it fails until the new group is in it. Put
+`"newgroup"` in the expected list in `tests/test_cli.py`, and in the same
+`test_help` example in `packages/gaas-cli/AGENTS.md`, which the package
+requires to change together:
+
+```python
+assert sorted(typer.main.get_command(app).commands) == ["biblio", "content", "newgroup"]
+```
+
+Then run `uv run pytest`: `test_help` passes again.
+
 ## Adding a command to an existing group
 
 Add an `@app.command()` decorated function in the relevant `__init__.py`. Use `ctx.obj.get("verbose", False)` to respect the global `--verbose` flag.
