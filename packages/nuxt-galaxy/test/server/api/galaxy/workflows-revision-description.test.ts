@@ -1,4 +1,5 @@
 import { Effect, Layer } from 'effect'
+import { useLogger } from 'evlog'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -195,23 +196,21 @@ describe('get /api/galaxy/workflows/:workflowId/revisions/:revision/description'
     })
   })
 
-  it('answers 503 when Galaxy is unavailable, as the other Galaxy proxies do', async () => {
+  // The effect asks Galaxy only for tools, and a tool Galaxy fails to answer
+  // for is named `unavailable` rather than failing the request, so no 503
+  // reaches here (#320). What is left is this server's own fault.
+  it.each([
+    ['no row for the Galaxy service account', 'GalaxyUserNotFoundError'],
+    ['a database read that failed', 'ReadStoredDefinitionError'],
+  ])('answers a logged 500 for %s, which is this server\'s fault rather than the caller\'s', async (_label, tag) => {
     mocks.workflowDescriptionEffect.mockReturnValue(
-      Effect.fail(new MockGalaxyServiceUnavailable({ message: 'down' })),
-    )
-
-    const handler = await loadHandler()
-
-    await expect(handler({} as any)).rejects.toMatchObject({ statusCode: 503 })
-  })
-
-  it('answers a logged 500 for any other failure, which is this server\'s fault rather than the caller\'s', async () => {
-    mocks.workflowDescriptionEffect.mockReturnValue(
-      Effect.fail(Object.assign(new Error('Galaxy answered 500'), { _tag: 'WorkflowError' })),
+      Effect.fail(Object.assign(new Error('fault'), { _tag: tag })),
     )
 
     const handler = await loadHandler()
 
     await expect(handler({} as any)).rejects.toMatchObject({ statusCode: 500 })
+    const errors = vi.mocked(useLogger).mock.results.flatMap(result => result.value.error.mock.calls.map(([message]: [string]) => message))
+    expect(errors).toContain('workflow description handler failed')
   })
 })
