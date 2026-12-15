@@ -641,8 +641,8 @@ watch(parameterModelSource, () => {
         The same steps on the graph (#91): the canvas that follows an
         analysis, handed the marks that would refuse this submission rather
         than a running analysis's (Q2', Q10), with the selected step's
-        parameters in the panel beside it — a slideover on small screens
-        (Q9).
+        parameters in the step details — under the graph below a 1024 px
+        container, beside it from that width (#333).
       -->
       <div v-if="parametersView === 'graph' && hasSteps" class="mb-3">
         <GalaxyWorkflowGraphView :steps="workflowSteps" :marks="graphMarks">

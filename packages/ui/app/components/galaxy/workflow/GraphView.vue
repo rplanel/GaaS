@@ -68,12 +68,13 @@ const stepCount = computed(() => Object.keys(props.steps).length)
  * the details could still be delivering, short after nothing the reader
  * will have resized a window.
  *
- * Both edges of that approximation are taken knowingly. A window the reader
- * resizes inside the claim's window is answered with the pan rather than
- * the fit — they have only just chosen a step, and their zoom outlives that
- * resize too — and a resize of the details delivered after the claim has
- * lapsed is answered with the fit, which moves the reader. Each is a
- * window of half a second against a page that resizes when its reader does.
+ * The one edge of that approximation is taken knowingly. A window the
+ * reader resizes inside the claim's window is answered with the pan rather
+ * than the fit — they have only just chosen a step, and their zoom outlives
+ * that resize too — so long as their resize is the first to arrive: the
+ * details' own delivery spends the claim, and the reader's next is the
+ * fit's. It is a window of half a second against a page that resizes when
+ * its reader does.
  */
 const detailsResizing = ref(false)
 const lapseDetailsResizing = useTimeoutFn(() => {
@@ -85,21 +86,36 @@ watch(() => selection.value !== undefined, () => {
 })
 
 /**
- * What a resize of the frame does, once it has stopped coming: debounced,
- * because a dragged window delivers one per frame and one answer after the
- * drag serves them all.
+ * The answer a delivery of the frame's new size gets, once the deliveries
+ * have stopped coming: debounced, because a dragged window delivers one
+ * per frame and one answer after the drag serves them all. Whether the
+ * delivery is the details' own is decided here, where the delivery lands,
+ * not where the answer runs — the answer comes 150 ms after the delivery
+ * and the claim lapses 400 ms after the press, so read there, a resize
+ * delivered 250 ms or more after the press was answered with the fit
+ * (R2 of !330), moving the zoom a selection was to leave alone. The
+ * delivery spends the claim: the next one, however soon, is the reader's
+ * window, which is the fit's to answer — and a selection resizes the
+ * frame's box once, its own class being the only thing that moves it, so
+ * the details' own arrival is one delivery, not a burst to protect.
  */
-const frameResized = useDebounceFn(() => {
-  if (detailsResizing.value) {
-    detailsResizing.value = false
-    if (selection.value !== undefined) {
-      graph.value?.panSelectionIntoView()
-    }
-    return
+type FrameAnswer = 'pan' | 'fit' | 'none'
+const answerFrameResize = useDebounceFn((answer: FrameAnswer) => {
+  if (answer === 'pan') {
+    graph.value?.panSelectionIntoView()
   }
-  graph.value?.fit()
+  else if (answer === 'fit') {
+    graph.value?.fit()
+  }
+  // 'none' is the details' own going: the reader's viewport is theirs.
 }, 150)
-useResizeObserver(frame, frameResized)
+useResizeObserver(frame, () => {
+  const claimed = detailsResizing.value
+  detailsResizing.value = false
+  answerFrameResize(claimed
+    ? selection.value !== undefined ? 'pan' : 'none'
+    : 'fit')
+})
 
 function openSubworkflow(stepId: string) {
   graph.value?.openSubworkflow(stepId)

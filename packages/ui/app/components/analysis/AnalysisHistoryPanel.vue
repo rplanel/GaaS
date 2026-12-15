@@ -153,7 +153,7 @@ const marks = computed(() => stepMarks(toValue(workflowSteps), toValue(jobs)))
 const unplaced = computed(() => unplacedJobs(toValue(workflowSteps), toValue(jobs)))
 
 /**
- * The rows recorded against one step, for the panel beside the canvas.
+ * The rows recorded against one step, for the step details (#333).
  *
  * Several for a step that mapped over a collection (#84), which is why the
  * block that lists them is keyed by the job's own id rather than by this one.
