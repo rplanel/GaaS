@@ -1,24 +1,12 @@
-# Nuxt Minimal Starter
+# gaas-playground
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+A GaaS application used to try the packages while developing them. It extends `@gaas/ui` from the workspace, so it runs the packages' source, and adds what an application built on GaaS adds: results views under `app/workflows/`, wiki pages and a bibliography under `content/`, and a landing page (`content/index.yml`).
 
-## Setup
+## Running it
 
-Make sure to install dependencies:
+From the repository root, `pnpm dev` starts the local Supabase and then this app at <http://localhost:3000>. Build the packages and prepare them first (`pnpm build` then `pnpm dev:prepare`, as the root README says).
 
-```bash
-# npm
-npm install
-
-# pnpm
-pnpm install
-
-# yarn
-yarn install
-
-# bun
-bun install
-```
+The app reads its settings from `.env` in this directory, which git ignores: the Galaxy URL, API key and account email, the Supabase URL and keys, and `GALAXY_DRIZZLE_DATABASE_URL`. The [installation guide](https://gaas-27bbb8.pages.pasteur.fr/get-started/installation) lists them.
 
 ## Database
 
@@ -46,57 +34,3 @@ migration.
 `seed.json` carries a real instance URL and account email, so it is ignored by
 git. It lives here rather than in the package because everything under the
 package's `src/runtime/` is copied into `dist`, which is published to npm.
-
-## Development Server
-
-Start the development server on `http://localhost:3000`:
-
-```bash
-# npm
-npm run dev
-
-# pnpm
-pnpm dev
-
-# yarn
-yarn dev
-
-# bun
-bun run dev
-```
-
-## Production
-
-Build the application for production:
-
-```bash
-# npm
-npm run build
-
-# pnpm
-pnpm build
-
-# yarn
-yarn build
-
-# bun
-bun run build
-```
-
-Locally preview production build:
-
-```bash
-# npm
-npm run preview
-
-# pnpm
-pnpm preview
-
-# yarn
-yarn preview
-
-# bun
-bun run preview
-```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.

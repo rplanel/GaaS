@@ -1,7 +1,7 @@
 [project]
 name = "gaas-cli"
 dynamic = [ "version" ]
-description = "Add your description here"
+description = "Command line interface for the content of a GaaS wiki: Zotero and CrossRef bibliography, Nuxt Content collections."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.13.0"
