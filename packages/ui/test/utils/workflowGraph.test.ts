@@ -12,20 +12,23 @@
 import type { EdgeLabel, NodeLabel } from '@dagrejs/dagre'
 import type { JobState } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
-import type { ConnectionRoute, GraphDirection } from '../../app/utils/workflowGraph'
+import type { ConnectionRoute } from '../../app/utils/graph/workflowGraphLayout'
+import type { GraphDirection } from '../../app/utils/workflowGraph'
 import { Graph, layout } from '@dagrejs/dagre'
 import { getBezierPath, Position } from '@vue-flow/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FIXTURES } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import { aStep, describedSteps } from '../../../nuxt-galaxy/test/describedSteps'
-import { stepMarks } from '../../app/utils/stepMarks'
-import { toolDisplayName } from '../../app/utils/toolName'
 import {
   anchorAlong,
   animatedEdges,
   connectionPath,
   dagreGraph,
   handleSides,
+} from '../../app/utils/graph/workflowGraphLayout'
+import { stepMarks } from '../../app/utils/stepMarks'
+import { toolDisplayName } from '../../app/utils/toolName'
+import {
   stepNodeLabel,
   stepsAtPath,
   subworkflowTrail,
@@ -567,6 +570,35 @@ describe('workflowGraph, as dagre lays it out', () => {
     expect([graph.node('0').order, graph.node('4').order]).toEqual([0, 0])
   })
 
+  it('keeps an ordering no sweep improves on as dagre left it, ties included', () => {
+    // A sweep that only ties the fewest crossings seen so far does not
+    // replace the order that tied it: kept, it would be the *last* tying
+    // sweep that won instead of the ordering that earned the count. Here
+    // eight steps stand alone but 2 → 5 → 6, so every rank but the chain's
+    // is one step wide: no ordering crosses fewer than the one dagre handed
+    // over, and the chain keeps the row it was given rather than drifting
+    // to the tying order a later sweep found.
+    const steps = {
+      0: aStep(0),
+      1: aStep(1),
+      2: aStep(2),
+      3: aStep(3),
+      4: aStep(4),
+      5: aStep(5, { input_connections: { in0: { id: 2, output_name: 'output' } } }),
+      6: aStep(6, { input_connections: { in0: { id: 5, output_name: 'output' } } }),
+      7: aStep(7),
+    }
+    const { nodes } = workflowGraph(steps)
+    const at = Object.fromEntries(nodes.map(node => [node.id, node.position]))
+
+    expect([at['1'], at['2'], at['5'], at['6']]).toEqual([
+      { x: 16, y: 144 },
+      { x: 16, y: 272 },
+      { x: 366, y: 272 },
+      { x: 716, y: 272 },
+    ])
+  })
+
   it('falls back to one edge per pair where dagre cannot lay a level out per connection, and draws every connection of it live', () => {
     // #121's safety net, kept by #136 and again by #133, against a later
     // dagre 3.x: a pair's connections share one route, and drawn through it
@@ -607,6 +639,109 @@ describe('workflowGraph, as dagre lays it out', () => {
     expect(keyings()).toEqual(['per connection', 'per pair'])
     expect(edges.filter(edge => edge.data.route !== null).map(edge => edge.id)).toEqual([])
     expect(nodes.filter(({ position }) => !Number.isFinite(position.x) || !Number.isFinite(position.y))).toEqual([])
+  })
+
+  it('orders a rank the per-pair fallback lays out from the middle of a pair\'s anchors', () => {
+    // The fallback's edges name no connection, so the ordering a pair of steps
+    // gets is the middle of its connections' anchors: their average, which
+    // keeps the pair within the ±0.5 an anchor can sit off a step's side.
+    // Counted as a sum instead, a pair weighted by several connections smears
+    // past the side and orders the rank it feeds differently. Here step 1 is
+    // fed twice by step 0 at its first two inputs and once by step 3, beside
+    // step 2 fed once by step 0. Averaged, the twice-fed pair leaves step 0 at
+    // −1/6, its dummy sorts after the once-fed pair's at −1/3, and the sweep
+    // swaps steps 1 and 2 into an order that crosses nothing. Summed, its two
+    // connections leave at −1/3, exactly on the once-fed pair's anchor: the
+    // tie keeps the order dagre left, and the rank never moves.
+    //
+    // The graph is built by hand, as above, so the order dagre's own pass
+    // leaves is the one the anchors are counted from; laid out end to end,
+    // dagre orders this level's ranks another way and the difference washes
+    // out.
+    const steps = {
+      0: aStep(0, { outputs: [{ name: 'a', type: 'data' }, { name: 'b', type: 'data' }, { name: 'c', type: 'data' }, { name: 'd', type: 'data' }, { name: 'e', type: 'data' }] }),
+      1: aStep(1, {
+        input_connections: {
+          in0: { id: 0, output_name: 'b' },
+          in1: { id: 0, output_name: 'b' },
+          in2: { id: 3, output_name: 'output' },
+        },
+      }),
+      2: aStep(2, { input_connections: { in0: { id: 0, output_name: 'a' } } }),
+      3: aStep(3),
+    }
+    dagreLayout.mockClear()
+    dagreLayout.mockImplementationOnce(() => {
+      throw new Error('Not possible to find intersection inside of the rectangle')
+    })
+    workflowGraph(steps)
+    const customOrder = dagreLayout.mock.calls[1]![1]!.customOrder!
+
+    // The graph dagre hands the ordering: two real ranks, with the rank of
+    // dummies it puts between them, each dummy carrying its pair's edge.
+    const graph = new Graph({ multigraph: true })
+    for (const [v, rank] of [['0', 0], ['3', 0], ['1', 2], ['2', 2]] as const) {
+      graph.setNode(v, { width: 260, height: 96, rank })
+    }
+    for (const [dummy, edge, weight] of [
+      ['0-1', { v: '0', w: '1' }, 2],
+      ['3-1', { v: '3', w: '1' }, 1],
+      ['0-2', { v: '0', w: '2' }, 1],
+    ] as const) {
+      graph.setNode(dummy, { width: 0, height: 0, rank: 1, dummy: 'edge', edgeObj: edge })
+      graph.setEdge(edge.v, dummy, { weight })
+      graph.setEdge(dummy, edge.w, { weight })
+    }
+
+    customOrder(graph, (laid) => {
+      for (const [v, order] of [['0', 0], ['3', 1], ['0-1', 0], ['3-1', 1], ['0-2', 2], ['1', 0], ['2', 1]] as const) {
+        laid.node(v).order = order
+      }
+    })
+
+    expect(graph.node('1').order).toBe(1)
+    expect(graph.node('2').order).toBe(0)
+  })
+
+  it('counts the crossings of the per-pair fallback by the connections each pair stands for', () => {
+    // The fallback counts a crossing by the weight of the two pairs that
+    // cross — the connections each stands for. Here step 0 feeds step 1
+    // twice, a pair that weighs 2, and step 2 once, and step 1 feeds step
+    // 2, so rank 1 holds step 1 beside the dummy of step 0's long pair.
+    // Above that dummy, step 1 leaves the twice-fed pair straight and
+    // crosses only a singly-fed edge; below it, the heavy pair is crossed
+    // in turn. Counted by weight those are one crossing against two, and
+    // step 1 takes the top of its rank with steps 0 and 2 aligned on the
+    // dummy's row. Counted one each they tie, and the order dagre handed
+    // over — the dummy first — would stay, swapping the rows.
+    const steps = {
+      0: aStep(0, { outputs: [{ name: 'o0', type: 'data' }, { name: 'o1', type: 'data' }, { name: 'o3', type: 'data' }] }),
+      1: aStep(1, {
+        outputs: [{ name: 'o2', type: 'data' }],
+        input_connections: {
+          i0: { id: 0, output_name: 'o0' },
+          i1: { id: 0, output_name: 'o1' },
+        },
+      }),
+      2: aStep(2, {
+        input_connections: {
+          i0: { id: 0, output_name: 'o3' },
+          i1: { id: 1, output_name: 'o2' },
+        },
+      }),
+    }
+    dagreLayout.mockClear()
+    dagreLayout.mockImplementationOnce(() => {
+      throw new Error('Not possible to find intersection inside of the rectangle')
+    })
+    const { nodes } = workflowGraph(steps)
+    const at = Object.fromEntries(nodes.map(node => [node.id, node.position]))
+
+    expect([at['0'], at['1'], at['2']]).toEqual([
+      { x: 16, y: 53 },
+      { x: 366, y: 16 },
+      { x: 716, y: 53 },
+    ])
   })
 
   it('draws a connection whose route is not finite live, and keeps the layout of the others', async () => {
