@@ -57,7 +57,7 @@ const queryCache = useQueryCache()
 
 /**
  * How the steps' parameters are gathered: on the workflow's graph, with the
- * selected step's parameters in the panel beside it (#91), or in the flat
+ * selected step's parameters in the step details (#91), or in the flat
  * list the form had before. Both edit one parameter model and submit through
  * one Run, so which is shown changes how the parameters are gathered and
  * never what is sent. The graph comes first: it says where a step sits in
