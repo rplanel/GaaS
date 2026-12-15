@@ -19,7 +19,7 @@ const min = toRef(() => props.min)
 const max = toRef(() => props.max)
 
 const proxyValue = useVModel(props, 'modelValue', emit)
-const { hint: help } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(toRef(() => props.help), toRef(() => props.argument))
 
 /**
  * What the box says under itself when its value lies outside the range the

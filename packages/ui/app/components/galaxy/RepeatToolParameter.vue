@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { GalaxyRepeatToolParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
 import { repeatInstances, repeatWithInstance } from '#imports'
-import { useGalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface GalaxyRepeatToolParameterProps
   extends GalaxyRepeatToolParameter {
@@ -32,8 +31,6 @@ const emit = defineEmits<{ 'update:modelValue': [value: WorkflowParameterValue[]
  */
 const blocks = computed(() => repeatInstances(props.modelValue))
 
-const { inputComponentsObject } = useGalaxyToolInputComponent(toRef(() => props.inputs))
-
 /**
  * One block's edit, written back as a new list: the child hands this the
  * instance's **whole new bag** — a spread of the one it was handed, so the
@@ -45,7 +42,7 @@ function setInstance(position: number, instance: WorkflowConditionalParametersVa
   emit('update:modelValue', repeatWithInstance(props.modelValue, position, instance))
 }
 
-const { hint } = useGalaxyHint(props.help)
+const { hint } = useGalaxyHint(toRef(() => props.help))
 </script>
 
 <template>
@@ -102,7 +99,6 @@ const { hint } = useGalaxyHint(props.help)
       <GalaxyParameterGroupChildren
         :inputs="inputs"
         :model-value="instance"
-        :parameters-inputs-component="inputComponentsObject"
         :variant
         row-class="px-2 py-3"
         @update:model-value="setInstance(position, $event)"

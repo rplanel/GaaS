@@ -164,3 +164,17 @@ describe('what a repeat writes back', () => {
     expect(saved[0]!.id_cond.__current_case__).toBe(1)
   })
 })
+
+describe('what a repeat reads reactively', () => {
+  it('follows a new help rather than the one it opened with', async () => {
+    // R8 of !328's second review, the integer test's shape on the repeat.
+    // A repeat hands `useGalaxyHint` its help alone — no argument — so the
+    // new help is the whole hint, and the old one must not outstay it.
+    const wrapper = await mountRepeat()
+    expect(wrapper.text()).toContain('If collections are provided')
+
+    await wrapper.setProps({ help: 'second help' })
+    expect(wrapper.text()).toContain('second help')
+    expect(wrapper.text()).not.toContain('If collections are provided')
+  })
+})

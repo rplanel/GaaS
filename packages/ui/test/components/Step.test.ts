@@ -5,10 +5,10 @@
  *
  * The component tests beside this one mount `SectionToolParameter` and
  * `RepeatToolParameter` directly, so they say what each container does once
- * it is chosen. What chooses it is `useGalaxyToolInputComponent`'s map, and
- * an unmapped type is exactly what the defect was: `section` and `repeat`
+ * it is chosen. What chooses it is the `galaxyToolInputComponent` lookup,
+ * and an unmapped type is exactly what the defect was: `section` and `repeat`
  * resolved to `undefined`, which `<component :is>` renders as nothing at all.
- * So this drives the map as well as the containers, through the real props
+ * So this drives the lookup as well as the containers, through the real props
  * `InvokeForm` builds.
  *
  * #113 was the same defect for `text`, and is read here for the same reason:
@@ -25,34 +25,32 @@ import type { DescribedStep } from 'nuxt-galaxy'
 import type { WorkflowFixture } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, it } from 'vitest'
-import { toValue } from 'vue'
 import { declaredParameter, FIXTURES, loadFixture, toolOfStep } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import BooleanToolParameter from '../../app/components/galaxy/BooleanToolParameter.vue'
+import FloatToolParameter from '../../app/components/galaxy/FloatToolParameter.vue'
 import IntegerToolParameter from '../../app/components/galaxy/IntegerToolParameter.vue'
+import SelectToolParameter from '../../app/components/galaxy/SelectToolParameter.vue'
 import Step from '../../app/components/galaxy/workflow/Step.vue'
-import { useGalaxyToolInputComponent } from '../../app/composables/galaxy/useGalaxyToolInputComponent'
 
 const nested = loadFixture(FIXTURES.conditionalRepeatRuntime)
 const ccqtl = loadFixture(FIXTURES.ccqtlToday)
+const availability = loadFixture(FIXTURES.toolAvailability)
 
 /**
  * One step's panel, built the way `InvokeForm` builds it: the offered
- * parameters through the production filter, the component map through the
- * production composable, and a **copy** of the recorded state as the model —
- * a copy because the panel writes into it, and the fixture is shared with
- * every other test in the file.
+ * parameters through the production filter, and a **copy** of the recorded
+ * state as the model — a copy because the panel writes into it, and the
+ * fixture is shared with every other test in the file.
  */
 async function mountStep(step: string, variant: 'form' | 'display' = 'form', fixture: WorkflowFixture = nested) {
   const definition = fixture.live.steps[step]!
   const toolParameters = offeredToolInputs(toolOfStep(fixture, step).inputs)
-  const { inputComponentsObject } = useGalaxyToolInputComponent(toolParameters)
   const workflowParametersModel = structuredClone(definition.tool_inputs) as WorkflowToolParameters
 
   const wrapper = await mountSuspended(Step, {
     props: {
       workflowStep: definition as unknown as DescribedStep,
       toolParameters,
-      parametersInputsComponent: toValue(inputComponentsObject),
       workflowParametersModel,
       variant,
     },
@@ -155,5 +153,47 @@ describe('a step whose tool declares a text parameter', () => {
     await wrapper.get('input[name="add_covar"]').setValue('covar1,Sex')
 
     expect(workflowParametersModel.add_covar).toBe('covar1,Sex')
+  })
+})
+
+describe('a step whose tool declares a select parameter', () => {
+  // R5 of !328's first review: `select` was the one mapped type no test
+  // rendered through the group lookup, so a change that stopped it
+  // resolving — the #101/#113 defect class, a parameter rendering as
+  // nothing at all — left the whole suite green. Pinned from the
+  // recording, as #113 pinned `text`: `ccqtl-today` offers step 2
+  // `indiv_marker` at its top level.
+  it('offers step 2 its indiv_marker, labelled', async () => {
+    // Throws unless the recording declares it a `select` parameter.
+    const { label } = declaredParameter(ccqtl, '2', 'indiv_marker', 'select')
+    expect(label).not.toBe('')
+
+    const { wrapper } = await mountStep('2', 'form', ccqtl)
+
+    const select = wrapper.findAllComponents(SelectToolParameter)
+      .find(input => input.props('name') === 'indiv_marker')
+    expect(select).toBeDefined()
+    expect(wrapper.text()).toContain(label)
+  })
+})
+
+describe('a step whose tool declares a float parameter', () => {
+  // R5, continued: `float` was the other one. The only recorded float is
+  // `gaps`, declared at the top level of clipkit, step 2 of the
+  // `tool-availability` recording — the fixture that recording's own suite
+  // pins the described tools of — so this reaches for it rather than
+  // waiting on a recording closer to `ccqtl-today`.
+  it('offers step 2 its gaps, labelled, with a box to type in', async () => {
+    // Throws unless the recording declares it a `float` parameter.
+    const { label } = declaredParameter(availability, '2', 'gaps', 'float')
+    expect(label).not.toBe('')
+
+    const { wrapper } = await mountStep('2', 'form', availability)
+
+    const float = wrapper.findAllComponents(FloatToolParameter)
+      .find(input => input.props('name') === 'gaps')
+    expect(float).toBeDefined()
+    expect(wrapper.text()).toContain(label)
+    expect(float!.find('input').exists()).toBe(true)
   })
 })

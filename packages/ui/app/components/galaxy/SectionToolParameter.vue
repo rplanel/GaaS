@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { GalaxySectionToolParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
 import { parameterGroupValue } from '#imports'
-import { useGalaxyToolInputComponent } from '../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface GalaxySectionToolParameterProps
   extends GalaxySectionToolParameter {
@@ -34,9 +33,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: WorkflowConditionalParam
  */
 const saved = computed(() => parameterGroupValue(props.modelValue))
 
-const { inputComponentsObject } = useGalaxyToolInputComponent(toRef(() => props.inputs))
-
-const { hint } = useGalaxyHint(props.help)
+const { hint } = useGalaxyHint(toRef(() => props.help))
 </script>
 
 <template>
@@ -72,7 +69,6 @@ const { hint } = useGalaxyHint(props.help)
       <GalaxyParameterGroupChildren
         :inputs="inputs"
         :model-value="saved"
-        :parameters-inputs-component="inputComponentsObject"
         :variant
         row-class="px-2 py-3"
         @update:model-value="emit('update:modelValue', $event)"

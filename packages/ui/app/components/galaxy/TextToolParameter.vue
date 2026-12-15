@@ -42,7 +42,7 @@ const text = computed({
   set: (value: string) => emit('update:modelValue', value),
 })
 
-const { hint: help } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(toRef(() => props.help), toRef(() => props.argument))
 </script>
 
 <template>

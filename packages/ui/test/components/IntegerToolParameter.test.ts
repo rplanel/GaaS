@@ -181,6 +181,42 @@ describe('what an integer widget puts on screen', () => {
       expect(wrapper.get('span[data-slot="base"]').text()).toBe('')
     }
   })
+
+  it('follows a new label and help rather than the ones it opened with', async () => {
+    // A widget reused with new props must not show the old tool's help
+    // under the new tool's label: the graph's detail panel is not keyed by
+    // step, so its rows are keyed by parameter name, and two steps whose
+    // tools share a parameter's name reuse one widget instance. The label
+    // was destructured once until #342 and the hint was computed once from
+    // plain props, so both froze — `useGalaxyHint` takes `MaybeRef` for
+    // exactly this, and the call site now hands it refs. The joined hint
+    // is what distinguishes a live one: `n_perm` declares `--n_perm` and
+    // no help, so the frozen hint would show alone, without the
+    // `': second help'` the new one joins onto it.
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    expect(wrapper.text()).toContain('Number of permutations')
+
+    await wrapper.setProps({ label: 'second label', help: 'second help' })
+    expect(wrapper.text()).toContain('second label')
+    expect(wrapper.text()).toContain('--n_perm: second help')
+    expect(wrapper.text()).not.toContain('Number of permutations')
+  })
+
+  it('follows a new variant rather than the one it opened with', async () => {
+    // The same reuse, on the variant: a one-time destructure would leave
+    // the box where the badge belongs, because the `v-if`s read the
+    // destructured copy. #342's "props read reactively".
+    const wrapper = await mountSuspended(IntegerToolParameter, {
+      props: { ...nPerm, modelValue: savedNPerm(), variant: 'form' },
+    })
+    expect(wrapper.get('input').element.value).toBe('5')
+
+    await wrapper.setProps({ variant: 'display' })
+    expect(wrapper.get('span[data-slot="base"]').text()).toBe('5')
+    expect(wrapper.find('input').exists()).toBe(false)
+  })
 })
 
 describe('what an integer widget writes back', () => {

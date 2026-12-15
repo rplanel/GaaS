@@ -1,1 +1,1 @@
-export { useGalaxyToolInputComponent } from './galaxy/useGalaxyToolInputComponent'
+export { galaxyToolInputComponent } from './galaxy/useGalaxyToolInputComponent'

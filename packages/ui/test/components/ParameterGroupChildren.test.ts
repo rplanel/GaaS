@@ -18,19 +18,17 @@
  * gives: what a widget is handed is not typechecked, so a hand-written
  * fixture can only carry shapes somebody already thought of. The group is
  * `integron_finder`'s `attc_settings` section, whose offered inputs reach
- * their widgets through the map the way a step panel's do.
+ * their widgets through the type lookup the way a step panel's do.
  */
 
 import type { GalaxySectionToolParameter, WorkflowConditionalParametersValue, WorkflowParameterValue } from 'blendtype'
 import { isParameterGroupValue } from '#imports'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, it } from 'vitest'
-import { toValue } from 'vue'
 import { FIXTURES, loadFixture, toolOfStep } from '../../../nuxt-galaxy/test/characterisation/fixtures'
 import BooleanToolParameter from '../../app/components/galaxy/BooleanToolParameter.vue'
 import IntegerToolParameter from '../../app/components/galaxy/IntegerToolParameter.vue'
 import ParameterGroupChildren from '../../app/components/galaxy/ParameterGroupChildren.vue'
-import { useGalaxyToolInputComponent } from '../../app/composables/galaxy/useGalaxyToolInputComponent'
 
 const nested = loadFixture(FIXTURES.conditionalRepeatRuntime)
 
@@ -61,17 +59,11 @@ function savedAttc(): WorkflowConditionalParametersValue {
   return attc
 }
 
-/** Which widget renders each parameter, through the production composable, as every site builds it. */
-function attcComponents() {
-  return toValue(useGalaxyToolInputComponent(attcSection().inputs).inputComponentsObject)
-}
-
 async function mountChildren(modelValue: WorkflowParameterValue, rowClass?: string) {
   return mountSuspended(ParameterGroupChildren, {
     props: {
       inputs: attcSection().inputs,
       modelValue,
-      parametersInputsComponent: attcComponents(),
       variant: 'form',
       rowClass,
     },

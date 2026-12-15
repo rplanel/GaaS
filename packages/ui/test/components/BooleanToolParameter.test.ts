@@ -144,3 +144,20 @@ describe('booleanToolParameter — the value the workflow saved', () => {
     })
   })
 })
+
+describe('what a boolean widget reads reactively', () => {
+  it('follows a new help rather than the one it opened with', async () => {
+    // R8 of !328's second review: the hint must follow new props like the
+    // integer widget's does (R2's scenario — the graph's detail panel
+    // reuses a widget keyed by parameter name, and the previous step's
+    // help must not outstay it). `--gbk` is `gbk`'s recorded argument, so
+    // the joined `': second help'` is what a live hint shows and a frozen
+    // one cannot.
+    const wrapper = await mountWith(gbk, true, 'form')
+    expect(wrapper.text()).toContain('--gbk: Generate a GenBank')
+
+    await wrapper.setProps({ help: 'second help' })
+    expect(wrapper.text()).toContain('--gbk: second help')
+    expect(wrapper.text()).not.toContain('Generate a GenBank')
+  })
+})

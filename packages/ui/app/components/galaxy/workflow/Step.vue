@@ -1,15 +1,11 @@
 <script setup lang="ts">
 import type { GalaxyToolParameters, WorkflowConditionalParametersValue, WorkflowToolParameters } from 'blendtype'
 import type { DescribedStep } from 'nuxt-galaxy'
-import type { GalaxyToolInputComponent } from '../../../composables/galaxy/useGalaxyToolInputComponent'
 
 export interface Props {
   variant?: 'form' | 'display'
   workflowStep: MaybeRef<DescribedStep | undefined>
   toolParameters: GalaxyToolParameters[] | undefined
-  parametersInputsComponent:
-    | Record<string, GalaxyToolInputComponent>
-    | undefined
   /**
    * The values the revision was saved with, which is `DescribedStep.tool_inputs`
    * handed straight on. Named rather than spelled out: this used to carry its
@@ -27,7 +23,6 @@ const props = withDefaults(defineProps<Props>(), {
 const workflowStep = toRef(() => props.workflowStep)
 const toolParameters = toRef(() => props.toolParameters)
 const workflowParametersModel = toRef(() => props.workflowParametersModel)
-const parametersInputsComponent = toRef(() => props.parametersInputsComponent)
 
 /**
  * Where an edit lands: the step's panel is the leaf of the write chain.
@@ -70,7 +65,6 @@ function writeBack(bag: WorkflowConditionalParametersValue) {
       v-if="workflowParametersModel"
       :model-value="workflowParametersModel"
       :inputs="toolParameters"
-      :parameters-inputs-component
       :variant
       row-class="px-4 py-5 grow-1"
       @update:model-value="writeBack"

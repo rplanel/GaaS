@@ -64,7 +64,7 @@ const model = computed({
     emit('update:modelValue', val)
   },
 })
-const { hint: help } = useGalaxyHint(props.help, props.argument)
+const { hint: help } = useGalaxyHint(toRef(() => props.help), toRef(() => props.argument))
 // What the select offers and how it names the saved value: `nuxt-galaxy`'s
 // rules (#166). The menu is handed label and value pairs and keyed on the
 // value, so it shows the label while the model holds what Galaxy saves (#183).

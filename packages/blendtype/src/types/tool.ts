@@ -23,7 +23,7 @@ export type GalaxyToolParameterValue = string | string[] | GalaxyDataToolValue
  * here reaches this project as a string no type can see, which is how
  * `data_collection` went uncaught until #114 declared it. The two things
  * that read this union are the widget map and the dataset-input filter.
- * `useGalaxyToolInputComponent` keys its map by it, so a member nothing is
+ * `galaxyToolInputComponent` keys its lookup by it, so a member nothing is
  * mapped for renders a parameter as nothing at all — the defect #101 was,
  * and #113 was again for `text` — and `data_collection`, here since #114,
  * is the one member deliberately unmapped: a dataset input is fed by an
