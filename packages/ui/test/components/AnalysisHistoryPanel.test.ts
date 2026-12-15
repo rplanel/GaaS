@@ -897,3 +897,45 @@ describe('the panel when the analysis cannot be read', () => {
     expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(false)
   })
 })
+
+/**
+ * #343, review R4. The page's realtime handler invalidates the analysis's
+ * entry, and a read that fails then leaves Colada's earlier answer in place
+ * beside the error: the jobs below are still the analysis's, but their states
+ * may have moved on, so the alert says what is shown is out of date rather
+ * than that the analysis could not be read at all.
+ */
+describe('the panel when a later read of the analysis fails', () => {
+  it('keeps the earlier analysis, saying it may be out of date', async () => {
+    const panel = await mountPanel(40)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(false)
+
+    failingAnalyses.add(40)
+    queryCache!.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(40) }).catch(() => {})
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    const alert = panel.find('[data-testid="analysis-read-error"]')
+    expect(alert.find('[data-slot="title"]').text()).toBe('The analysis could not be refreshed')
+    expect(alert.find('[data-slot="description"]').text())
+      .toBe('analysis 40 could not be read — what is shown below may be out of date.')
+    expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)
+  })
+
+  it('still says the analysis could not be read when nothing has arrived', async () => {
+    failingAnalyses.add(41)
+    const panel = await mountPanel(41)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    const alert = panel.find('[data-testid="analysis-read-error"]')
+    expect(alert.find('[data-slot="title"]').text()).toBe('The analysis could not be read')
+    expect(alert.find('[data-slot="description"]').text()).toBe('analysis 41 could not be read')
+  })
+})

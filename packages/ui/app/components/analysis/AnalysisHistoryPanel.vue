@@ -32,6 +32,15 @@ const {
   analysisByIdWithDetailsQuery({ id: props.analysisId, supabase }),
 )
 const { errorMessage: analysisErrorMessage } = useErrorMessage(analysisError)
+// A refetch that fails keeps the earlier answer beside the error, so the
+// analysis below is still shown but its job states may have moved on: say
+// so, rather than that it could not be read at all (#343, R4).
+const analysisReadTitle = computed(() => analysis.value === undefined
+  ? 'The analysis could not be read'
+  : 'The analysis could not be refreshed')
+const analysisReadDescription = computed(() => analysis.value === undefined
+  ? analysisErrorMessage.value
+  : `${analysisErrorMessage.value} — what is shown below may be out of date.`)
 
 // A realtime change is a write (`packages/ui/AGENTS.md`), so this panel reads
 // its own lists again whatever their age: `refresh` reads nothing inside the
@@ -198,8 +207,8 @@ const sortedOutputs = computed(() => {
     <UAlert
       v-if="analysisError"
       data-testid="analysis-read-error"
-      title="The analysis could not be read"
-      :description="analysisErrorMessage"
+      :title="analysisReadTitle"
+      :description="analysisReadDescription"
       color="error"
       variant="soft"
       icon="i-mdi:alert-circle-outline"
