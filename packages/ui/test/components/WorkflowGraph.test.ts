@@ -56,19 +56,20 @@ async function mountIn(component: unknown, props: Record<string, unknown>, optio
 /**
  * The canvas with `steps` and `marks` a test can replace, for the claims
  * about what survives a change of revision or a change of what the jobs are
- * doing.
+ * doing. The whole view instead when handed `GraphView`, for the claims
+ * about what a change of revision does to its frame.
  *
  * `wrapper.setProps` cannot serve: the wrapper is the sized `UApp` host, so it
  * would set a prop on that and never reach the canvas.
  */
-async function mountReactive(steps: Record<string, DescribedStep>, marks?: Record<string, StepMark>) {
+async function mountReactive(steps: Record<string, DescribedStep>, marks?: Record<string, StepMark>, component: typeof Graph | typeof GraphView = Graph) {
   const current = ref(steps)
   const marked = ref(marks)
   const wrapper = await mountSuspended(defineComponent({
     setup: () => () => h(UApp, () => h(
       'div',
       { style: 'width: 1200px; height: 800px' },
-      [h(Graph, { steps: current.value, marks: marked.value })],
+      [h(component as never, { steps: current.value, marks: marked.value })],
     )),
   }))
   function setSteps(next: Record<string, DescribedStep>) {
@@ -533,6 +534,37 @@ describe('galaxyWorkflowGraph, panning a selected step into view (#333)', () => 
     expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
   })
 
+  it('pans a step that hangs past the bottom back up, keeping the zoom exactly', async () => {
+    // R5 of !330: the bottom branch is the one the details-under arrangement
+    // leans on — selecting shortens the frame (38dvh) and pushes a low step
+    // out at the bottom — so its sign is pinned the way the right branch's
+    // is.
+    const { wrapper, setViewport, node } = await mountWithSelectedStep()
+    node.position = { x: 100, y: 650 }
+    await nextTick()
+
+    wrapper.findComponent(Graph).vm.panSelectionIntoView()
+
+    // 0 + 650·1 = 650 screen px, 60 tall: 126 px of the step hang past the
+    // 600 px frame minus the 16 px of margin, so the translation moves up
+    // by 126. The step was already in frame left to right (100 + 120 of
+    // 1000), so that axis is untouched.
+    expect(setViewport).toHaveBeenCalledWith({ x: 0, y: -126, zoom: 1 }, { duration: 300 })
+  })
+
+  it('pans a step that hangs past the left edge back right, keeping the zoom exactly', async () => {
+    const { wrapper, setViewport, node } = await mountWithSelectedStep()
+    node.position = { x: -100, y: 100 }
+    await nextTick()
+
+    wrapper.findComponent(Graph).vm.panSelectionIntoView()
+
+    // 0 + (-100)·1 = -100 screen px: the step starts 116 px left of the
+    // 16 px margin, so the translation moves right by 116. It was already
+    // in frame top to bottom (100 + 60 of 600).
+    expect(setViewport).toHaveBeenCalledWith({ x: 116, y: 0, zoom: 1 }, { duration: 300 })
+  })
+
   it('moves nothing when the selected step is already fully in frame', async () => {
     const { wrapper, setViewport, node } = await mountWithSelectedStep()
     node.position = { x: 100, y: 100 }
@@ -579,6 +611,18 @@ describe('galaxyWorkflowGraphView', () => {
     expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'no details while nothing is selected').toBe(false)
     expect(arrangement.classes()).toContain('grid-cols-1')
     expect(frame.classes()).toContain('h-[clamp(22rem,65dvh,56rem)]')
+    // R3 of !330: the two columns are the selection's doing — the class is
+    // bound on it and on nothing else — so an unselected graph keeps the
+    // whole row to itself even where a container query would allow two.
+    expect(arrangement.classes(), 'two columns only once a step is selected').not.toContain('@5xl:grid-cols-[minmax(0,1fr)_clamp(20rem,36cqw,30rem)]')
+    // R4 of !330: the queries measure the graph view's own box, which the
+    // root declares — without it they would read the nearest ancestor
+    // container, or the viewport, and the arrangement would follow the
+    // wrong width.
+    expect(wrapper.find('[data-testid="workflow-graph-view"]').classes()).toContain('@container')
+    // R7 of !330: the cue the always-there details used to carry, shown
+    // until a step is selected to carry its own.
+    expect(wrapper.text()).toContain('Select a step to see what it runs and what feeds it')
 
     await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
     await nextTick()
@@ -596,6 +640,13 @@ describe('galaxyWorkflowGraphView', () => {
     // ever where they sit beside it.
     expect(frame.classes()).toContain('h-[clamp(16rem,38dvh,56rem)]')
     expect(frame.classes()).toContain('@5xl:h-[clamp(22rem,65dvh,56rem)]')
+    // R6 of !330: beside the graph the details keep the frame's height and
+    // scroll what runs longer within it, instead of stretching the row
+    // below the frame.
+    expect(details.classes()).toContain('@5xl:h-[clamp(22rem,65dvh,56rem)]')
+    expect(details.classes()).toContain('@5xl:overflow-y-auto')
+    // R7 of !330: a step is selected now, and the hint has said its piece.
+    expect(wrapper.text(), 'the hint goes once a step is selected').not.toContain('Select a step to see what it runs')
   })
 
   it('shows what feeds the selected step, named as the canvas names it', async () => {
@@ -1383,11 +1434,11 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
 
   /**
    * The view with its pane readied and its fit and pan spied on, with the
-   * opening fit already behind it.
+   * opening fit already behind it. `setSteps` hands it another revision.
    */
   async function mountWithFrame() {
     const steps = describedSteps(FIXTURES.subworkflowNested)
-    const wrapper = await mountIn(GraphView, { steps })
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
     mounted = wrapper
     const flow = flowOf(wrapper)
     const fitView = vi.spyOn(flow, 'fitView').mockResolvedValue(true)
@@ -1395,7 +1446,7 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     wrapper.findComponent(VueFlow).vm.$emit('paneReady', flow)
     await nextTick()
     fitView.mockClear()
-    return { wrapper, flow, fitView, setViewport }
+    return { wrapper, flow, fitView, setViewport, setSteps }
   }
 
   /** Select step 9, stubbed far outside the frame by `putStepFarOutside`. */
@@ -1534,6 +1585,179 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     await vi.waitFor(() => {
       expect(fitView).toHaveBeenCalledWith({ padding: 0.15, duration: 300 })
     })
+  })
+
+  /**
+   * The pane's size with the whole width to itself and with the details
+   * beside it, as measured at 1920 × 1080 for R1 of !330: 1104 and 690 px
+   * wide. From a 1024 px container the height is the same either way.
+   */
+  const WHOLE_WIDTH = { width: 1104, height: 700 }
+  const DETAILS_BESIDE = { width: 690, height: 700 }
+
+  /**
+   * Give the pane the size the browser gives it on mount. Under happy-dom it
+   * has none until a test hands it one, and Vue Flow answers the first with a
+   * `pane-ready` of its own, a timer later, which the canvas answers with a
+   * fit: waited out here, so it is not read as the answer to anything else.
+   */
+  async function sizePane(flow: Pick<VueFlowStore, 'dimensions'>, size: { width: number, height: number }) {
+    flow.dimensions.value = size
+    // Vue Flow's watch sets its timer on the tick, this one fires after it,
+    // and the fit is asked for on the tick after that.
+    await nextTick()
+    await new Promise(resolve => setTimeout(resolve))
+    await nextTick()
+  }
+
+  /**
+   * A resize of the frame delivered as the browser delivers one: the pane
+   * learns its new size from Vue Flow's own observer, the frame's observer
+   * hears of the same change, and the view's answer is waited out — past the
+   * frame handler's 150 ms debounce.
+   */
+  async function resizeFrame(wrapper: { find: (selector: string) => { element: Element } }, flow: Pick<VueFlowStore, 'dimensions'>, size: { width: number, height: number }) {
+    flow.dimensions.value = size
+    deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+
+  /** The width of the pane each fit is asked at from now on, in order. */
+  function recordFitWidths(flow: VueFlowStore) {
+    const widths: number[] = []
+    vi.spyOn(flow, 'fitView').mockImplementation(async () => {
+      widths.push(flow.dimensions.value.width)
+      return true
+    })
+    return widths
+  }
+
+  /**
+   * R1 of !330. Leaving a level clears the selection, so the details go and
+   * the frame gets its room back — but the new level is fitted a tick after
+   * it is drawn, before the browser has delivered that room, so the fit is
+   * taken at the details' size. The frame's growth then arrives inside the
+   * claim the selection's going put on it, which answers it with nothing,
+   * as it must after a close. The level was left in the left part of the
+   * frame, at a zoom chosen for the smaller box.
+   *
+   * One test per way out of a level: they share one rule today, and a way
+   * routed round it would pass the other two.
+   */
+  it.each([
+    { way: 'Open in the step details', drilledInto: undefined, selected: '8', leave: '[data-testid="graph-open-subworkflow"]' },
+    { way: 'the open button on a node', drilledInto: undefined, selected: '9', leave: '[data-testid="open-subworkflow-8"]' },
+    { way: 'a crumb of the trail', drilledInto: '[data-testid="open-subworkflow-8"]', selected: '1', leave: '[data-testid="graph-trail-root"]' },
+  ])('fits the level a reader goes to by $way with a step selected at the frame\'s settled size', async ({ drilledInto, selected, leave }) => {
+    const { wrapper, flow } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    if (drilledInto !== undefined) {
+      await wrapper.find(drilledInto).trigger('click')
+      await nextTick()
+    }
+    await wrapper.find(`.vue-flow__node[data-id="${selected}"]`).trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    await wrapper.find(leave).trigger('click')
+    await nextTick()
+    await nextTick()
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+  })
+
+  it('fits a revision that arrives with a step selected at the frame\'s settled size', async () => {
+    // The same staleness as leaving a level: another revision forgets the
+    // reader's place, the selection included, so the details go and the
+    // frame grows after the new graph has been fitted.
+    const { wrapper, flow, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    // Another revision of the same shape: different uuids.
+    setSteps(Object.fromEntries(
+      Object.entries(describedSteps(FIXTURES.subworkflowNested)).map(([stepId, step]) => [stepId, { ...step, uuid: `other-${stepId}` }]),
+    ))
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the selection went with the revision').toBe(false)
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+  })
+
+  it('owes a level no fit once a step of it is selected, so a resize the details claim is still panned', async () => {
+    // A tall, narrow viewport, where a selection moves the frame not at all:
+    // no resize is delivered for the first selection, for leaving the level
+    // or for selecting on the next one. The level was fitted at the size the
+    // frame really has. What must not happen is a fit staying owed and being
+    // spent on the next resize the pane learns of — here the reader's window,
+    // inside the claim the new selection put on the frame, which is the
+    // pan's to answer: the reader has just chosen a step.
+    const { wrapper, flow, fitView } = await mountWithFrame()
+    await sizePane(flow, { width: 900, height: 900 })
+    await wrapper.find('.vue-flow__node[data-id="8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="graph-open-subworkflow"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    fitView.mockClear()
+
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, { width: 900, height: 700 })
+
+    expect(fitView).not.toHaveBeenCalled()
+  })
+
+  it('spends the fit a level is owed on a change of size, not on the same size again', async () => {
+    // R1 of !330, the owed fit's watch: Vue Flow rewrites the pane's size
+    // on every window resize whether the pane changed or not, and a fit
+    // spent on an unchanged size is spent at the size the level was already
+    // fitted at — the growth the fit is owed for has not delivered yet.
+    const { wrapper, flow } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('.vue-flow__node[data-id="8"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+
+    await wrapper.find('[data-testid="graph-open-subworkflow"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    const fits = recordFitWidths(flow)
+
+    flow.dimensions.value = { ...DETAILS_BESIDE }
+    await nextTick()
+    expect(fits, 'an unchanged size answers nothing').toEqual([])
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+    expect(fits).toEqual([WHOLE_WIDTH.width])
+  })
+
+  it('answers a resize of the details that arrives late in the claim\'s window with the pan, not the fit', async () => {
+    // R2 of !330: the claim was read in the answer the 150 ms debounce ran,
+    // so a resize delivered 250 ms or more after the press was answered
+    // with a fit — the zoom moved when a step was selected, which #333
+    // forbids. The delay here is the re-render a slow device, a heavy
+    // parameters form or a long job list costs: the resize is delivered
+    // inside the claim's 400 ms, but past the 250 ms the old read earned it.
+    const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
+    await selectFarStep(wrapper, flow)
+    await vi.waitFor(() => {
+      expect(fitView).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+
+    await new Promise(resolve => setTimeout(resolve, 300))
+    deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+    await vi.waitFor(() => {
+      expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
+    })
+    expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
   })
 })
 
