@@ -4,7 +4,7 @@ import type { WorkflowGraphEdgeData } from '../../../utils/workflowGraph'
 import { computed, watchEffect } from '#imports'
 import { BaseEdge, EdgeLabelRenderer, useEdge, useVueFlow } from '@vue-flow/core'
 import { useElementHover, useEventListener, useFocus } from '@vueuse/core'
-import { connectionPath } from '../../../utils/workflowGraphLayout'
+import { connectionPath } from '../../../utils/workflowGraph'
 
 /**
  * One connection on the workflow graph, drawn by the canvas rather than by

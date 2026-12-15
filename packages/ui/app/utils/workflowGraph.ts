@@ -1,6 +1,6 @@
 /**
  * A workflow revision as a graph: the nodes and the edges the canvas draws,
- * laid out by `./workflowGraphLayout` (#89, Q6).
+ * laid out by `./graph/workflowGraphLayout` (#89, Q6).
  *
  * Pure, and outside the component on purpose. What has to be right here is
  * that **every** connection becomes an edge — a graph that silently omits one
@@ -15,9 +15,12 @@
 
 import type { Position } from '@vue-flow/core'
 import type { DescribedStep } from 'nuxt-galaxy'
-import type { ConnectionRoute } from './workflowGraphLayout'
+import type { ConnectionRoute } from './graph/workflowGraphLayout'
 import { inputStepLabel, isInputStep } from '#imports'
-import { handleSides, layOut, stepHeight } from './workflowGraphLayout'
+import { handleSides, layOut, stepHeight } from './graph/workflowGraphLayout'
+
+export type { ConnectionPathParams, ConnectionRoute } from './graph/workflowGraphLayout'
+export { anchorAlong, animatedEdges, connectionPath, dagreGraph, handleSides } from './graph/workflowGraphLayout'
 
 /** Left to right by default, top to bottom on request (Q6). */
 export type GraphDirection = 'LR' | 'TB'
@@ -29,7 +32,7 @@ export type GraphDirection = 'LR' | 'TB'
  * exist. A node that grew past what dagre was told would overlap its
  * neighbour rather than push it away, so each node carries its own size and
  * Vue Flow draws it at exactly that (see `stepHeight`, in
- * `workflowGraphLayout`). Not exported for the same reason: a step's size
+ * `graph/workflowGraphLayout`). Not exported for the same reason: a step's size
  * is read off its node, never off this.
  */
 const NODE_WIDTH = 260

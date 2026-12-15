@@ -10,8 +10,7 @@ import { Handle, Panel, useVueFlow, VueFlow } from '@vue-flow/core'
 import { stepKind } from '../../../utils/stepKind'
 import { stepMarkSummary, UNMARKED_STEP } from '../../../utils/stepMarks'
 import { stepStateAccent, stepStateLook } from '../../../utils/stepStateLook'
-import { stepsAtPath, subworkflowTrail, workflowGraph } from '../../../utils/workflowGraph'
-import { anchorAlong, animatedEdges, handleSides } from '../../../utils/workflowGraphLayout'
+import { anchorAlong, animatedEdges, handleSides, stepsAtPath, subworkflowTrail, workflowGraph } from '../../../utils/workflowGraph'
 import GraphConnection from './GraphConnection.vue'
 
 /**

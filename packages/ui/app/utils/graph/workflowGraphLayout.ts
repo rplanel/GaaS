@@ -11,8 +11,8 @@
 
 import type { Edge, LayoutOptions } from '@dagrejs/dagre'
 import type { XYPosition } from '@vue-flow/core'
-import type { StepMark } from './stepMarks'
-import type { GraphDirection, WorkflowGraphEdge, WorkflowGraphNode } from './workflowGraph'
+import type { StepMark } from '../stepMarks'
+import type { GraphDirection, WorkflowGraphEdge, WorkflowGraphNode } from '../workflowGraph'
 import { layout as dagreLayout, Graph } from '@dagrejs/dagre'
 import { getBezierPath, Position } from '@vue-flow/core'
 
@@ -207,9 +207,10 @@ export function stepHeight(anchors: { source: string[], target: string[] } | und
  * cannot lay out the first way. The weights keep every connection in the
  * ranking — dagre's ranker sums parallel edges into exactly this — but not
  * the room each would have been given: in dagre's own order, every
- * recording is laid out exactly as the unweighted graph is. The weights
- * also count in `anchorOrder`, which orders this graph's ranks as it does
- * the other's, and this is the only graph whose weights are not all 1.
+ * recording is laid out exactly as the same per-pair graph without weights
+ * is. The weights also count in `anchorOrder`, which orders this graph's
+ * ranks as it does the other's, and this is the only graph whose weights
+ * are not all 1.
  */
 export function dagreGraph(
   nodes: readonly Pick<WorkflowGraphNode, 'id' | 'width' | 'height'>[],
