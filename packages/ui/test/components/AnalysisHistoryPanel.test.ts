@@ -149,10 +149,28 @@ function analysisRow(id: number) {
 
 /** The analyses whose read fails, until a test lets it through (#343). */
 const failingAnalyses = new Set<number>()
+/**
+ * The analyses whose read rejects with a bare string rather than an `Error`,
+ * which `useErrorMessage` must still turn into a message (#343, R3).
+ */
+const stringRejectingAnalyses = new Set<number>()
+/**
+ * Set by a test to hold the next read in flight until it calls the release
+ * function the read hands back, so a pending Retry can be seen (#343, R2).
+ */
+let holdNextRead: ((release: () => void) => void) | undefined
 
 mockNuxtImport('analysisByIdWithDetailsQuery', () => ({ id }: { id: number }) => ({
   key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(id),
   query: async () => {
+    if (holdNextRead) {
+      const hold = holdNextRead
+      holdNextRead = undefined
+      await new Promise<void>(resolve => hold(resolve))
+    }
+    if (stringRejectingAnalyses.has(id))
+      // eslint-disable-next-line no-throw-literal -- the case under test
+      throw `analysis ${id} answered with a bare string`
     if (failingAnalyses.has(id))
       throw new Error(`analysis ${id} could not be read`)
     return analysisRow(id)
@@ -329,6 +347,8 @@ beforeEach(async () => {
   describedRevisions = []
   unavailableTools = []
   failingAnalyses.clear()
+  stringRejectingAnalyses.clear()
+  holdNextRead = undefined
   await forgetCachedAnswers()
 })
 
@@ -872,6 +892,7 @@ describe('the panel when the analysis cannot be read', () => {
     await vi.waitFor(() => {
       expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
     })
+    expect(panel.find('[data-testid="analysis-read-error"]').text()).toContain('The analysis could not be read')
     expect(panel.find('[data-testid="analysis-read-error"]').text()).toContain('analysis 30 could not be read')
     await vi.waitFor(() => {
       expect(panel.text()).toContain('input of analysis 30')
@@ -895,6 +916,42 @@ describe('the panel when the analysis cannot be read', () => {
       expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)
     })
     expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(false)
+  })
+
+  it('shows Retry as busy while the read it started is in flight (R2)', async () => {
+    failingAnalyses.add(31)
+    const panel = await mountPanel(31)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="retry-analysis-read"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="retry-analysis-read"]').attributes('disabled')).toBeUndefined()
+
+    let release: (() => void) | undefined
+    holdNextRead = (r) => {
+      release = r
+    }
+    await panel.find('[data-testid="retry-analysis-read"]').trigger('click')
+
+    await vi.waitFor(() => {
+      expect(release).toBeDefined()
+      expect(panel.find('[data-testid="retry-analysis-read"]').attributes('disabled')).toBeDefined()
+    })
+
+    release!()
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="retry-analysis-read"]').attributes('disabled')).toBeUndefined()
+    })
+  })
+
+  it('still gives a message when the read rejects with something other than an Error (R3)', async () => {
+    stringRejectingAnalyses.add(32)
+    const panel = await mountPanel(32)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="analysis-read-error"]').text()).toContain('analysis 32 answered with a bare string')
   })
 })
 
