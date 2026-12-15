@@ -978,7 +978,7 @@ describe('the panel when a later read of the analysis fails', () => {
       expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
     })
     const alert = panel.find('[data-testid="analysis-read-error"]')
-    expect(alert.find('[data-slot="title"]').text()).toBe('The analysis could not be refreshed')
+    expect(alert.find('[data-slot="title"]').text()).toBe('The analysis could not be read again')
     expect(alert.find('[data-slot="description"]').text())
       .toBe('analysis 40 could not be read — what is shown below may be out of date.')
     expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)

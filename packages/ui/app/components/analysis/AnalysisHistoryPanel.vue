@@ -34,10 +34,12 @@ const {
 const { errorMessage: analysisErrorMessage } = useErrorMessage(analysisError)
 // A refetch that fails keeps the earlier answer beside the error, so the
 // analysis below is still shown but its job states may have moved on: say
-// so, rather than that it could not be read at all (#343, R4).
+// so, rather than that it could not be read at all (#343, R4). Not
+// "refreshed": the glossary avoids that word, which reads as a failed Sync
+// under the page's "Sync now" button (R6).
 const analysisReadTitle = computed(() => analysis.value === undefined
   ? 'The analysis could not be read'
-  : 'The analysis could not be refreshed')
+  : 'The analysis could not be read again')
 const analysisReadDescription = computed(() => analysis.value === undefined
   ? analysisErrorMessage.value
   : `${analysisErrorMessage.value} — what is shown below may be out of date.`)
