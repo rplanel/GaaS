@@ -565,6 +565,23 @@ describe('galaxyWorkflowGraph, panning a selected step into view (#333)', () => 
     expect(setViewport).toHaveBeenCalledWith({ x: 116, y: 0, zoom: 1 }, { duration: 300 })
   })
 
+  it('pans a step that hangs past the top back down, keeping the zoom exactly', async () => {
+    // R9 of !330: the top branch, the last one the suite did not exercise —
+    // a reader zoomed in presses a node whose top the frame's top edge has
+    // cut off.
+    const { wrapper, setViewport, node } = await mountWithSelectedStep()
+    node.position = { x: 100, y: -50 }
+    await nextTick()
+
+    wrapper.findComponent(Graph).vm.panSelectionIntoView()
+
+    // 0 + (-50)·1 = -50 screen px: the step starts 66 px above the 16 px
+    // margin, so the translation moves down by 66. It was already in frame
+    // left to right (100 + 120 of 1000), and its bottom (10) is above the
+    // frame's bottom margin (584), so only this branch fires.
+    expect(setViewport).toHaveBeenCalledWith({ x: 0, y: 66, zoom: 1 }, { duration: 300 })
+  })
+
   it('moves nothing when the selected step is already fully in frame', async () => {
     const { wrapper, setViewport, node } = await mountWithSelectedStep()
     node.position = { x: 100, y: 100 }
