@@ -7,35 +7,42 @@ const props = withDefaults(defineProps<{
   analysisId: number
 }>(), {})
 
-const analysisId = ref<number | undefined>(props.analysisId)
-watch(
-  () => props.analysisId,
-  (newAnalysisId) => {
-    analysisId.value = newAnalysisId
-  },
-  { immediate: true, deep: true },
-)
-
 const supabase = useSupabaseClient<Database>()
 
+// Each query reads the prop, so the panel follows the analysis the page
+// switches to without being mounted again (#343).
 const { data: inputs, refetch: refetchInputs } = useQuery(() =>
-  analysisInputsViewByIdQuery({ analysisId: analysisId.value, supabase }),
+  analysisInputsViewByIdQuery({ analysisId: props.analysisId, supabase }),
 )
 
 const { data: outputs, refetch: refetchOutputs } = useQuery(() =>
-  analysisOutputsViewByIdQuery({ analysisId: analysisId.value, supabase }),
+  analysisOutputsViewByIdQuery({ analysisId: props.analysisId, supabase }),
 )
 
-const { data: analysis, isPending: pendingAnalysis, error } = useQuery(() =>
-  analysisByIdWithDetailsQuery({ id: analysisId.value, supabase }),
+// A failed read is the entry's error, shown in the alert at the top of the
+// panel (#343). Nothing throws on it: the inputs and outputs are read on
+// their own and are still worth showing.
+const {
+  data: analysis,
+  isPending: pendingAnalysis,
+  isLoading: readingAnalysis,
+  error: analysisError,
+  refetch: refetchAnalysis,
+} = useQuery(() =>
+  analysisByIdWithDetailsQuery({ id: props.analysisId, supabase }),
 )
-
-if (error.value) {
-  throw createError({
-    statusCode: 500,
-    statusMessage: error.value?.message || 'Error fetching analysis details',
-  })
-}
+const { errorMessage: analysisErrorMessage } = useErrorMessage(analysisError)
+// A refetch that fails keeps the earlier answer beside the error, so the
+// analysis below is still shown but its job states may have moved on: say
+// so, rather than that it could not be read at all (#343, R4). Not
+// "refreshed": the glossary avoids that word, which reads as a failed Sync
+// under the page's "Sync now" button (R6).
+const analysisReadTitle = computed(() => analysis.value === undefined
+  ? 'The analysis could not be read'
+  : 'The analysis could not be read again')
+const analysisReadDescription = computed(() => analysis.value === undefined
+  ? analysisErrorMessage.value
+  : `${analysisErrorMessage.value} — what is shown below may be out of date.`)
 
 // A realtime change is a write (`packages/ui/AGENTS.md`), so this panel reads
 // its own lists again whatever their age: `refresh` reads nothing inside the
@@ -162,32 +169,6 @@ function jobsOfStep(stepId: string): JobRow[] {
   return (toValue(jobs) ?? []).filter(job => String(job.step_id) === stepId)
 }
 
-// function enterMotion(delay: number = 0) {
-//   return {
-//     initial: { opacity: 0, y: 16 },
-//     animate: { opacity: 1, y: 0 },
-//     transition: { duration: 0.6, delay },
-//   }
-// }
-
-// function scrollMotion(delay: number = 0) {
-//   return {
-//     initial: { opacity: 0, y: 16 },
-//     whileInView: { opacity: 1, y: 0 },
-//     inViewOptions: { once: true, amount: 1 },
-//     transition: { duration: 0.6, delay },
-//   }
-// }
-
-// function staggerMotion(index: number = 0) {
-//   return {
-//     initial: { opacity: 0 },
-//     whileInView: { opacity: 1 },
-//     inViewOptions: { once: true, amount: 1 },
-//     transition: { duration: 0.6, delay: index * 0.08 },
-//   }
-// }
-
 const sortedOutputs = computed(() => {
   const outputsVal = toValue(outputs)
   if (outputsVal) {
@@ -219,6 +200,35 @@ const sortedOutputs = computed(() => {
   </template>
 
   <slot v-else>
+    <!--
+      Beside the rest of the panel, like the description's failure below: the
+      inputs and outputs are read on their own and still arrive (#343). It
+      shows the error's own message, never a request line; #209 may reword
+      it with the app's other failed reads.
+    -->
+    <UAlert
+      v-if="analysisError"
+      data-testid="analysis-read-error"
+      :title="analysisReadTitle"
+      :description="analysisReadDescription"
+      color="error"
+      variant="soft"
+      icon="i-mdi:alert-circle-outline"
+      class="mb-3"
+    >
+      <template #actions>
+        <UButton
+          data-testid="retry-analysis-read"
+          size="xs"
+          color="error"
+          variant="outline"
+          :loading="readingAnalysis"
+          @click="refetchAnalysis()"
+        >
+          Retry
+        </UButton>
+      </template>
+    </UAlert>
     <!--
       Shown *beside* the analysis, never instead of it. Everything below —
       the inputs, the jobs and their states, stdout, stderr, the outputs —

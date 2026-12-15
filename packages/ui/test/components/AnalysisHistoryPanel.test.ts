@@ -107,6 +107,10 @@ const JOBS_OF_ANALYSIS: Record<number, typeof MAPPED_JOBS> = {
   13: ONE_UNPLACED_JOB,
   14: TWO_ROWS_OF_ONE_UNDECLARED_STEP,
   15: SUBWORKFLOW_STEP_JOBS,
+  // One job each, with its own id, so the jobs list tells the two analyses
+  // a panel switches between apart (#343).
+  20: [{ id: 201, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 20 }],
+  21: [{ id: 211, step_id: 2, tool_id: TOOL.id, state: 'ok', stdout: '', stderr: '', analysis_id: 21 }],
 }
 
 mockNuxtImport('useSupabaseClient', () => () => ({} as never))
@@ -143,17 +147,56 @@ function analysisRow(id: number) {
   }
 }
 
+/** The analyses whose read fails, until a test lets it through (#343). */
+const failingAnalyses = new Set<number>()
+/**
+ * The analyses whose read rejects with a bare string rather than an `Error`,
+ * which `useErrorMessage` must still turn into a message (#343, R3).
+ */
+const stringRejectingAnalyses = new Set<number>()
+/**
+ * Set by a test to hold the next read in flight until it calls the release
+ * function the read hands back, so a pending Retry can be seen (#343, R2).
+ */
+let holdNextRead: ((release: () => void) => void) | undefined
+
 mockNuxtImport('analysisByIdWithDetailsQuery', () => ({ id }: { id: number }) => ({
   key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(id),
-  query: async () => analysisRow(id),
+  query: async () => {
+    if (holdNextRead) {
+      const hold = holdNextRead
+      holdNextRead = undefined
+      await new Promise<void>(resolve => hold(resolve))
+    }
+    if (stringRejectingAnalyses.has(id))
+      // eslint-disable-next-line no-throw-literal -- the case under test
+      throw `analysis ${id} answered with a bare string`
+    if (failingAnalyses.has(id))
+      throw new Error(`analysis ${id} could not be read`)
+    return analysisRow(id)
+  },
 }))
+
+/**
+ * The analyses whose inputs and outputs lists hold a dataset named after
+ * them, so a test can tell which analysis each list was read for (#343).
+ * Every other analysis has none, as before.
+ */
+const ANALYSES_WITH_DATASETS = new Set([20, 21, 30])
+
+function datasetsOf(analysisId: number, kind: 'input' | 'output') {
+  return ANALYSES_WITH_DATASETS.has(analysisId)
+    ? [{ id: analysisId * 10 + (kind === 'input' ? 1 : 2), dataset_name: `${kind} of analysis ${analysisId}`, metadata: { size: 10 } }]
+    : []
+}
+
 mockNuxtImport('analysisInputsViewByIdQuery', () => ({ analysisId }: { analysisId: number }) => ({
   key: ['test', 'analysis-inputs', analysisId],
-  query: async () => [],
+  query: async () => datasetsOf(analysisId, 'input'),
 }))
 mockNuxtImport('analysisOutputsViewByIdQuery', () => ({ analysisId }: { analysisId: number }) => ({
   key: ['test', 'analysis-outputs', analysisId],
-  query: async () => [],
+  query: async () => datasetsOf(analysisId, 'output'),
 }))
 
 /**
@@ -303,6 +346,9 @@ async function forgetCachedAnswers() {
 beforeEach(async () => {
   describedRevisions = []
   unavailableTools = []
+  failingAnalyses.clear()
+  stringRejectingAnalyses.clear()
+  holdNextRead = undefined
   await forgetCachedAnswers()
 })
 
@@ -797,5 +843,156 @@ describe('a job row at a subworkflow step of the revision described', () => {
     // Like an input step, it is drawn unmarked whatever its rows say: the
     // jobs are the steps inside it, not the step's own.
     expect(panel.find('[data-testid="workflow-node-4"]').attributes('data-state')).toBe('unmarked')
+  })
+})
+
+/**
+ * #343. The analysis page keeps one panel mounted while the route moves from
+ * one analysis to another, so every list the panel shows must follow its
+ * `analysisId` prop, not the id it was mounted with.
+ */
+describe('the panel when its analysis changes', () => {
+  it('reads the inputs, the jobs and the outputs of the new analysis', async () => {
+    const Host = defineComponent({
+      components: { UApp, AnalysisHistoryPanel },
+      props: { analysisId: { type: Number, required: true } },
+      template: `<UApp><AnalysisHistoryPanel :analysis-id="analysisId" /></UApp>`,
+    })
+    const host = await mountSuspended(Host, { props: { analysisId: 20 } })
+
+    await vi.waitFor(() => {
+      expect(host.text()).toContain('input of analysis 20')
+      expect(host.text()).toContain('output of analysis 20')
+      expect(host.find('[data-testid="job-trigger-201"]').exists()).toBe(true)
+    })
+
+    await host.setProps({ analysisId: 21 })
+
+    await vi.waitFor(() => {
+      expect(host.text()).toContain('input of analysis 21')
+      expect(host.text()).toContain('output of analysis 21')
+      expect(host.find('[data-testid="job-trigger-211"]').exists()).toBe(true)
+    })
+    expect(host.text()).not.toContain('input of analysis 20')
+    expect(host.find('[data-testid="job-trigger-201"]').exists()).toBe(false)
+  })
+})
+
+/**
+ * #343. A failed read of the analysis was shown nowhere: the panel drew its
+ * Inputs, Jobs and Outputs headings over nothing. It is said beside the rest
+ * of the panel, as the description's failure is, since the inputs and the
+ * outputs are read on their own and still arrive.
+ */
+describe('the panel when the analysis cannot be read', () => {
+  it('says so, with the error, and still shows the inputs and the outputs', async () => {
+    failingAnalyses.add(30)
+    const panel = await mountPanel(30)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="analysis-read-error"]').text()).toContain('The analysis could not be read')
+    expect(panel.find('[data-testid="analysis-read-error"]').text()).toContain('analysis 30 could not be read')
+    await vi.waitFor(() => {
+      expect(panel.text()).toContain('input of analysis 30')
+      expect(panel.text()).toContain('output of analysis 30')
+    })
+  })
+
+  it('reads the analysis again on Retry, and drops the alert once it arrives', async () => {
+    failingAnalyses.add(30)
+    const panel = await mountPanel(30)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="retry-analysis-read"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(false)
+
+    failingAnalyses.delete(30)
+    await panel.find('[data-testid="retry-analysis-read"]').trigger('click')
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(false)
+  })
+
+  it('shows Retry as busy while the read it started is in flight (R2)', async () => {
+    failingAnalyses.add(31)
+    const panel = await mountPanel(31)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="retry-analysis-read"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="retry-analysis-read"]').attributes('disabled')).toBeUndefined()
+
+    let release: (() => void) | undefined
+    holdNextRead = (r) => {
+      release = r
+    }
+    await panel.find('[data-testid="retry-analysis-read"]').trigger('click')
+
+    await vi.waitFor(() => {
+      expect(release).toBeDefined()
+      expect(panel.find('[data-testid="retry-analysis-read"]').attributes('disabled')).toBeDefined()
+    })
+
+    release!()
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="retry-analysis-read"]').attributes('disabled')).toBeUndefined()
+    })
+  })
+
+  it('still gives a message when the read rejects with something other than an Error (R3)', async () => {
+    stringRejectingAnalyses.add(32)
+    const panel = await mountPanel(32)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="analysis-read-error"]').text()).toContain('analysis 32 answered with a bare string')
+  })
+})
+
+/**
+ * #343, review R4. The page's realtime handler invalidates the analysis's
+ * entry, and a read that fails then leaves Colada's earlier answer in place
+ * beside the error: the jobs below are still the analysis's, but their states
+ * may have moved on, so the alert says what is shown is out of date rather
+ * than that the analysis could not be read at all.
+ */
+describe('the panel when a later read of the analysis fails', () => {
+  it('keeps the earlier analysis, saying it may be out of date', async () => {
+    const panel = await mountPanel(40)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)
+    })
+    expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(false)
+
+    failingAnalyses.add(40)
+    queryCache!.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(40) }).catch(() => {})
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    const alert = panel.find('[data-testid="analysis-read-error"]')
+    expect(alert.find('[data-slot="title"]').text()).toBe('The analysis could not be read again')
+    expect(alert.find('[data-slot="description"]').text())
+      .toBe('analysis 40 could not be read — what is shown below may be out of date.')
+    expect(panel.find('[data-testid="job-trigger-1"]').exists()).toBe(true)
+  })
+
+  it('still says the analysis could not be read when nothing has arrived', async () => {
+    failingAnalyses.add(41)
+    const panel = await mountPanel(41)
+
+    await vi.waitFor(() => {
+      expect(panel.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    const alert = panel.find('[data-testid="analysis-read-error"]')
+    expect(alert.find('[data-slot="title"]').text()).toBe('The analysis could not be read')
+    expect(alert.find('[data-slot="description"]').text()).toBe('analysis 41 could not be read')
   })
 })
