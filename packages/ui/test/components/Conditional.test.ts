@@ -18,6 +18,7 @@ import { isParameterGroupValue } from '#imports'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { describe, expect, it } from 'vitest'
 import { declaredParameter, FIXTURES, loadFixture, savedValue } from '../../../nuxt-galaxy/test/characterisation/fixtures'
+import BooleanToolParameter from '../../app/components/galaxy/BooleanToolParameter.vue'
 import Conditional from '../../app/components/galaxy/Conditional.vue'
 import SelectToolParameter from '../../app/components/galaxy/SelectToolParameter.vue'
 import TextToolParameter from '../../app/components/galaxy/TextToolParameter.vue'
@@ -175,5 +176,41 @@ describe('what a conditional writes back', () => {
     expect(emitted).toHaveLength(1)
     expect(emitted![0]).toEqual([{ __current_case__: 0, duplicate_options: 'suffix_conflict', suffix_pattern: '_copy#' }])
     expect(handed).toEqual({ __current_case__: 0, duplicate_options: 'suffix_conflict', suffix_pattern: '_#' })
+  })
+})
+
+describe('what a conditional reads reactively', () => {
+  it('follows a new help on its test parameter rather than the one it opened with', async () => {
+    // R8 of !328's second review, the integer test's shape on the
+    // conditional's test parameter. The header renders its widget read-only,
+    // and the display variant shows no help text of its own, so the live
+    // hint is asserted on the widget's `hint` prop: the recorded test
+    // parameter declares no argument, so the hint is its help alone, and a
+    // frozen one keeps it when the props change.
+    const wrapper = await mountOpen(savedConflict())
+    const header = wrapper.findAllComponents(SelectToolParameter)
+    expect(header).toHaveLength(1)
+    expect(header[0]!.props('hint')).toContain('Collection elements must have unique')
+
+    await wrapper.setProps({ test_param: { ...conflict.test_param!, help: 'second help' } })
+    expect(wrapper.findAllComponents(SelectToolParameter)[0]!.props('hint')).toBe('second help')
+  })
+
+  it('asks the lookup for the test parameter\'s own type, not a select', async () => {
+    // R9 of !328's second review: the header's widget is chosen from
+    // `test_param.type`, but every recorded test parameter is a select, so
+    // a change that ignored the type failed no test. Galaxy allows a
+    // boolean test parameter, so this mounts one — the recorded `--gbk`
+    // boolean of `integron_finder`, step 1 of the same recording — as the
+    // conditional's test parameter, and expects the boolean widget in the
+    // header, headed by the boolean's own label: the widget that renders
+    // there is what the lookup answered for `boolean`, and nothing else.
+    const gbk = declaredParameter(nested, '1', 'gbk', 'boolean')
+    const wrapper = await mountSuspended(Conditional, {
+      props: { ...conflict, test_param: gbk, modelValue: null },
+    })
+    const inHeader = wrapper.findAllComponents(BooleanToolParameter)
+    expect(inHeader).toHaveLength(1)
+    expect(inHeader[0]!.props('label')).toBe(gbk.label)
   })
 })

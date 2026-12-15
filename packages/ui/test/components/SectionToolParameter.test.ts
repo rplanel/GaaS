@@ -174,3 +174,16 @@ describe('what a section writes back', () => {
     expect(attc.attc_settings!.keep_palindromes).toBe(false)
   })
 })
+
+describe('what a section reads reactively', () => {
+  it('follows a new help rather than the one it opened with', async () => {
+    // R8 of !328's second review, the integer test's shape on the section.
+    // The recorded `settings` declares no help, so the hint paragraph is
+    // absent until a live one renders it for the new help.
+    const wrapper = await mountSettings()
+    expect(wrapper.text()).not.toContain('second help')
+
+    await wrapper.setProps({ help: 'second help' })
+    expect(wrapper.text()).toContain('second help')
+  })
+})

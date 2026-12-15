@@ -141,3 +141,16 @@ describe('textToolParameter — the read-only variant', () => {
     expect(component.text()).toContain(suffixPattern.label)
   })
 })
+
+describe('what a text widget reads reactively', () => {
+  it('follows a new help rather than the one it opened with', async () => {
+    // R8 of !328's second review, the integer test's shape on the text:
+    // `xp_desc` declares `--xp_desc` and no help, so the joined
+    // `': second help'` is what a live hint shows.
+    const wrapper = await mountWith(xpDesc, '', 'form')
+    expect(wrapper.text()).toContain('--xp_desc')
+
+    await wrapper.setProps({ help: 'second help' })
+    expect(wrapper.text()).toContain('--xp_desc: second help')
+  })
+})

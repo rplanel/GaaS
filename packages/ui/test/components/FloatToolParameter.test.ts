@@ -199,3 +199,20 @@ describe('what a float widget does with the tool\'s declared range', () => {
     wrapper.unmount()
   })
 })
+
+describe('what a float widget reads reactively', () => {
+  it('follows a new help rather than the one it opened with', async () => {
+    // R8 of !328's second review, the integer test's shape on the float:
+    // the recorded `gaps` of `tool-availability`'s clipkit declares
+    // `--gaps` and a long help, so the joined `': second help'` is what a
+    // live hint shows.
+    const gaps = declaredParameter(loadFixture(FIXTURES.toolAvailability), '2', 'gaps', 'float')
+    const wrapper = await mountSuspended(FloatToolParameter, {
+      props: { ...gaps, modelValue: '', variant: 'form' },
+    })
+    expect(wrapper.text()).toContain('--gaps:')
+
+    await wrapper.setProps({ help: 'second help' })
+    expect(wrapper.text()).toContain('--gaps: second help')
+  })
+})

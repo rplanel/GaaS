@@ -114,3 +114,16 @@ describe('what the read-only variant shows', () => {
     expect(wrapper.text()).not.toContain('95%')
   })
 })
+
+describe('what a select widget reads reactively', () => {
+  it('follows a new help rather than the one it opened with', async () => {
+    // R8 of !328's second review, the integer test's shape on the select:
+    // `level` declares `--level` and no help, so the hint is the argument
+    // alone until a live hint joins the new help onto it.
+    const wrapper = await mountWith(savedValue(ccqtl, '5', 'level') as string, 'form')
+    expect(wrapper.text()).toContain('--level')
+
+    await wrapper.setProps({ help: 'second help' })
+    expect(wrapper.text()).toContain('--level: second help')
+  })
+})
