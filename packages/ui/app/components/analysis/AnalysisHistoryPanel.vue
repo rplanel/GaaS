@@ -31,6 +31,7 @@ const {
 } = useQuery(() =>
   analysisByIdWithDetailsQuery({ id: props.analysisId, supabase }),
 )
+const { errorMessage: analysisErrorMessage } = useErrorMessage(analysisError)
 
 // A realtime change is a write (`packages/ui/AGENTS.md`), so this panel reads
 // its own lists again whatever their age: `refresh` reads nothing inside the
@@ -190,14 +191,15 @@ const sortedOutputs = computed(() => {
   <slot v-else>
     <!--
       Beside the rest of the panel, like the description's failure below: the
-      inputs and outputs are read on their own and still arrive (#343). The
-      error's own message, never a request line (#209 owns the wording).
+      inputs and outputs are read on their own and still arrive (#343). It
+      shows the error's own message, never a request line; #209 may reword
+      it with the app's other failed reads.
     -->
     <UAlert
       v-if="analysisError"
       data-testid="analysis-read-error"
       title="The analysis could not be read"
-      :description="analysisError.message"
+      :description="analysisErrorMessage"
       color="error"
       variant="soft"
       icon="i-mdi:alert-circle-outline"
