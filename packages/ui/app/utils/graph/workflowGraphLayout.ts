@@ -319,10 +319,12 @@ function routeThrough(points: readonly XYPosition[] | undefined): XYPosition[] |
  *
  * Fixed from dagre 3.1.2 (dagrejs/dagre#521). Over 40 000 random layouts,
  * 3.1.3's own order threw on none, where 3.1.1's threw on 91%, and every
- * recorded level is laid out exactly as before. No recorded level has
- * reached the fallback, and the fallback stays all the same: the catalog's
- * caret hands an app on this layer any later 3.x, which no test here has
- * run, and parallel edges are the code dagre has broken once.
+ * recorded level is laid out exactly as before. Since the order by anchor
+ * numbered each rank afresh, which already stopped 3.1.1 throwing, no
+ * recorded level has reached the fallback, and the fallback stays all the
+ * same: the catalog's caret hands an app on this layer any later 3.x, which
+ * no test here has run, and parallel edges are the code dagre has broken
+ * once.
  *
  * Where the node left unplaced was not an edge's end, dagre 3.1.1 returned
  * normally with a `NaN` inside that edge's route. Such a layout is kept:

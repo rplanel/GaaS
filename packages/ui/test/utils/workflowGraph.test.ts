@@ -570,6 +570,35 @@ describe('workflowGraph, as dagre lays it out', () => {
     expect([graph.node('0').order, graph.node('4').order]).toEqual([0, 0])
   })
 
+  it('keeps an ordering no sweep improves on as dagre left it, ties included', () => {
+    // A sweep that only ties the fewest crossings seen so far does not
+    // replace the order that tied it: kept, it would be the *last* tying
+    // sweep that won instead of the ordering that earned the count. Here
+    // eight steps stand alone but 2 → 5 → 6, so every rank but the chain's
+    // is one step wide: no ordering crosses fewer than the one dagre handed
+    // over, and the chain keeps the row it was given rather than drifting
+    // to the tying order a later sweep found.
+    const steps = {
+      0: aStep(0),
+      1: aStep(1),
+      2: aStep(2),
+      3: aStep(3),
+      4: aStep(4),
+      5: aStep(5, { input_connections: { in0: { id: 2, output_name: 'output' } } }),
+      6: aStep(6, { input_connections: { in0: { id: 5, output_name: 'output' } } }),
+      7: aStep(7),
+    }
+    const { nodes } = workflowGraph(steps)
+    const at = Object.fromEntries(nodes.map(node => [node.id, node.position]))
+
+    expect([at['1'], at['2'], at['5'], at['6']]).toEqual([
+      { x: 16, y: 144 },
+      { x: 16, y: 272 },
+      { x: 366, y: 272 },
+      { x: 716, y: 272 },
+    ])
+  })
+
   it('falls back to one edge per pair where dagre cannot lay a level out per connection, and draws every connection of it live', () => {
     // #121's safety net, kept by #136 and again by #133, against a later
     // dagre 3.x: a pair's connections share one route, and drawn through it
@@ -672,6 +701,47 @@ describe('workflowGraph, as dagre lays it out', () => {
 
     expect(graph.node('1').order).toBe(1)
     expect(graph.node('2').order).toBe(0)
+  })
+
+  it('counts the crossings of the per-pair fallback by the connections each pair stands for', () => {
+    // The fallback counts a crossing by the weight of the two pairs that
+    // cross — the connections each stands for. Here step 0 feeds step 1
+    // twice, a pair that weighs 2, and step 2 once, and step 1 feeds step
+    // 2, so rank 1 holds step 1 beside the dummy of step 0's long pair.
+    // Above that dummy, step 1 leaves the twice-fed pair straight and
+    // crosses only a singly-fed edge; below it, the heavy pair is crossed
+    // in turn. Counted by weight those are one crossing against two, and
+    // step 1 takes the top of its rank with steps 0 and 2 aligned on the
+    // dummy's row. Counted one each they tie, and the order dagre handed
+    // over — the dummy first — would stay, swapping the rows.
+    const steps = {
+      0: aStep(0, { outputs: [{ name: 'o0', type: 'data' }, { name: 'o1', type: 'data' }, { name: 'o3', type: 'data' }] }),
+      1: aStep(1, {
+        outputs: [{ name: 'o2', type: 'data' }],
+        input_connections: {
+          i0: { id: 0, output_name: 'o0' },
+          i1: { id: 0, output_name: 'o1' },
+        },
+      }),
+      2: aStep(2, {
+        input_connections: {
+          i0: { id: 0, output_name: 'o3' },
+          i1: { id: 1, output_name: 'o2' },
+        },
+      }),
+    }
+    dagreLayout.mockClear()
+    dagreLayout.mockImplementationOnce(() => {
+      throw new Error('Not possible to find intersection inside of the rectangle')
+    })
+    const { nodes } = workflowGraph(steps)
+    const at = Object.fromEntries(nodes.map(node => [node.id, node.position]))
+
+    expect([at['0'], at['1'], at['2']]).toEqual([
+      { x: 16, y: 53 },
+      { x: 366, y: 16 },
+      { x: 716, y: 53 },
+    ])
   })
 
   it('draws a connection whose route is not finite live, and keeps the layout of the others', async () => {
