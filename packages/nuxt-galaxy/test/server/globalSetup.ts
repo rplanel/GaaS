@@ -1,4 +1,6 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Sql } from 'postgres'
+import type { Database } from '../../src/runtime/types/database'
 import postgres from 'postgres'
 import {
   GUARDED_RELATION,
@@ -9,6 +11,23 @@ import {
   storagePairingMessage,
 } from './db/storagePairing'
 import { createServiceRoleClient, DATABASE_URL, resolveServiceKey } from './db/supabaseClients'
+
+/** The connection the run reads the guard from and probes over. */
+const defaultConnect = (): Sql => postgres(DATABASE_URL, { max: 1, connect_timeout: 2, onnotice: () => {} })
+
+/**
+ * What the run takes from the outside to carry the two decisions out, each
+ * field defaulting to the real thing: the connection it opens and ends, the
+ * service-key resolver, and the factory for the client the probe is sent
+ * with. The vitest entry calls `setupStoragePairing()` bare; the wiring —
+ * which feeds and acts on the two pure decisions — is tested by handing a
+ * fake in for any of them (R4 of !336's second review).
+ */
+export interface StoragePairingDeps {
+  connect?: () => Sql
+  serviceKey?: () => string | undefined
+  buildClient?: (serviceKey: string) => SupabaseClient<Database>
+}
 
 /**
  * Fails the database test run once, before any test file, when the local
@@ -30,8 +49,11 @@ import { createServiceRoleClient, DATABASE_URL, resolveServiceKey } from './db/s
  * the guard, no service key, an upload that fails, a removal refused for
  * another reason — leaves the tests their own signal to fail or skip on.
  */
-export default async function setupStoragePairing(): Promise<void> {
-  const sql: Sql = postgres(DATABASE_URL, { max: 1, connect_timeout: 2, onnotice: () => {} })
+export default async function setupStoragePairing(deps: StoragePairingDeps = {}): Promise<void> {
+  const connect = deps.connect ?? defaultConnect
+  const serviceKey = deps.serviceKey ?? resolveServiceKey
+  const buildClient = deps.buildClient ?? createServiceRoleClient
+  const sql = connect()
   try {
     let guardPresent: boolean
     try {
@@ -46,11 +68,11 @@ export default async function setupStoragePairing(): Promise<void> {
       return
     }
 
-    const serviceKey = resolveServiceKey()
-    if (!shouldProbePairing(guardPresent, serviceKey))
+    const key = serviceKey()
+    if (!shouldProbePairing(guardPresent, key))
       return
 
-    const probed = await probeStorageApiDelete(createServiceRoleClient(serviceKey), sql)
+    const probed = await probeStorageApiDelete(buildClient(key), sql)
     if (pairingIsBroken(probed))
       throw new Error(storagePairingMessage())
   }
