@@ -6,6 +6,7 @@ export default defineConfig({
     // in this runtime environment.
     pool: 'threads',
     environment: 'node',
+    globalSetup: ['./test/server/globalSetup.ts'],
     include: [
       'test/server/**/*.test.ts',
     ],
