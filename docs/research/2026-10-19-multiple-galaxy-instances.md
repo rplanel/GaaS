@@ -2,9 +2,11 @@
 
 Research note, 2026-10-19. A read-only investigation for a later design session, so nothing here is decided.
 
+**A postscript of 2026-12-16 revises what the note's conclusions rest on:** Pasteur's Galaxy was upgraded to 26.1.2 on 2026-12-10. Read it, at the end of the note, before acting on anything that leans on the upgrade: section 1, section 3.4's case against I4, section 6, and questions 1 and 13 of section 7.
+
 Citation conventions:
 
-- GaaS code is cited as `path:line` from the repository root, at `a0e911c71a`.
+- GaaS code is cited as `path:line` from the repository root, at `a0e911c71a`. Files under `packages/nuxt-galaxy/src/runtime/server/` are cited relative to that directory, so `utils/health.ts` is `packages/nuxt-galaxy/src/runtime/server/utils/health.ts`.
 - Galaxy code is cited as `lib/galaxy/...:line @ release_X`. It was read from the local checkout `~/projects/galaxy/galaxy.org` with `git show origin/release_X:path`.
 - Web sources are linked where they are used and listed again in section 8.
 - **Unverified** marks a claim that no primary source confirmed.
@@ -44,7 +46,7 @@ ADR 0004 left the door open on purpose (`docs/adr/0004-versions-are-labels-gaas-
 - **So does a per-instance account table.** `galaxy.user` holds an `email` and an `instance_id`, unique together (`packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/users.ts:11-26`).
 - **The seed already takes lists.** It accepts any number of instances and users and links them by URL (`packages/nuxt-galaxy/src/runtime/server/lib/seed.ts:20-33`, `:79-112`).
 - **A version names its account, and so its instance.** It is unique on `(user_id, galaxy_id, revision)`, and the comment says `user_id` "names the Galaxy service user, hence the instance" (`packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/workflows.ts:45-48`; the same reasoning in `packages/nuxt-galaxy/src/runtime/server/utils/grizzle/workflows.ts:385-387`).
-- **An analysis's instance can already be derived.** An analysis has one history (`analyses.ts:31`), the history has a `user_id` pointing at `galaxy.user` (`histories.ts:15`), and that row has the instance. The path is analysis → history → account → instance. The schema files are under `packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/`.
+- **An analysis's instance can already be derived.** An analysis has one history (`db/schema/galaxy/analyses.ts:31`), the history has a `user_id` pointing at `galaxy.user` (`db/schema/galaxy/histories.ts:15`), and that row has the instance. The path is analysis → history → account → instance. The schema files are under `packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/`.
 - **The tool-definition cache is already keyed by Galaxy URL.** See `packages/nuxt-galaxy/src/module.ts:90-93` and `packages/nuxt-galaxy/src/runtime/server/utils/grizzle/workflowTools.ts:233`, `:245`.
 - **The permission enum already names `instances.*`.** It holds `instances.insert`, `instances.delete`, `instances.update` and `instances.select` (`packages/nuxt-galaxy/src/runtime/types/nuxt-galaxy.ts:279-291`), but no policy checks them. The latest migration dropped the "Admin can insert instances" policy (`packages/nuxt-galaxy/src/runtime/server/db/migrations/20261019120528_api_role_grants/migration.sql:15`).
 
@@ -59,15 +61,14 @@ ADR 0004 left the door open on purpose (`docs/adr/0004-versions-are-labels-gaas-
 | 5 | A version's name and label are unique across the whole application | `db/schema/galaxy/workflows.ts:44` | Decide whether one version can run on several instances (section 4.3) |
 | 6 | Every `/api/galaxy/*` route reaches "the" Galaxy. `/api/galaxy/workflows` lists the account's whole stored-workflow list, hidden ones included | `packages/nuxt-galaxy/src/module.ts:385-430`; `utils/galaxyAccess.ts:71-79`; `api/galaxy/workflows.get.ts:18` | An instance in the path or the query, and a new access level for each route (the `endpoint-blast-radius` skill applies) |
 | 7 | Health is one status, and maintenance windows have no instance. Starting an analysis is refused when "Galaxy" is down | `utils/health.ts:23-55`; `api/galaxy/health.get.ts:9-25`; `db/schema/galaxy/maintenanceWindows.ts:11-28`; `api/db/analyses.post.ts:39-46` | Health and maintenance per instance |
-| 8 | The Galaxy release is read once for the whole application. The query key has no instance, and the invoke form judges the 24.2 rule by it | `api/galaxy/instance.get.ts:10-25`; `packages/nuxt-galaxy/src/runtime/app/queries/galaxy/instance.ts:4-19`; `packages/ui/app/components/galaxy/workflow/InvokeForm.vue:366`, `:397` | The release of the instance the analysis will run on |
+| 8 | The Galaxy release is read once for the whole application. The query key has no instance, and the Start form judges the 24.2 rule by it | `api/galaxy/instance.get.ts:10-25`; `packages/nuxt-galaxy/src/runtime/app/queries/galaxy/instance.ts:4-19`; `packages/ui/app/components/galaxy/workflow/InvokeForm.vue:366`, `:397` | The release of the instance the analysis will run on |
 | 9 | The upload mode (Galaxy fetches a signed URL, or the server pushes the bytes) is one global switch | `packages/nuxt-galaxy/src/module.ts:73-81`; `utils/grizzle/datasets.ts:173-179` | A setting per instance, because whether Galaxy can reach Supabase storage depends on where it runs |
 | 10 | One scheduled sync every 30 s, with one Galaxy client, works through the analyses one after another | `packages/nuxt-galaxy/src/module.ts:369`; `tasks/galaxy/sync-analyses.ts:35`, `:94-109` | A client per analysis, and a slow instance must not hold up the others (section 4.8) |
 | 11 | `jobs.galaxy_id` is unique across the whole table | `db/schema/galaxy/jobs.ts:25` | Encoded ids are only unique per instance (section 3.5) |
 | 12 | Monitoring records keep the invocation id and the stored workflow id, but not the instance, and they outlive both the analysis and the version | `db/schema/galaxy/analysisMonitoring.ts:36`, `:43`; `CONTEXT.md:113-115` | A snapshot of the instance on the monitoring record |
 | 13 | The admin workflows page finds the instance row from the runtime URL. The Galaxy page shows one instance, and the Galaxy workflows page reads "All workflows available on the galaxy instance" | `packages/ui/app/pages/admin/workflows.vue:71-76`, `:229-234`; `packages/ui/app/pages/galaxy/index.vue:23`; `packages/ui/app/pages/galaxy/workflows/index.vue:31` | Pages that name an instance |
 | 14 | The glossary says an analysis is "executed on the Galaxy instance", and a Galaxy release is "the release the Galaxy instance runs" | `CONTEXT.md:8`, `:39-41` | Glossary changes (section 3.6) |
-
-Server paths in the table are under `packages/nuxt-galaxy/src/runtime/server/` unless they say otherwise.
+| 15 | (added by the postscript, 2026-12-16) The Galaxy event stream is one connection to the one Galaxy, held by nuxt-galaxy's server. It wakes the sync but never replaces it (ADR 0012) | `plugins/galaxyEvents.server.ts:50`; `docs/adr/0012-the-sync-wakes-on-galaxy-events-and-keeps-polling.md:18`, read at the current commit, not at `a0e911c71a` | A connection per instance |
 
 A leftover in passing: `playground/.env.example:27-30` carries a commented-out `GALAXY_URL_2`, `GALAXY_API_KEY_2` and `GALAXY_EMAIL_2` for usegalaxy.eu, but no code reads them.
 
@@ -188,13 +189,13 @@ What is missing is a state, not a delete: an instance an administrator can take 
 
 | GaaS column | What it holds | Unique today | Instance reachable? | Change needed |
 |---|---|---|---|---|
-| `workflows.galaxy_id` | stored workflow id | with `user_id` and `revision` (`workflows.ts:48`) | yes, through `user_id` | none |
+| `workflows.galaxy_id` | stored workflow id | with `user_id` and `revision` (`db/schema/galaxy/workflows.ts:48`) | yes, through `user_id` | none |
 | `workflows.revision_uuid` | Galaxy `Workflow.uuid` | no | yes | none. Note that Galaxy keeps the uuid on import (4.3), so the same uuid on several instances is expected |
 | `histories.galaxy_id` | history id | no | yes, through `user_id` | none |
-| `analyses.galaxy_id` | invocation id | indexed only (`analyses.ts:52`) | yes, through the history | none |
-| `jobs.galaxy_id` | job id | **yes, across the whole table** (`jobs.ts:25`) | yes, through the analysis | drop that unique; `unique(galaxy_id, analysis_id)` already exists (`jobs.ts:31`) |
-| `datasets.galaxy_id` | dataset id | with `history_id` (`datasets.ts:56`) | yes | none |
-| `datasets.uuid` | Galaxy `Dataset.uuid` | **yes** (`datasets.ts:50`) | yes | Low risk today. Galaxy keeps dataset uuids when it imports a history or invocation export (`lib/galaxy/model/store/__init__.py:455-457 @ release_22.05`), and makes them unique only from 24.1 (`lib/galaxy/model/__init__.py:4093 @ release_24.1`). So the same dataset could reach GaaS twice from two instances if GaaS ever moved histories between them |
+| `analyses.galaxy_id` | invocation id | indexed only (`db/schema/galaxy/analyses.ts:52`) | yes, through the history | none |
+| `jobs.galaxy_id` | job id | **yes, across the whole table** (`db/schema/galaxy/jobs.ts:25`) | yes, through the analysis | drop that unique; `unique(galaxy_id, analysis_id)` already exists (`db/schema/galaxy/jobs.ts:31`) |
+| `datasets.galaxy_id` | dataset id | with `history_id` (`db/schema/galaxy/datasets.ts:56`) | yes | none |
+| `datasets.uuid` | Galaxy `Dataset.uuid` | **yes** (`db/schema/galaxy/datasets.ts:50`) | yes | Low risk today. Galaxy keeps dataset uuids when it imports a history or invocation export (`lib/galaxy/model/store/__init__.py:455-457 @ release_22.05`), and makes them unique only from 24.1 (`lib/galaxy/model/__init__.py:4093 @ release_24.1`). So the same dataset could reach GaaS twice from two instances if GaaS ever moved histories between them |
 | `analysis_monitoring.galaxy_invocation_id`, `galaxy_workflow_id` | ids | no | **no**, because the record outlives the analysis | snapshot the instance (name and URL) on the record |
 
 The one identifier that does not depend on the instance is the Workflow revision's `uuid`. It is kept on import (4.3), but it is not unique in Galaxy: `uuid = Column(UUIDType, nullable=True)` with no constraint (`lib/galaxy/model/__init__.py:6845 @ release_22.05`, `:9015 @ release_26.1`). A lookup by uuid takes the first match with no user filter (`lib/galaxy/managers/workflows.py:239-245 @ release_22.05`). So a uuid labels content; it does not identify a stored workflow.
@@ -203,7 +204,7 @@ The one identifier that does not depend on the instance is the Workflow revision
 
 These are **proposals**, not glossary entries, and `CONTEXT.md` is not edited here.
 
-- **Instance** (proposed): *A Galaxy server an administrator has registered with GaaS. It has a name users read, a URL, and a service account GaaS acts as there. Every analysis runs on exactly one instance. Once an instance has analyses, it can be taken out of service but not deleted.* _Avoid_: Galaxy (alone, when one of several is meant), server, backend, endpoint.
+- **Instance** (proposed): *A Galaxy server an administrator has registered with GaaS. It has a name users read, a URL, and a service account GaaS acts as there. Every analysis runs on exactly one instance. Once an instance has analyses, it can be taken out of service but not deleted.* _Avoid_: Galaxy (alone, when one of several is meant), server, backend, endpoint. The word itself is not free: the glossary's *Repeat* uses *instance* for one bag of a repeated parameter group (`CONTEXT.md:143-144`), so accepting this term as written would leave the glossary with two meanings for one word. Q16 must rename one of the two, or qualify this one (as *Galaxy instance*).
 - **Service account** (proposed): *The Galaxy account GaaS acts as on one instance, for every user. Its API key is the instance's secret.* The code already says "service account" (`utils/grizzle/user.ts:13-14`, `utils/galaxyAccess.ts:4`), and ADR 0004 says "Galaxy service user". The glossary has neither. _Avoid_: service user, bot, admin user.
 - **Placement** (proposed, only if option W2 of 4.3 is chosen): *Where one version can run: one instance, and the stored workflow and revision that carry the version's definition there. A version has one placement per instance it can run on.* _Avoid_: copy (the glossary's *Publish* says "nothing is copied"), mirror, deployment, installation.
 - **Entries that would change wording:**
@@ -237,8 +238,8 @@ With several instances, each of these steps has to know which instance it is on.
 
 | Option | Who picks | Cost | Against |
 |---|---|---|---|
-| **C1. The administrator pins it.** Each version, or each placement, runs on one instance | Administrator, at publish | Least. The invoke form stays as it is, and the release it reads is the pinned instance's | Users cannot move off an instance that is down |
-| **C2. The user picks** from the instances where the version is runnable | User, in the invoke form | A picker. The release gate (#105) and the tool reading must follow the choice | Users must understand instances, and "runnable" has to be read live for each one |
+| **C1. The administrator pins it.** Each version, or each placement, runs on one instance | Administrator, at publish | Least. The Start form stays as it is, and the release it reads is the pinned instance's | Users cannot move off an instance that is down |
+| **C2. The user picks** from the instances where the version is runnable | User, in the Start form | A picker. The release gate (#105) and the tool reading must follow the choice | Users must understand instances, and "runnable" has to be read live for each one |
 | **C3. GaaS picks**, from health, the tool reading, the release and the load | Server | Most. Needs a routing rule, and a recorded reason for every choice | The same version can run on different releases from one analysis to the next without anyone choosing it. For reproducibility this is the worst option (section 5) |
 
 **Leaning: C1 first, C2 when there is a reason.** C3 hides the very thing reproducibility needs recorded.
@@ -281,7 +282,7 @@ The `changeset_revision` is the one *this* instance resolved. `release` is never
 
 | Option | What a version is | Schema change | Against |
 |---|---|---|---|
-| **W1. One version per instance** (ADR 0004 unchanged) | Unchanged: one revision on one instance | None beyond 2.2. `unique(version_key, name_key)` (`workflows.ts:44`) means the same label cannot exist on two instances | The administrator labels "1.0" at Pasteur and "1.0-eu" at usegalaxy.eu. Users see two workflows, usage statistics split, and the results view of `1.0/` does not match `1.0-eu` (ADR 0003's rungs then need a name-level view) |
+| **W1. One version per instance** (ADR 0004 unchanged) | Unchanged: one revision on one instance | None beyond 2.2. `unique(version_key, name_key)` (`db/schema/galaxy/workflows.ts:44`) means the same label cannot exist on two instances | The administrator labels "1.0" at Pasteur and "1.0-eu" at usegalaxy.eu. Users see two workflows, usage statistics split, and the results view of `1.0/` does not match `1.0-eu` (ADR 0003's rungs then need a name-level view) |
 | **W2. One version, several placements** | A label for one **definition**, the snapshot GaaS already stores in `definition`, with one placement per instance. A placement holds the instance, the stored workflow, the revision index and the uuid. The first placement is the revision published today. Each further one is either (a) GaaS importing the stored `definition` into that instance as `workflow`, or (b) an administrator pointing at a stored workflow already there whose revision uuid matches | A placements table, and `analyses` records the placement it ran on | Contradicts ADR 0004, and reopening it is worth considering: route (a) writes to Galaxy, which the ADR rejected for tags ("GaaS writes no Galaxy metadata today"), and the glossary says nothing is copied. Route (b) writes nothing, but needs the administrator to import the workflow by hand. Either way the version stops being "one revision of one stored workflow" |
 | **W3. The version lives in a registry (TRS)** | A label for one TRS tool version on WorkflowHub or Dockstore, imported into each instance by `trs_tool` | A TRS reference on the version | An outside service on the publish path. Pasteur's 22.05 can only use the TRS servers in its own config. It also moves the release act out of GaaS, which ADR 0004 put inside GaaS on purpose |
 
@@ -408,7 +409,7 @@ ADR 0009 draws the line at presentation. A file belongs in `nuxt-galaxy` if a pl
 - **`@gaas/ui`** would take only what is drawn:
   - the admin page that registers instances;
   - an instance column and a placement state on the admin workflows page;
-  - under C2, a picker in the invoke form;
+  - under C2, a picker in the Start form;
   - an instance name on the analysis pages.
 
 ## 5. Reproducibility
@@ -485,7 +486,7 @@ So the crate records the invocation's *shape*, not its environment. GaaS's own r
   - From 24.1 Galaxy honours the revision.
   - On 22.05 it does not, and GaaS cannot pin it at all. It can only detect the mismatch afterwards.
   - That alone argues for not offering placements on a release older than 24.1, if reproducibility is the point.
-- **Every tool at its version, read on the chosen instance at invoke.** Galaxy enforces this for Tool Shed tools. GaaS's own check covers built-ins, but today it runs only at publish and when the admin page reads a version's state.
+- **Every tool at its version, read on the chosen instance at invoke.** Galaxy enforces this for Tool Shed tools. GaaS's own check covers built-ins, and it already runs before the start: the Start form reads the revision's tools and refuses to run on a mismatch — `utils/grizzle/workflowTools.ts:223-248` marks a tool `version_mismatch` when Galaxy serves another version, `packages/nuxt-galaxy/src/runtime/app/composables/galaxy/useGalaxyWorkflowDescription.ts:36` puts that reason in `BLOCKS_SUBMIT`, and `packages/ui/app/components/galaxy/workflow/InvokeForm.vue:415` disables Run. What the check does not cover: `POST /api/db/analyses` reads no tool (`api/db/analyses.post.ts:39-92`), so a client other than the Start form bypasses it; and the tool definitions come from a cache that never expires (`packages/nuxt-galaxy/src/module.ts:90-93`), so a built-in tool upgraded on the instance after its pinned version was cached still reads as present.
 - **Optionally, the Tool Shed `changeset_revision` of every tool**, against the definition's. This is the strictest option, and it will refuse after a routine reinstall.
 
 **Record on the analysis**, cheaply, from reads GaaS can already make:
@@ -563,7 +564,7 @@ The 22.05 → 26.x upgrade is the one near-term case that only several instances
 6. **A version across instances: W1, W2 or W3** (4.3)? W2 reopens ADR 0004. If W2, may GaaS write workflows into Galaxy (route a), or must an administrator import by hand (route b)?
 7. **Who chooses the instance** for an analysis: the administrator (C1), the user (C2) or GaaS (C3)?
 8. **What should "run this version again" promise:** the same placement and release, or a documented difference on any placement (5.5)? Should a placement on a release older than 24.1 be allowed at all, given that the revision pin is a no-op there?
-9. **Should GaaS check built-in tools' versions at invoke**, since Galaxy does not (4.4)? And should the comments that say `require_exact_tool_versions` refuses any wrong version be corrected? That is a small ticket of its own, whatever happens to multi-instance.
+9. **Should the built-in tools' version check reach past the Start form?** The Start form already refuses to run on a version mismatch (5.4); the gaps are `POST /api/db/analyses`, which checks no tool, and the tool-definition cache, which never expires and so reads a built-in tool as present after it is upgraded. And should the comments that say `require_exact_tool_versions` refuses any wrong version be corrected? That is a small ticket of its own, whatever happens to multi-instance.
 10. **Should GaaS record per-job reproducibility data** (5.4), and keep an RO-Crate per analysis where the instance can export one?
 11. **Should a version carry IWC-style tests** that GaaS runs once per new placement (5.5)?
 12. **An instance taken out of service**: what becomes of its running analyses? Is that a decision about *Outcome*?
@@ -666,3 +667,23 @@ The 22.05 → 26.x upgrade is the one near-term case that only several instances
 - Tool lists: https://github.com/galaxyproject/usegalaxy-tools and https://github.com/usegalaxy-eu/usegalaxy-eu-tools
 - BioCompute Object domains: https://docs.biocomputeobject.org/bco-domains/
 - Supabase Vault: https://supabase.com/docs/guides/database/vault
+
+## Postscript, 2026-12-16
+
+This postscript revises the note without rewriting it: the sections above stay as they were written on 2026-10-19. Its own GaaS citations are at `7ca354db68`.
+
+**Pasteur no longer runs 22.05.** Pasteur ran Galaxy 22.05.1, where the `ccqtl-today` fixtures of section 2.4 were recorded, until its upgrade to 26.1.2 (Rémi, 2026-12-10). Two documents on `main` record it, both after this note: the research note on Galaxy's events, "Pasteur has upgraded to 26.1.2 (Rémi, 2026-12-10)" (`docs/research/2026-12-10-galaxy-server-sent-events.md:176`), and ADR 0012, accepted the same day, "Pasteur runs 26.1.2" (`docs/adr/0012-the-sync-wakes-on-galaxy-events-and-keeps-polling.md:8`). The note above never mentions ADR 0012.
+
+**What the upgrade revises.** The note uses 22.05 in two senses. As a release ("on 22.05 the pin is ignored"), it describes Galaxy, and those facts still hold for any instance on that release. As Pasteur's deployment ("Pasteur runs 22.05"), it is out of date, and each conclusion that rests on it is revised here:
+
+- **Section 1, the short answer.** "The one near-term need that only several instances meet is running 22.05 and 26.x side by side during the upgrade" no longer holds: the upgrade is done. The rest of that paragraph stands: if the need is more compute, one Galaxy with Pulsar or TPV does it with no change to GaaS. What only several instances answer is now the lasting needs section 6 lists: another server's tools, data or compute, several in-house instances, or letting users choose. No near-term case for any of them is on record.
+- **Section 3.4, the case against I4.** "Against I4 now: Pasteur runs 22.05" no longer applies. By the I4 row itself, Galaxy accepts bearer tokens from any OIDC backend from 26.0, and Pasteur runs 26.1.2, so the release gate is met there; the leaning's "once every instance runs 26.0 or later" now waits on other instances only. That removes the note's stated reason against I4. It does not make I4 viable, because the rest of the row still stands against it:
+  - whether Supabase Auth can hand the upstream provider's access token to the server, and refresh it, is still **unverified**;
+  - the instance must share an identity provider with GaaS, and each user "should log into Galaxy at least once with this OIDC provider". Which OIDC backends Pasteur's Galaxy has configured, if any, was not read.
+- **Section 4.3, W3.** "Pasteur's 22.05 can only use the TRS servers in its own config" is a deployment fact of the same kind, in a place the review did not name. From 23.0 `trs_tool` takes any `trs_url` (the import table of 4.3), so that limit is gone at Pasteur. W3's other objections stand: an outside service on the publish path, and the release act moved out of GaaS.
+- **Section 6, the comparison.** The row "Keep 22.05 and 26.1 side by side during the upgrade" describes a need that has passed, and the leaning's second bullet loses "running two releases side by side during the 26.x upgrade". The paragraph after the leaning loses its anchor: the upgrade was "the one near-term case that only several instances answer", and its being temporary was the argument for the cheapest options (A or C for definitions, W1 or W2(b) for versions, C1 for the choice). **The needs left are lasting, so that argument no longer carries.** The leanings of sections 3.1, 4.2 and 4.3 stand on their own reasons, and "name the need before choosing" stands as written.
+- **Section 7, questions 1 and 13.** Question 1's first candidate, "Moving off 22.05 with both releases side by side", is gone; the other three stand. Question 13 asked whether an in-place upgrade is the same instance with a new release, or a new instance. The upgrade happened on 2026-12-10, but it does not answer that: the question is how GaaS models a release change, and it stays open as written, until the next time a registered instance changes release. Its last sentence now has a cost attached. Analyses still record no release (section 2.4; `packages/nuxt-galaxy/src/runtime/server/db/schema/galaxy/analyses.ts` has no release column), so GaaS's own rows cannot tell an analysis run on 22.05.1 from one run on 26.1.2. Each job's `galaxy_version` in Galaxy can (5.1).
+
+**What else changed in GaaS since the note.** ADR 0012 (accepted 2026-12-10) added a single-instance assumption that the table of section 2.2, as written on 2026-10-19, did not list: the Galaxy event stream, one connection to the one Galaxy, held by nuxt-galaxy's server (`docs/adr/0012-the-sync-wakes-on-galaxy-events-and-keeps-polling.md:18`) and built with `useGalaxyLayer()` (`packages/nuxt-galaxy/src/runtime/server/plugins/galaxyEvents.server.ts:50`).
+
+**Re-read before acting.** The note's GaaS citations are pinned to `a0e911c71a`, and the code has moved since: ADR 0012, for one, changes how often the sync of item 10 of 2.2 reads an analysis. A reader acting on the note should re-read, at the current commit, whatever file or line it relies on, rather than trust the citation.
