@@ -71,6 +71,15 @@ function changeRowIn(table: string) {
   }
 }
 
+/**
+ * The navbar's buttons carry an icon and no label, and are told apart by
+ * their icon as the rendered markup spells it — the page's source writes
+ * `i-lucide-pen`, which Nuxt UI renders as the class `lucide:pen`.
+ */
+function buttonWithIcon(mounted: VueWrapper, icon: string) {
+  return mounted.findAll('button').find(candidate => candidate.html().includes(icon))
+}
+
 /** How many times the page's own analysis query ran: its realtime handler invalidates it. */
 let pageQueryRuns = 0
 /** The analysis's name as stored: a rename made elsewhere changes it. */
@@ -323,6 +332,17 @@ describe('analysis page realtime channels', () => {
     // Node reports a rejection left unhandled once the microtasks have run.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(rejections).toEqual([])
+    // The earlier answer stays beside the error: the header keeps the name it
+    // read and every action on the row (R3).
+    expect(wrapper!.text()).toContain('run')
+    for (const [label, icon] of [
+      ['Rename', 'lucide:pen'],
+      ['Sync now', 'refresh-cw'],
+      ['Run again', 'refresh-ccw'],
+      ['Delete', 'lucide:trash'],
+    ] as const) {
+      expect(buttonWithIcon(wrapper!, icon), `the page still offers ${label}`).toBeTruthy()
+    }
   })
 
   it.each([
