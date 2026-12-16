@@ -6,15 +6,15 @@ import { toolDisplayName } from '../../../utils/toolName'
 import { connectionsOf, edgeId, stepNodeLabel } from '../../../utils/workflowGraph'
 
 /**
- * What the panel beside the canvas says about the selected step (#89).
+ * What the step details say about the selected step (#89).
  *
- * The panel is where a form goes when a step is being given its parameters
- * (#91) and where its jobs go when it is being followed (#90). Neither is
- * here: this ticket draws the shape, so what the panel shows is what the
- * definition says about one step — including the edges feeding it, which is
- * the one thing a reader cannot get off a node.
+ * The step details are where a form goes when a step is being given its
+ * parameters (#91) and where its jobs go when it is being followed (#90).
+ * Neither is here: this ticket draws the shape, so what the details show is
+ * what the definition says about one step — including the edges feeding it,
+ * which is the one thing a reader cannot get off a node.
  *
- * It sits *beside* the canvas rather than inside a node because a prototype
+ * It sits outside the canvas rather than inside a node because a prototype
  * settled it: the zoom that fits a form in a node is the zoom that makes it
  * unreadable, and a teleported dropdown renders at page scale over a node
  * drawn at canvas scale.
@@ -63,11 +63,13 @@ const nestedStepCount = computed(() =>
 
 <template>
   <div class="flex flex-col gap-4" data-testid="graph-step-details">
-    <p v-if="selection === undefined" class="text-sm text-dimmed">
-      Select a step on the canvas to see what it runs and what feeds it.
-    </p>
-
-    <template v-else>
+    <!--
+      Gated rather than the empty state it used to carry: since #333 the
+      region exists only with a step selected, so nothing renders for an
+      undefined selection — but the prop still says one can arrive, so the
+      gate stays to keep the template honest about that.
+    -->
+    <template v-if="selection !== undefined">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
           <h3 class="font-semibold truncate" :title="stepNodeLabel(selection.step)">

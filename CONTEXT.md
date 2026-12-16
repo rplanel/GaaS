@@ -76,6 +76,10 @@ _Avoid_: Parallel step, batch step, scattered step, collection step
 What one step of one analysis has come to, read per step and never aggregated: Not started, Queued, Running, Paused, Succeeded, Failed, Cancelled or Skipped. A step state is not an Outcome — an analysis has exactly one Outcome, and it is not the sum of its step states. Not started covers a step nothing has run yet. Queued covers one whose job Galaxy has accepted but not begun; Paused covers one whose job Galaxy paused because its input failed or was itself paused. A step that runs no job of its own — an input step, or a subworkflow step — has no step state at all, and is drawn without one rather than as Not started.
 _Avoid_: Job state, node status, step outcome, progress, phase
 
+**Step details**:
+The labelled region the graph shows for the one step selected on it: what that step is — its label, the tool it runs and the version pinned — and the connections feeding it, plus whatever the screen around the graph adds through the region's slot, a start form's parameters or an analysis's jobs. It exists only while a step is selected, and closing it clears the selection, so the graph has the whole room until a step is chosen and then gives the region its share — beside the graph where there is room for two, under it where there is not.
+_Avoid_: Panel (the Start form's run panel owns the word), slideover, drawer, inspector
+
 **Unplaced job row**:
 A recorded job row whose step index names no step of the revision being described, or a step that cannot have run it — an input step or a review point, which run no job of their own. It is left out of the marks on purpose — losing the whole canvas over one row would cost a reader far more — but never silently: a count of them is the evidence that the revision shown is not the one that ran, which is when the rows that are placed name the wrong steps and the jobs list names a job with another step's tool, because one index names a different step in another revision. A subworkflow step's rows are never unplaced: they are the jobs of the steps inside it.
 _Avoid_: Orphan job, dropped job, invalid row

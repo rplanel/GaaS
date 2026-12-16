@@ -8,24 +8,9 @@ import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-uti
 
 import { useQuery, useQueryCache } from '@pinia/colada'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { aStep } from '../../../nuxt-galaxy/test/describedSteps'
 import InvokeForm from '../../app/components/galaxy/workflow/InvokeForm.vue'
-
-/**
- * Which side of the small-screen breakpoint the graph's panel is on (#91):
- * beside the canvas unless a test says otherwise, as on the desktop
- * happy-dom's window is.
- */
-const isSmallDesktopOrMobile = ref(false)
-
-vi.mock('../../app/composables/useDefinedBreakpoints', () => ({
-  useDefinedBreakpoints: () => ({
-    isMobile: ref(false),
-    isSmallDesktopOrMobile,
-    isDesktop: ref(true),
-  }),
-}))
 
 /** The status the analyses endpoint refuses the next submission with. */
 let refuseWith: number | null = null
@@ -2244,10 +2229,9 @@ describe('starting an analysis from the graph', () => {
   }
 
   /**
-   * The form on the graph, unmounted when the test ends. Left mounted, a form
-   * with a step selected opens its own slideover the moment a later test
-   * moves the shared breakpoint below `lg`, and that test reads the wrong
-   * dialog.
+   * The form on the graph, unmounted when the test ends. Left mounted, a
+   * later test would find two graphs on the page and click the wrong one's
+   * nodes.
    */
   async function mountGraph() {
     const form = await mountForm({ view: 'graph' })
@@ -2519,30 +2503,18 @@ describe('starting an analysis from the graph', () => {
     expect(JSON.stringify(lastBody?.parameters)).toContain('42')
   })
 
-  it('opens the selected step\'s parameters in a slideover below the small-screen breakpoint', async () => {
-    isSmallDesktopOrMobile.value = true
+  it('shows the selected step\'s parameters in the details, in the page itself', async () => {
+    // #333: the details are a labelled region of the page at every width —
+    // no slideover, and the slot that renders the parameters is mounted
+    // once, whatever the width — so the Start form's parameters sit where
+    // the graph's own details sit, and get there at all.
     workflowSteps = { 0: aToolStep(0, TOOL_A), 1: aToolStep(1, TOOL_B) }
-    const form = await mountSuspended({
-      components: { UApp, InvokeForm },
-      template: '<UApp><InvokeForm :workflow-id="1" /></UApp>',
-    }, { attachTo: document.body })
-    // Unmounting takes the slideover with it. The body is not emptied: the
-    // forms the earlier tests mounted are still alive and portal into it,
-    // and pulling their targets out from under them surfaces as an
-    // unhandled rejection ("reading 'nextSibling'") in a later test.
-    onTestFinished(async () => {
-      form.unmount()
-      await nextTick()
-      isSmallDesktopOrMobile.value = false
-    })
+    const form = await mountGraph()
 
     await selectNode(form, '1')
 
-    expect(detail(form).exists(), 'no column beside the canvas').toBe(false)
     await vi.waitFor(() => {
-      const dialog = document.body.querySelector('[role="dialog"]')
-      expect(dialog, 'the slideover opened').not.toBeNull()
-      expect(dialog!.textContent).toContain(TOOL_B.parameterLabel)
+      expect(detail(form).text(), 'the parameters are in the details region').toContain(TOOL_B.parameterLabel)
     })
   })
 

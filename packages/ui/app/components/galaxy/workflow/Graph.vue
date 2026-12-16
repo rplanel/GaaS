@@ -3,7 +3,7 @@ import type { VueFlowStore } from '@vue-flow/core'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { StepMark } from '../../../utils/stepMarks'
 import type { GraphDirection, WorkflowGraphNodeData } from '../../../utils/workflowGraph'
-import { computed, nextTick, ref, useId, watch } from '#imports'
+import { computed, nextTick, ref, shallowRef, useId, watch } from '#imports'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { Handle, Panel, useVueFlow, VueFlow } from '@vue-flow/core'
@@ -96,7 +96,7 @@ const flowId = `workflow-graph-${useId()}`
  * `pane-ready`: fitting needs a viewport with a size, measuring a node does
  * not. `<VueFlow :id>` finds this same store by its id.
  */
-const { getSelectedEdges, removeSelectedEdges, updateNodeInternals } = useVueFlow(flowId)
+const { dimensions, getSelectedEdges, removeSelectedEdges, updateNodeInternals } = useVueFlow(flowId)
 
 /** The subworkflows drilled into, so a reader can get back out again. */
 const trail = computed(() => subworkflowTrail(props.steps, path.value))
@@ -223,7 +223,14 @@ function describeDangling(dangling: readonly string[]): { title: string, descrip
   }
 }
 
-const flow = ref<VueFlowStore | undefined>(undefined)
+/**
+ * The pane's store once it is ready, unreactive on the outside: a deep `ref`
+ * would wrap the store in a proxy that unwraps its inner refs, so
+ * `dimensions` and `viewport` would stop answering through `.value` —
+ * the shape the store's own type names. The store is reactive already,
+ * inside.
+ */
+const flow = shallowRef<VueFlowStore | undefined>(undefined)
 
 /**
  * Fits here as well as on `nodes-initialized`, because Vue Flow can report
@@ -245,6 +252,89 @@ function fit() {
   flow.value?.fitView({ padding: 0.15, duration: 300 })
 }
 
+/**
+ * Whether the level just drawn is still owed a fit at the frame's settled
+ * size (#333).
+ *
+ * Leaving a level with a step selected takes the step's details away, and
+ * the frame gets their room back — but the browser delivers that room a
+ * frame later, after the level has been fitted on the tick after it is
+ * drawn, so that fit is taken at the details' size. The frame's growth is
+ * no help: the view claims it as the details' going and answers it with
+ * nothing, which is what a close must get (`GraphView.vue`). So the level is
+ * fitted again the first time the pane learns a new size.
+ *
+ * The first fit stays, because where a selection moves the frame not at all
+ * — a tall, narrow viewport — no size ever arrives and it is the only fit
+ * there is. That is also why a selection settles what is owed: a step can be
+ * pressed only once the new level is on screen, which is after the browser
+ * has delivered any growth, so a fit still owed then was owed to a frame
+ * that did not move. Kept, it would be spent on the next size the pane
+ * learns of, which the view answers itself — with a pan, when it is the new
+ * details' own.
+ */
+let levelFitOwed = false
+
+watch(dimensions, (now, before) => {
+  // Vue Flow writes a new object on every window resize, whether the pane
+  // changed or not.
+  if (!levelFitOwed || (now.width === before.width && now.height === before.height)) {
+    return
+  }
+  levelFitOwed = false
+  fit()
+})
+
+/**
+ * Pan the selected step back into the frame, moving the translation only
+ * (#333): the zoom is the reader's, and a fit would choose another one.
+ *
+ * Called when the step's own details take room from the frame, which is the
+ * one resize a selection causes: the step was pressed, so it was in frame,
+ * and only the frame shrinking around it can have pushed it out. The
+ * shortest translation that brings it fully back in is taken, on each axis
+ * it is missing from, with a little margin so it does not sit flush against
+ * the frame's edge.
+ */
+function panSelectionIntoView() {
+  const instance = flow.value
+  if (instance == null || selectedStepId.value == null) {
+    return
+  }
+  const node = instance.findNode(selectedStepId.value)
+  if (node == null) {
+    return
+  }
+  const { width: frameWidth, height: frameHeight } = instance.dimensions.value
+  if (frameWidth === 0 || frameHeight === 0) {
+    return
+  }
+  const viewport = instance.viewport.value
+  const margin = 16
+  const left = viewport.x + node.computedPosition.x * viewport.zoom
+  const top = viewport.y + node.computedPosition.y * viewport.zoom
+  const right = left + node.dimensions.width * viewport.zoom
+  const bottom = top + node.dimensions.height * viewport.zoom
+  let x = viewport.x
+  let y = viewport.y
+  if (left < margin) {
+    x += margin - left
+  }
+  else if (right > frameWidth - margin) {
+    x += frameWidth - margin - right
+  }
+  if (top < margin) {
+    y += margin - top
+  }
+  else if (bottom > frameHeight - margin) {
+    y += frameHeight - margin - bottom
+  }
+  if (x === viewport.x && y === viewport.y) {
+    return
+  }
+  instance.setViewport({ x, y, zoom: viewport.zoom }, { duration: 300 })
+}
+
 function select(stepId: string | undefined) {
   selectedStepId.value = stepId
   const step = stepId === undefined ? undefined : levelSteps.value[stepId]
@@ -258,15 +348,11 @@ function select(stepId: string | undefined) {
     emit('select', undefined)
     return
   }
+  levelFitOwed = false
   emit('select', { stepId, step, path: [...drawnPath.value], level: levelSteps.value })
 }
 
-/**
- * Open a subworkflow node: draw that subworkflow's own graph.
- *
- * The selection goes with the level, because the step that was selected is
- * not on the canvas any more.
- */
+/** Open a subworkflow node: draw that subworkflow's own graph. */
 function open(stepId: string) {
   // The step has to exist *and* embed a workflow. Testing only for `null`
   // let an unknown id through — `undefined` is not `null` — and pushed it
@@ -274,12 +360,21 @@ function open(stepId: string) {
   if (levelSteps.value[stepId]?.subworkflow == null) {
     return
   }
-  path.value = [...drawnPath.value, stepId]
-  select(undefined)
+  goTo([...drawnPath.value, stepId])
 }
 
-/** Back out to a level already on the trail, or to the workflow itself. */
+/**
+ * Draw another level: a subworkflow opened, a level already on the trail,
+ * or the workflow itself.
+ *
+ * The selection goes with the level, because the step that was selected is
+ * not on the canvas any more — and its details with it, so the frame grows
+ * after the level is fitted and owes it a fit at the new size.
+ */
 function goTo(to: readonly string[]) {
+  if (selectedStepId.value !== undefined) {
+    levelFitOwed = true
+  }
   path.value = [...to]
   select(undefined)
 }
@@ -289,6 +384,8 @@ defineExpose({
   clearSelection: () => select(undefined),
   /** Draw a subworkflow's own graph, as pressing the node's own control does. */
   openSubworkflow: open,
+  /** Pan the selected step back into frame without touching the zoom. */
+  panSelectionIntoView,
 })
 
 /**
@@ -306,14 +403,12 @@ defineExpose({
  */
 watch(
   () => Object.values(props.steps).map(step => step.uuid).join(','),
-  () => {
-    path.value = []
-    select(undefined)
-  },
+  () => goTo([]),
 )
 
 // Re-laying out moves every node at once, so the view is fitted again rather
-// than left pointing at where the graph used to be.
+// than left pointing at where the graph used to be — and once more when the
+// frame has grown, if a step was selected (`levelFitOwed`).
 watch([() => props.direction, drawnPath], () => nextTick(fit))
 
 /**
@@ -340,6 +435,14 @@ watch(graph, () => updateNodeInternals(), { flush: 'post' })
     the graph out again from the definition. Saving the positions would mean a
     stored layout of a revision that cannot change and a reader who can never
     get the computed one back.
+
+    The wheel is the page's to scroll (#333): a canvas that ate every turn
+    left the page stranded under it, and at the zoom floor it did nothing at
+    all. `zoom-on-scroll` off hands the wheel back, `prevent-scrolling` off
+    stops the canvas from swallowing it. Zoom stays reachable — by the
+    buttons, by the pinch, and by Ctrl+wheel, which Vue Flow's own zoom
+    filter treats as the pinch, so `zoom-on-pinch` staying on is what keeps
+    that way open.
   -->
   <VueFlow
     :id="flowId"
@@ -352,6 +455,9 @@ watch(graph, () => updateNodeInternals(), { flush: 'post' })
     :elements-selectable="true"
     :only-render-visible-elements="false"
     :delete-key-code="null"
+    :zoom-on-scroll="false"
+    :zoom-on-pinch="true"
+    :prevent-scrolling="false"
     class="size-full"
     data-testid="workflow-graph"
     @pane-ready="onPaneReady"

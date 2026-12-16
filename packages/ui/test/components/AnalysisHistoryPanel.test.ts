@@ -613,7 +613,7 @@ describe('a step that mapped over a collection', () => {
  * what it is handed, and this proves it is handed the analysis's.
  */
 describe('the graph following a running invocation', () => {
-  /** The detail panel beside the canvas, which is where a selected step's jobs go. */
+  /** The details region of the graph view, which is where a selected step's jobs go. */
   function detail(panel: Awaited<ReturnType<typeof mountPanel>>) {
     return panel.find('[data-testid="graph-detail-panel"]')
   }

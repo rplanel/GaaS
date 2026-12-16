@@ -53,7 +53,7 @@ const queryCache = useQueryCache()
 
 /**
  * How the steps' parameters are gathered: on the workflow's graph, with the
- * selected step's parameters in the panel beside it (#91), or in the flat
+ * selected step's parameters in the step details (#91), or in the flat
  * list the form had before. Both edit one parameter model and submit through
  * one Run, so which is shown changes how the parameters are gathered and
  * never what is sent. The graph comes first: it says where a step sits in
@@ -621,8 +621,8 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
         The same steps on the graph (#91): the canvas that follows an
         analysis, handed the marks that would refuse this submission rather
         than a running analysis's (Q2', Q10), with the selected step's
-        parameters in the panel beside it — a slideover on small screens
-        (Q9).
+        parameters in the step details — under the graph below a 1024 px
+        container, beside it from that width (#333).
       -->
       <div v-if="parametersView === 'graph' && hasSteps" class="mb-3">
         <GalaxyWorkflowGraphView :steps="workflowSteps" :marks="graphMarks">

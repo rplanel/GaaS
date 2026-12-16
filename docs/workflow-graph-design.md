@@ -58,7 +58,7 @@ missing-tools check, `GET /api/workflows/{id}?version=N`,
 | Q6 | Layout is **left-to-right by default**; dragging is allowed; positions are **not persisted**. |
 | Q7 | Reuse `AnalysisHistoryPanel`'s existing **per-job block** rather than inventing a second one. |
 | Q8 | Vue Flow / dagre dependencies go in the **pnpm catalog**, not as loose ranges. |
-| Q9 | On small screens the panel becomes a **slideover**. |
+| Q9 | The details are no slideover: one labelled region of the page, beside the graph from a 1024 px container, under it below. **Superseded by #333** — see below. |
 | Q10 | Mark **only what would refuse the submission** — no decorative warnings. |
 | Q11 | The graph **refuses to draw** on a `revision_uuid` mismatch rather than drawing a stale shape. Built in #88 — see below. |
 | Q12 | Source of truth becomes the **stored definition** (export shape), *not* the live API, sequenced after Q13(a). Originally "drop it if it costs more than it solves"; **now required** — the live shape drops edges. Built in #88 — see below. |
@@ -248,8 +248,10 @@ The canvas is `GalaxyWorkflowGraph`, and it takes no `mode` — Q2' as written.
 It is handed `steps` exactly as `useGalaxyWorkflowDescription` answers them,
 so the screen that supplies them is the only thing that differs between
 following an invocation and starting one. `GalaxyWorkflowGraphView` is the
-canvas and the panel as a pair, with the panel beside it above the `lg`
-breakpoint and a `USlideover` below it (Q9), and a `#detail` slot so that
+canvas and the step details as a pair: the graph takes the whole width until
+a step is selected and the details then take their share — beside it from a
+1024 px container, under it below (#333, see the subsection below) — with a
+`#detail` slot so that
 #90's job block and #91's parameter form go in without a second canvas. It is
 mounted in `AnalysisHistoryPanel`, which already reads the revision the
 analysis ran.
@@ -456,6 +458,35 @@ own positions, rejected.
   `dummy` and `edgeObj`. A dagre bump can break it, and the ceilings are what
   would show it.
 
+#### The graph takes the whole width until a step is selected (#333)
+
+Until #333 the details were a fixed column beside the canvas at every width,
+empty until a step was selected — a column holding a hint the graph had
+already used the room for — and a `USlideover` below the `lg` breakpoint
+(Q9). #333 overturns Q9: there is no slideover. The graph takes the whole
+width until a step is selected, and the details then take their share —
+beside the graph from a 1024 px **container**, `@5xl` measured on the graph
+view's own box rather than the viewport, because on the analysis page the
+graph sits inside a dashboard panel whose width decides; under it below
+that, where the page scrolls. The details are one labelled region of the
+page with a close button of its own, mounted once whatever the width, so a
+screen may put a live job block in `#detail` without ever drawing it twice;
+the slot's props are unchanged.
+
+Selecting a step leaves the zoom unchanged. The frame's box answers the
+selection — narrower while the details sit beside it, shorter while they
+sit under it — and that resize is answered with a pan of the selected step
+into the room left, never a fit; every other resize of the frame is the
+reader's, and refits. A `detailsResizing` claim with a 400 ms lapse tells
+the two apart, read — and spent — where the resize is delivered, so a
+resize of the details arriving anywhere in the window is the claim's to
+answer. Leaving a level with a step selected — opening a subworkflow, a
+trail crumb, a revision arriving — clears the selection, so the frame gets
+its room back after the level has been fitted, and the level then owes a
+fit that the canvas takes the first time the pane learns its new size.
+Wheel scrolls the page; the zoom moves by Ctrl+wheel, a pinch, or the
+buttons.
+
 ### Q10 and a required dataset input nothing feeds (#105)
 
 #97 marks a tool step's dataset input when nothing will supply it, and did not
@@ -500,7 +531,8 @@ before. Both edit one parameter model and submit through one Run, so what is
 sent cannot depend on the view; a test submits the same choices from each
 and compares the bodies. A step's parameter panel is written once
 (`createReusableTemplate`) and rendered in the accordion or in the graph's
-`#detail` slot, which is a slideover below `lg` as in follow mode (Q9).
+`#detail` slot, which is the step details — beside the graph from a
+1024 px container, under it below (#333).
 
 The marks are `startMarks`, the Start form's counterpart of `stepMarks`. They
 mark a step **Cannot run** for exactly three things, all read from verdicts
