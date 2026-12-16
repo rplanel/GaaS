@@ -2,7 +2,7 @@
 import type { VueFlowStore } from '@vue-flow/core'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { StepMark } from '../../../utils/stepMarks'
-import type { GraphDirection, WorkflowGraphNodeData } from '../../../utils/workflowGraph'
+import type { GraphDirection, SelectionIdentity, WorkflowGraphNodeData } from '../../../utils/workflowGraph'
 import { computed, nextTick, ref, shallowRef, useId, watch } from '#imports'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
@@ -10,7 +10,7 @@ import { Handle, Panel, useVueFlow, VueFlow } from '@vue-flow/core'
 import { stepKind } from '../../../utils/stepKind'
 import { stepMarkSummary, UNMARKED_STEP } from '../../../utils/stepMarks'
 import { stepStateAccent, stepStateLook } from '../../../utils/stepStateLook'
-import { anchorAlong, animatedEdges, handleSides, stepsAtPath, subworkflowTrail, workflowGraph } from '../../../utils/workflowGraph'
+import { anchorAlong, animatedEdges, handleSides, resolveSelection, samePath, stepsAtPath, subworkflowTrail, workflowGraph } from '../../../utils/workflowGraph'
 import GraphConnection from './GraphConnection.vue'
 
 /**
@@ -30,26 +30,14 @@ import GraphConnection from './GraphConnection.vue'
  * component whichever screen supplies them.
  */
 
-export interface GraphSelection {
-  /** The step's key at the level it was selected on: its `order_index`. */
-  stepId: string
-  step: DescribedStep
-  /**
-   * The subworkflow steps drilled into, outermost first; empty for a step of
-   * the workflow itself.
-   *
-   * Only an empty path names a step anything outside the definition can be
-   * joined to: a job row's `step_id` is the *outer* step's order index, so a
-   * nested step has no row of its own and nothing to mark (#90).
-   */
-  path: string[]
-  /**
-   * Every step of the level this one was selected on, so that whatever
-   * renders the selection can name the steps feeding it without knowing how
-   * deep the canvas has been drilled.
-   */
-  level: Record<string, DescribedStep>
-}
+/**
+ * What identifies a selection, as the canvas emits it and as the view around
+ * it holds it. The type itself lives with the resolution it feeds
+ * (`SelectionIdentity`, in `utils/workflowGraph`) — this canvas owns none of
+ * the selection: it knows how one is made and drawn, and the view resolves
+ * what it names against the steps in hand (#322).
+ */
+export type GraphSelection = SelectionIdentity
 
 const props = withDefaults(defineProps<{
   /** The revision's steps, keyed by `order_index`, as the description endpoint answers them. */
@@ -63,6 +51,15 @@ const props = withDefaults(defineProps<{
    * node carries a run state at all.
    */
   marks?: Record<string, StepMark>
+  /**
+   * What is selected, as the view around the canvas holds it (#322): the
+   * canvas knows how a selection is made and drawn, and the view owns it.
+   * A press on a node names a step; a press on the pane, a level left, or a
+   * revision that forgets the reader's place names nothing. The canvas draws
+   * what this names and nothing else — mounted without it, a press is
+   * emitted and nothing is drawn as selected.
+   */
+  selection?: GraphSelection
 }>(), { direction: 'LR', marks: () => ({}) })
 
 const emit = defineEmits<{
@@ -80,7 +77,6 @@ const emit = defineEmits<{
  * cannot be looked up on Galaxy at all.
  */
 const path = ref<string[]>([])
-const selectedStepId = ref<string | undefined>(undefined)
 
 /**
  * A distinct Vue Flow store per instance.
@@ -115,6 +111,18 @@ const drawnPath = computed(() => trail.value.map(crumb => crumb.stepId))
 
 /** The steps of the level being drawn, or the workflow itself at the root. */
 const levelSteps = computed(() => stepsAtPath(props.steps, drawnPath.value) ?? {})
+
+/**
+ * The selection as the drawn level holds it, which is what the canvas draws:
+ * the ring, the pan and the fit a level owes follow only a selection made at
+ * the level now drawn, and only while the steps in hand still hold the step
+ * it names (#322). A level the reader has left, or one the canvas fell back
+ * out of, is not drawn as selected even while the steps still hold its step.
+ */
+const drawn = computed(() => {
+  const selection = resolveSelection(props.steps, props.selection)
+  return selection !== undefined && samePath(selection.path, drawnPath.value) ? selection : undefined
+})
 
 /**
  * The marks that apply to the level being drawn, which is none below the
@@ -298,10 +306,11 @@ watch(dimensions, (now, before) => {
  */
 function panSelectionIntoView() {
   const instance = flow.value
-  if (instance == null || selectedStepId.value == null) {
+  const selection = drawn.value
+  if (instance == null || selection === undefined) {
     return
   }
-  const node = instance.findNode(selectedStepId.value)
+  const node = instance.findNode(selection.stepId)
   if (node == null) {
     return
   }
@@ -335,21 +344,33 @@ function panSelectionIntoView() {
   instance.setViewport({ x, y, zoom: viewport.zoom }, { duration: 300 })
 }
 
+/**
+ * The selection last made here, as it was named to the view.
+ *
+ * The view may have let it go since — the steps stopped holding the step it
+ * named, or the level drawn moved away from it — and this canvas learns of
+ * neither until the prop arrives, which is the very render that delivers a
+ * revision. What the frame owes when the level changes is decided by whether
+ * a selection *was* drawn at the level being left, which the record answers:
+ * the prop is one render too late to ask (#322).
+ */
+const made = ref<GraphSelection | undefined>(undefined)
+
 function select(stepId: string | undefined) {
-  selectedStepId.value = stepId
-  const step = stepId === undefined ? undefined : levelSteps.value[stepId]
-  if (stepId === undefined || step === undefined) {
+  if (stepId === undefined || levelSteps.value[stepId] === undefined) {
     // No step selected is no connection selected either. Vue Flow keeps a
     // connection's selection for as long as an edge of its id is drawn, and
     // the ids are built from order indexes, which every level and every
     // revision of the same shape reuse — so the next graph's connection of
     // that id would come up named at rest (#135).
     removeSelectedEdges(getSelectedEdges.value)
+    made.value = undefined
     emit('select', undefined)
     return
   }
   levelFitOwed = false
-  emit('select', { stepId, step, path: [...drawnPath.value], level: levelSteps.value })
+  made.value = { stepId, path: [...drawnPath.value] }
+  emit('select', made.value)
 }
 
 /** Open a subworkflow node: draw that subworkflow's own graph. */
@@ -372,7 +393,16 @@ function open(stepId: string) {
  * after the level is fitted and owes it a fit at the new size.
  */
 function goTo(to: readonly string[]) {
-  if (selectedStepId.value !== undefined) {
+  // From `made`, not from the prop, and without asking the drawn path: the
+  // view clears the prop in the very render that delivers a revision, before
+  // the uuid watcher below has read it, and the drawn path has already been
+  // recomputed for the new steps by then — a level the revision drops no
+  // longer matches it (R8 of the review on !340). The level being left is
+  // the one the record was made on, which is what the record holds: it is
+  // set only by a press on the level drawn, and it lapses the moment the
+  // level moves away from it, so a record standing here is a selection drawn
+  // at the level being left (#322).
+  if (made.value !== undefined) {
     levelFitOwed = true
   }
   path.value = [...to]
@@ -386,6 +416,19 @@ defineExpose({
   openSubworkflow: open,
   /** Pan the selected step back into frame without touching the zoom. */
   panSelectionIntoView,
+  /**
+   * Every step of the level being drawn, as the steps in hand hold them:
+   * the level the canvas is drawing, for the view around it to read whatever
+   * is selected — the count above the graph counts it (#323), and the step
+   * keyboard selection walks it (#144).
+   */
+  drawnLevel: levelSteps,
+  /**
+   * The path of the level being drawn, for the view to hold a selection of
+   * it and only of it (#322): a selection the canvas fell back out of is
+   * not at the level drawn, and the view clears it like a close.
+   */
+  drawnPath,
 })
 
 /**
@@ -409,7 +452,41 @@ watch(
 // Re-laying out moves every node at once, so the view is fitted again rather
 // than left pointing at where the graph used to be — and once more when the
 // frame has grown, if a step was selected (`levelFitOwed`).
-watch([() => props.direction, drawnPath], () => nextTick(fit))
+watch([() => props.direction, drawnPath], (now, before) => {
+  // A level the canvas fell back out of — the trail no longer resolving while
+  // the path it holds stays — changes the level drawn without `goTo`, so the
+  // selection's going is this watcher's to notice: a selection drawn at the
+  // level just left owes the frame's next size the same fit a level left
+  // through `goTo` does. A change of direction re-lays the level out with
+  // the details still on it and leaves nothing for the frame to be owed.
+  if (!samePath(now[1], before[1]) && made.value !== undefined && samePath(made.value.path, before[1])) {
+    levelFitOwed = true
+    // The level the record was made on is being left, and the selection goes
+    // with it — the view clears the prop — so the record goes too: a level
+    // left once owes the frame once (R11 of the review on !340).
+    made.value = undefined
+  }
+  nextTick(fit)
+})
+
+/**
+ * The view letting the selection go without the canvas making it go.
+ *
+ * A close and a pane press clear the record as they emit, so the record is
+ * gone before the prop lands; a prop that lands empty while the record
+ * stands is the view's own going — the steps dropped the step the selection
+ * named, or the level fell away from it, and the drawn-path watcher above
+ * has already answered the fallback. The details are going with a level
+ * fitted at their size, so the frame's growth owes the fit, the same fit a
+ * level left through `goTo` is owed — and the record lapses, for a going
+ * accounted for must not be owed again (#322, R11 of the review on !340).
+ */
+watch(() => props.selection, (now) => {
+  if (now === undefined && made.value !== undefined && samePath(made.value.path, drawnPath.value)) {
+    made.value = undefined
+    levelFitOwed = true
+  }
+})
 
 /**
  * A new graph has Vue Flow measure every anchor again (#122).
@@ -525,7 +602,7 @@ watch(graph, () => updateNodeInternals(), { flush: 'post' })
       -->
       <div
         class="size-full rounded-[calc(var(--ui-radius)*2)] ring bg-default px-3 py-2 text-left border-s-4"
-        :class="selectedStepId === id ? 'ring-2 ring-primary' : 'ring-default'"
+        :class="drawn?.stepId === id ? 'ring-2 ring-primary' : 'ring-default'"
         :style="{ borderInlineStartColor: nodeStates[id]?.accent }"
         :data-testid="`workflow-node-${id}`"
         :data-state="nodeStates[id]?.state"

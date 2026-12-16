@@ -381,6 +381,67 @@ export function stepsAtPath(
   return level
 }
 
+/**
+ * What identifies a selection: the step's id at the level it was made on, and
+ * the subworkflow steps drilled into to reach that level. This is all the
+ * selection state there is (#322) — the step itself and the steps of its
+ * level are read from the current `steps` by `resolveSelection`, never
+ * carried along: a copy made at the press would outlive the revision it
+ * described, and the details beside the graph would go on describing it.
+ */
+export interface SelectionIdentity {
+  /** The step's key at the level it was selected on: its `order_index`. */
+  readonly stepId: string
+  /**
+   * The subworkflow steps drilled into, outermost first; empty for a step of
+   * the workflow itself.
+   *
+   * Only an empty path names a step anything outside the definition can be
+   * joined to: a job row's `step_id` is the *outer* step's order index, so a
+   * nested step has no row of its own and nothing to mark (#90).
+   */
+  readonly path: readonly string[]
+}
+
+/** Whether two drill-down paths name the same level. */
+export function samePath(one: readonly string[], other: readonly string[]): boolean {
+  return one.length === other.length && one.every((stepId, index) => other[index] === stepId)
+}
+
+/**
+ * The selection as the current steps hold it: the step and every step of its
+ * level as the steps in hand hold them, read again whenever they change, so
+ * a revision that arrives while a step is selected is described the moment
+ * it lands — and a step the new revision no longer declares selects nothing
+ * (#322).
+ */
+export interface ResolvedSelection extends SelectionIdentity {
+  /** The step, as the current steps hold it. */
+  readonly step: DescribedStep
+  /** Every step of the level the selection was made on, as the current steps hold them. */
+  readonly level: Record<string, DescribedStep>
+}
+
+/**
+ * The selection as the current steps hold it, or nothing once they no longer
+ * hold the step it names: a path that no longer resolves, or an id the level
+ * it names is without, is no selection at all.
+ */
+export function resolveSelection(
+  steps: Record<string, DescribedStep>,
+  selection: SelectionIdentity | undefined,
+): ResolvedSelection | undefined {
+  if (selection === undefined) {
+    return undefined
+  }
+  const level = stepsAtPath(steps, selection.path)
+  const step = level?.[selection.stepId]
+  if (level === undefined || step === undefined) {
+    return undefined
+  }
+  return { stepId: selection.stepId, path: selection.path, step, level }
+}
+
 /** One crumb of the trail into a subworkflow: the step walked into, and what it is called. */
 export interface SubworkflowCrumb {
   readonly stepId: string

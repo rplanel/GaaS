@@ -90,6 +90,11 @@ function flowOf(wrapper: { find: (selector: string) => { attributes: (name: stri
   return useVueFlow(wrapper.find('.vue-flow__node').attributes('aria-describedby')!.replace('vue-flow__node-desc-', ''))
 }
 
+/** The level the canvas hands the view around it, as the canvas is drawing it (#322). */
+function drawnLevelOf(wrapper: { findComponent: (component: unknown) => { vm: unknown } }) {
+  return (wrapper.findComponent(Graph).vm as { drawnLevel: Record<string, DescribedStep> }).drawnLevel
+}
+
 /**
  * Put a step far outside a stubbed frame, for the pan suite and the
  * frame-resize suite: the frame is 1000 × 600, and the step sits at
@@ -112,16 +117,40 @@ function putStepFarOutside(flow: Pick<VueFlowStore, 'dimensions' | 'findNode'>, 
 }
 
 /**
+ * The same steps by uuid — a nested step is none of the ones the canvas
+ * resets on, so nothing but the selection itself can notice — with one step
+ * gone from the subworkflow step 8 holds.
+ */
+function withoutNestedStep(steps: Record<string, DescribedStep>, stepId: string) {
+  const subworkflow = steps['8']!.subworkflow!
+  return {
+    ...steps,
+    8: {
+      ...steps['8']!,
+      subworkflow: { ...subworkflow, steps: Object.fromEntries(Object.entries(subworkflow.steps).filter(([one]) => one !== stepId)) },
+    },
+  }
+}
+
+/**
  * The canvas, hearing every selection it emits, `undefined` included: the
- * claims about what clears a selection are about that `undefined`.
+ * claims about what clears a selection are about that `undefined`. Each one
+ * is fed back as the view around the canvas holds it — the selection is the
+ * view's, and the ring a press draws is drawn from what the canvas is
+ * handed (#322).
  */
 async function mountListening(steps: Record<string, DescribedStep>, marks?: Record<string, StepMark>) {
   const selections: (GraphSelection | undefined)[] = []
+  const selection = ref<GraphSelection | undefined>(undefined)
   const wrapper = await mountSuspended(defineComponent({
     setup: () => () => h(UApp, () => h(Graph, {
       steps,
       marks,
-      onSelect: (selection: GraphSelection | undefined) => selections.push(selection),
+      selection: selection.value,
+      onSelect: (next: GraphSelection | undefined) => {
+        selections.push(next)
+        selection.value = next
+      },
     })),
   }), { attachTo: document.body })
   return { wrapper, selections }
@@ -246,7 +275,7 @@ describe('galaxyWorkflowGraph', () => {
     expect(wrapper.find('[data-testid="graph-dangling"]').exists()).toBe(false)
   })
 
-  it('emits the step a reader presses, with the level it was pressed on', async () => {
+  it('emits what identifies the step a reader presses: its id and the level it was pressed on', async () => {
     const steps = describedSteps(FIXTURES.ccqtlToday)
     const selections: unknown[] = []
     const wrapper = await mountSuspended(defineComponent({
@@ -261,10 +290,10 @@ describe('galaxyWorkflowGraph', () => {
     await nextTick()
 
     expect(selections).toHaveLength(1)
-    expect(selections[0]).toMatchObject({ stepId: '2', path: [] })
-    // The level comes with it, so whatever renders the selection can name the
-    // steps feeding it without knowing how deep the canvas has been drilled.
-    expect(Object.keys((selections[0] as { level: Record<string, unknown> }).level)).toEqual(Object.keys(steps))
+    expect(selections[0]).toEqual({ stepId: '2', path: [] })
+    // Nothing but what identifies it: the step itself and the steps of its
+    // level are read from the current `steps` by whatever renders the
+    // selection — a copy would outlive the revision it described (#322).
   })
 
   it('forgets a reader\'s place when a different revision arrives, and keeps it across a refetch', async () => {
@@ -416,11 +445,11 @@ describe('galaxyWorkflowGraph, on a subworkflow step', () => {
   it('emits the nested step it is inside, so nothing joins it to a job row', async () => {
     // A job row's `step_id` is the *outer* step's order index, so a nested
     // step has no row of its own. #90 reads the path to know that.
-    const selections: { stepId: string, path: string[] }[] = []
+    const selections: GraphSelection[] = []
     const wrapper = await mountSuspended(defineComponent({
       setup: () => () => h(UApp, () => h(Graph, {
         steps,
-        onSelect: (selection: { stepId: string, path: string[] } | undefined) => {
+        onSelect: (selection: GraphSelection | undefined) => {
           if (selection) {
             selections.push(selection)
           }
@@ -435,6 +464,22 @@ describe('galaxyWorkflowGraph, on a subworkflow step', () => {
     await nextTick()
 
     expect(selections.at(-1)).toMatchObject({ stepId: '1', path: ['8'] })
+  })
+})
+
+describe('galaxyWorkflowGraph, the level it is drawing, read from outside (#322)', () => {
+  it('hands the view around it the steps of the level it is drawing, whatever is selected', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountIn(Graph, { steps })
+    mounted = wrapper
+    expect(Object.keys(drawnLevelOf(wrapper))).toEqual(Object.keys(steps))
+
+    // Drilled in, with the drilling's clearing of the selection: the level
+    // is the subworkflow's, and nothing is selected to carry it — the state
+    // the count above the graph counts in (#323).
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(Object.keys(drawnLevelOf(wrapper))).toEqual(Object.keys(steps['8']!.subworkflow!.steps))
   })
 })
 
@@ -497,12 +542,31 @@ describe('galaxyWorkflowGraph, asking for its opening fit', () => {
  */
 describe('galaxyWorkflowGraph, panning a selected step into view (#333)', () => {
   /**
-   * The canvas with a selected step, its pane readied by hand. The step's
-   * box is stubbed far outside the frame by `putStep9FarOutside`; the
-   * `in frame` test moves it back in.
+   * The canvas with a selected step, its pane readied by hand. The selection
+   * is fed back as the view around the canvas holds it, since the canvas
+   * owns none of it any more (#322). The steps are made once, outside the
+   * render: the view re-renders when the selection comes back, and steps
+   * made anew each render would count as a revision — firing the re-layout
+   * fit of a change of level — while in the application the steps of one
+   * revision are one object. The step's box is stubbed far outside the frame
+   * by `putStepFarOutside`; the `in frame` test moves it back in.
    */
   async function mountWithSelectedStep() {
-    const wrapper = await mountIn(Graph, { steps: describedSteps(FIXTURES.subworkflowNested) })
+    const selection = ref<GraphSelection | undefined>(undefined)
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountSuspended(defineComponent({
+      setup: () => () => h(UApp, () => h(
+        'div',
+        { style: 'width: 1200px; height: 800px' },
+        [h(Graph, {
+          steps,
+          selection: selection.value,
+          onSelect: (next: GraphSelection | undefined) => {
+            selection.value = next
+          },
+        })],
+      )),
+    }))
     mounted = wrapper
     const flow = flowOf(wrapper)
     const setViewport = vi.spyOn(flow, 'setViewport').mockResolvedValue(true)
@@ -1239,7 +1303,7 @@ describe('galaxyWorkflowGraph, what a reader can and cannot do to a step (#332)'
 describe('galaxyWorkflowGraph, the selection inside a subworkflow (#332)', () => {
   const steps = describedSteps(FIXTURES.subworkflowNested)
 
-  it('emits the drawn level\'s steps with a nested step, not the workflow\'s', async () => {
+  it('names a nested selection by the level it was pressed on and its id there, and nothing more', async () => {
     const { wrapper, selections } = await mountListening(steps)
     mounted = wrapper
 
@@ -1248,7 +1312,7 @@ describe('galaxyWorkflowGraph, the selection inside a subworkflow (#332)', () =>
     await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
     await nextTick()
 
-    expect(Object.keys(selections.at(-1)!.level)).toEqual(Object.keys(steps['8']!.subworkflow!.steps))
+    expect(selections.at(-1)).toEqual({ stepId: '1', path: ['8'] })
   })
 
   it('opens a subworkflow from its node\'s button without selecting the node', async () => {
@@ -1282,6 +1346,35 @@ describe('galaxyWorkflowGraph, the selection inside a subworkflow (#332)', () =>
     expect(selections.at(-1)).toBeUndefined()
     // Step 1 of the workflow itself is another step, and is not drawn as selected.
     expect(ringed(wrapper, '1')).toBe(false)
+  })
+})
+
+describe('galaxyWorkflowGraph, a selection handed to it (#322)', () => {
+  it('draws no ring for a selection naming a level the canvas is not drawing', async () => {
+    // The canvas fell back out of the level a selection names, or a host
+    // hands one made elsewhere: the step the selection names still exists
+    // at the root, and the drawn level holds a node of the very same id.
+    // The ring follows the drawn level, never the id alone.
+    const wrapper = await mountIn(Graph, { steps: describedSteps(FIXTURES.subworkflowNested), selection: { stepId: '5', path: [] } })
+    mounted = wrapper
+
+    // A positive control first: at the level the selection names, the ring
+    // is drawn on the step it names.
+    expect(ringed(wrapper, '5')).toBe(true)
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-trail-8"]').exists(), 'the canvas drew the subworkflow').toBe(true)
+    expect(ringed(wrapper, '5'), 'the id the drawn level reuses is not the selection\'s').toBe(false)
+  })
+
+  it('draws no ring for a selection naming a step the drawn level does not hold', async () => {
+    const wrapper = await mountIn(Graph, { steps: describedSteps(FIXTURES.subworkflowNested), selection: { stepId: '99', path: [] } })
+    mounted = wrapper
+    await nextTick()
+
+    expect(wrapper.findAll('.vue-flow__node').some(node => node.classes().includes('ring-primary'))).toBe(false)
   })
 })
 
@@ -1320,6 +1413,157 @@ describe('galaxyWorkflowGraphView, its header (#332) and its details (#333)', ()
 
     expect(wrapper.find('[data-testid="workflow-node-9"]').classes()).not.toContain('ring-primary')
     expect(wrapper.find('[data-testid="graph-detail-panel"]').exists()).toBe(false)
+  })
+})
+
+describe('galaxyWorkflowGraphView, a selection read from the steps it is handed (#322)', () => {
+  it('describes the selected step as the revision in hand does, the moment it arrives', async () => {
+    const steps = describedSteps(FIXTURES.conditionalRepeatRuntime)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+
+    await wrapper.find('.vue-flow__node[data-id="1"]').trigger('click')
+    await nextTick()
+    const details = wrapper.find('[data-testid="graph-step-details"]')
+    expect(details.text()).toContain('2.0.5+galaxy1')
+    expect(details.text()).toContain('#0')
+
+    // Another revision of the same workflow: the same uuids, so the canvas
+    // keeps the reader's place, with step 1 running a tool of another
+    // version and fed by nothing. The details read the steps where they
+    // stand now, so the new description shows the moment it lands.
+    setSteps({ ...steps, 1: { ...steps['1']!, tool_version: '99.0-NEW', input_connections: {} } })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-step-details"]').text()).toContain('99.0-NEW')
+    expect(wrapper.find('[data-testid="graph-step-details"]').text()).not.toContain('2.0.5+galaxy1')
+    expect(wrapper.find('[data-testid="graph-step-details"]').text()).toContain('Nothing — this is where the workflow starts.')
+    // And the place is kept: the step is still drawn as the selected one.
+    expect(ringed(wrapper, '1')).toBe(true)
+  })
+
+  it('describes a selected nested step as the revision in hand does too', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    // Nested step 5 runs RNA STARSolo, fed by five steps of the subworkflow.
+    // Step 5 of the workflow itself is fed by nothing, so a list this long
+    // can only have been read off the level the selection was made on.
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-step-details"]').text()).toContain('#0 fastq PE collection · output')
+    expect(wrapper.find('[data-testid="graph-step-details"]').text()).toContain('#4 Barcode Size is same size of the Read · output')
+
+    const subworkflow = steps['8']!.subworkflow!
+    setSteps({
+      ...steps,
+      8: { ...steps['8']!, subworkflow: { ...subworkflow, steps: { ...subworkflow.steps, 5: { ...subworkflow.steps['5']!, tool_version: '99.0-NEW' } } } },
+    })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-step-details"]').text()).toContain('99.0-NEW')
+  })
+
+  it('selects nothing once the steps in hand no longer hold the selected step', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="workflow-node-5"]').classes()).toContain('ring-primary')
+
+    // The same steps by uuid — a nested step is none of the ones the canvas
+    // resets on, so nothing but the selection itself can notice — with the
+    // selected step gone from the subworkflow. Nothing is selected: the
+    // details close as a close does, and no step is drawn as selected.
+    setSteps(withoutNestedStep(steps, '5'))
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the step').toBe(false)
+    expect(wrapper.findAll('.vue-flow__node').some(node => node.classes().includes('ring-primary'))).toBe(false)
+  })
+
+  it('selects nothing once the drawn level is not the one the selection names', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists()).toBe(true)
+    expect(ringed(wrapper, '5')).toBe(true)
+
+    // The same steps by uuid, with the subworkflow step 8 embeds gone: the
+    // canvas falls back to the root while the path it holds stays, so the
+    // level drawn is no longer the one the selection was made on. Nothing
+    // is selected — the details close as a close does — and the root, now
+    // drawn, takes a press of its own.
+    setSteps({ ...steps, 8: { ...steps['8']!, subworkflow: null } })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details of a step of a level the canvas left').toBe(false)
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the root now drawn takes its own press').toBe(true)
+    expect(ringed(wrapper, '5')).toBe(true)
+
+    // The subworkflow back, the same uuids again: the canvas draws level 8
+    // once more, and the root step the selection named is not on it — the
+    // details go as a close does, and no node is drawn as selected.
+    setSteps(describedSteps(FIXTURES.subworkflowNested))
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the level').toBe(false)
+    })
+    expect(wrapper.findAll('.vue-flow__node').some(node => node.classes().includes('ring-primary'))).toBe(false)
+  })
+
+  it('clears what the steps no longer hold, and holds nothing for a later refetch to bring back', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists()).toBe(true)
+
+    // The same steps by uuid, nested step 5 gone: the details close as a
+    // close does, and the identifier goes with them — the layout with it,
+    // for the room the details took is held by nothing.
+    setSteps(withoutNestedStep(steps, '5'))
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the step').toBe(false)
+    expect(wrapper.find('[data-testid="graph-arrangement"]').classes(), 'the layout goes with the details')
+      .not
+      .toContain('@5xl:grid-cols-[minmax(0,1fr)_clamp(20rem,36cqw,30rem)]')
+
+    // The step back, the same uuids again: nothing was pressed since, so
+    // neither the details nor the ring come back — a revision that restores
+    // what was selected must not resurrect a selection the reader never
+    // made again.
+    setSteps(describedSteps(FIXTURES.subworkflowNested))
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details do not come back on their own').toBe(false)
+    expect(ringed(wrapper, '5'), 'nor does the ring').toBe(false)
+
+    // A press is what brings them back.
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists()).toBe(true)
+    expect(ringed(wrapper, '5')).toBe(true)
   })
 })
 
@@ -1450,8 +1694,11 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
   })
 
   /**
-   * The view with its pane readied and its fit and pan spied on, with the
-   * opening fit already behind it. `setSteps` hands it another revision.
+   * The view with its pane readied and its fit and pan spied on. What the
+   * readying answered with is cleared, but the fit it earns can still be
+   * pending — a test that must not read it waits for it to have had its
+   * say before it judges what was spent since. `setSteps` hands the view
+   * another revision.
    */
   async function mountWithFrame() {
     const steps = describedSteps(FIXTURES.subworkflowNested)
@@ -1466,30 +1713,32 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     return { wrapper, flow, fitView, setViewport, setSteps }
   }
 
-  /** Select step 9, stubbed far outside the frame by `putStepFarOutside`. */
-  async function selectFarStep(wrapper: { find: (selector: string) => { trigger: (event: string) => Promise<void> } }, flow: Pick<VueFlowStore, 'dimensions' | 'findNode'>) {
-    await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
-    await nextTick()
+  /**
+   * Select step 9, stubbed far outside the frame by `putStepFarOutside` —
+   * stubbed *before* the press, so the fit the size stub earns (#329) is
+   * waited out here rather than after the delivery, where a fit made in
+   * answer to the delivery would be indistinguishable from the one the stub
+   * earns and `a pan is never a fit` would pass on an answer that is both.
+   */
+  async function selectFarStep(wrapper: { find: (selector: string) => { trigger: (event: string) => Promise<void> } }, flow: Pick<VueFlowStore, 'dimensions' | 'findNode'>, fitView: { mockClear: () => void }) {
     putStepFarOutside(flow, '9')
+    await vi.waitFor(() => {
+      expect(fitView).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+    await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
     await nextTick()
   }
 
   it('pans the selected step into view when the details take room, without refitting', async () => {
     const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow)
-    // The size stub initializes the node, which the opening view answers
-    // with its own fit (#329), a tick deferred. Waited for and cleared
-    // here, so what the frame's resize is answered with can be read on
-    // its own.
-    await vi.waitFor(() => {
-      expect(fitView).toHaveBeenCalled()
-    })
-    fitView.mockClear()
-
+    await selectFarStep(wrapper, flow, fitView)
     // The details' arrival resizes the frame — that resize is the
     // selection's own: the zoom the reader chose survives it, and only the
     // step is panned into the room that is left, by the same translation
-    // the canvas's own pan test works out.
+    // the canvas's own pan test works out. The fit the stub earned was
+    // waited out before the press, so nothing here can stand for it: a fit
+    // now is the delivery's answer, which a pan must never be.
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
       expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
@@ -1508,7 +1757,7 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
 
   it('keeps the reader\'s viewport when the details are closed', async () => {
     const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow)
+    await selectFarStep(wrapper, flow, fitView)
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
       expect(setViewport).toHaveBeenCalled()
@@ -1532,7 +1781,7 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
 
   it('refits on a resize that arrives after another step was selected', async () => {
     const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow)
+    await selectFarStep(wrapper, flow, fitView)
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
       expect(setViewport).toHaveBeenCalled()
@@ -1555,7 +1804,7 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
 
   it('moves nothing on selecting another step with the details already open', async () => {
     const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow)
+    await selectFarStep(wrapper, flow, fitView)
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
       expect(setViewport).toHaveBeenCalled()
@@ -1708,6 +1957,237 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
   })
 
+  it('fits a revision that drops the selected step at the frame\'s settled size too', async () => {
+    // R2 of the review on !340: the view clears the selection the moment the
+    // steps stop holding it — before the canvas's uuid watcher has answered
+    // the revision — so the canvas never learns a selection was held and
+    // the fit the level is owed at the frame's settled size is never
+    // scheduled: the revision is fitted at 690 px and never again.
+    const { wrapper, flow, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    // Another revision, a shorter workflow: the step selected is not in it.
+    setSteps(Object.fromEntries(
+      Object.entries(describedSteps(FIXTURES.subworkflowNested)).filter(([stepId]) => stepId !== '9'),
+    ))
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the selection went with the revision').toBe(false)
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+  })
+
+  it('fits a revision that forgets the place of a selection made below the level it drops too', async () => {
+    // R8 of the review on !340: `goTo` compared the record with the drawn
+    // path — which the new revision has already recomputed by the time the
+    // uuid watcher answers it, so a level the revision drops no longer
+    // matched and the fit was never owed: the revision was fitted at 690 px
+    // and never again. The level being left is the one the record was made
+    // on, which is what the record holds.
+    const { wrapper, flow, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    // Another revision, new uuids, and the step drilled into embeds
+    // nothing: the place is forgotten, the canvas falls back to the root,
+    // and the details go with the revision.
+    setSteps(Object.fromEntries(
+      Object.entries(describedSteps(FIXTURES.subworkflowNested)).map(([stepId, step]) => [
+        stepId,
+        stepId === '8' ? { ...step, uuid: `other-${stepId}`, subworkflow: null } : { ...step, uuid: `other-${stepId}` },
+      ]),
+    ))
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the selection went with the revision').toBe(false)
+    })
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+  })
+
+  it('fits the level the canvas falls back to when the revision drops the one a selection was made on', async () => {
+    // R9 of the review on !340: the drawn-path watcher's owed fit — the
+    // half of the R2 fix that answers the fallback — was untested: a
+    // same-uuid revision that drops the subworkflow the drawn level sat in
+    // moves the level without `goTo`, and the fit the frame is owed at its
+    // settled size comes from this watcher alone.
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, flow, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    // The same steps by uuid, with the subworkflow step 8 embeds gone: the
+    // canvas falls back to the root and the details go with the level.
+    setSteps({ ...steps, 8: { ...steps['8']!, subworkflow: null } })
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the level').toBe(false)
+    })
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+  })
+
+  it('answers one window resize with one fit once the details went with a revision', async () => {
+    // R11 of the review on !340: the canvas's record of its last selection
+    // outlived the selection the view dropped — the steps no longer hold
+    // it — so the next level left owed a fit for a selection that was
+    // already gone, and one window resize was answered with two fits: the
+    // record's, then the view's own 150 ms later.
+    const { wrapper, flow, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    // The same steps by uuid, the selected step gone from the subworkflow:
+    // the details close as a close does, and the frame settles at its whole
+    // width — the going's own fit, spent here.
+    setSteps(withoutNestedStep(describedSteps(FIXTURES.subworkflowNested), '5'))
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the step').toBe(false)
+    })
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+
+    // The reader goes back out through the trail, then resizes the window:
+    // one resize, one fit — the view's own. A fit owed to a selection that
+    // was already gone would make it two.
+    await wrapper.find('[data-testid="graph-trail-root"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    await resizeFrame(wrapper, flow, { width: 1000, height: 700 })
+    expect(fits.filter(width => width === 1000), 'one fit for one window resize').toHaveLength(1)
+  })
+
+  it('lapses the record when the level it was made on falls away, so the level left later owes nothing', async () => {
+    // R12 of the review on !340: the drawn-path watcher's lapse of the
+    // record was untested — with the line gone, the record survives a
+    // fallback whose fit it already paid for, and matches the drawn path
+    // again the moment the revision that dropped the level comes back:
+    // the next level left through `goTo` owes a fit for a selection two
+    // revisions gone, and one window resize is answered with two fits.
+    const { wrapper, flow, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    const fits = recordFitWidths(flow)
+
+    // A same-uuid revision drops the subworkflow: the canvas falls back to
+    // the root, the details go, and the frame settles at its whole width —
+    // the fallback's own fit, spent here. The path the reader holds is
+    // still level 8's; only what is drawn fell back.
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    setSteps({ ...steps, 8: { ...steps['8']!, subworkflow: null } })
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the level').toBe(false)
+    })
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+    expect(fits.at(-1), `fits asked at ${fits.join(', ') || 'no'} px wide`).toBe(WHOLE_WIDTH.width)
+
+    // The original revision comes back with the same uuids: the level the
+    // reader was left on is drawn again, with nothing selected.
+    setSteps(describedSteps(FIXTURES.subworkflowNested))
+    await vi.waitFor(() => {
+      expect(wrapper.find('.vue-flow__node[data-id="5"]').exists(), 'the level is drawn again').toBe(true)
+    })
+
+    // The reader leaves through the root crumb, then resizes the window
+    // once: one fit — the view's own. A fit owed to a selection that went
+    // with the fallback would make it two.
+    await wrapper.find('[data-testid="graph-trail-root"]').trigger('click')
+    await nextTick()
+    await nextTick()
+    await resizeFrame(wrapper, flow, { width: 1000, height: 700 })
+    expect(fits.filter(width => width === 1000), 'one fit for one window resize').toHaveLength(1)
+  })
+
+  it.each([
+    { way: 'a change of direction', refetch: false },
+    { way: 'a refetch of the same revision', refetch: true },
+  ])('moves nothing on a close that follows $way with a selection held', async ({ refetch }) => {
+    // R10 of the review on !340: the drawn-path watcher also fires when the
+    // drawn path is re-derived unchanged — a change of direction re-lays
+    // the level out, a refetch hands the same revision back — and without
+    // the guard, a selection held through it made the canvas owe a fit,
+    // which the close's growth then spent: the zoom moved when a close must
+    // leave it alone (#333).
+    const { wrapper, flow, fitView, setViewport, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await selectFarStep(wrapper, flow, fitView)
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    await vi.waitFor(() => {
+      expect(setViewport).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+    setViewport.mockClear()
+
+    const fits = recordFitWidths(flow)
+    if (refetch) {
+      setSteps(describedSteps(FIXTURES.subworkflowNested))
+    }
+    else {
+      await wrapper.find('[data-testid="graph-direction"]').trigger('click')
+    }
+    await nextTick()
+    await nextTick()
+
+    // The level is re-laid out either way, and the fit it asks for is taken
+    // at the size the details leave it — the fit the change itself asked
+    // for, not the close's.
+    await vi.waitFor(() => {
+      expect(fits.length).toBeGreaterThan(0)
+    })
+    expect(fits.at(-1)).toBe(DETAILS_BESIDE.width)
+
+    await wrapper.find('[data-testid="graph-detail-close"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+    expect(fits.filter(width => width === WHOLE_WIDTH.width), 'a close moves nothing').toEqual([])
+  })
+
+  it('answers a close\'s growth with nothing even when the pane really changes size', async () => {
+    // R11 of the review on !340, the record's own clearing: a close clears
+    // the record as it emits, so the prop that lands empty answers nothing.
+    // With the record left standing, the empty prop would read as the
+    // view's own going and owe the growth a fit — moving the zoom a close
+    // must leave alone (#333).
+    const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await selectFarStep(wrapper, flow, fitView)
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    await vi.waitFor(() => {
+      expect(setViewport).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+    setViewport.mockClear()
+
+    await wrapper.find('[data-testid="graph-detail-close"]').trigger('click')
+    await nextTick()
+    await resizeFrame(wrapper, flow, WHOLE_WIDTH)
+    expect(fitView, 'a close moves nothing at the new size either').not.toHaveBeenCalled()
+  })
+
   it('owes a level no fit once a step of it is selected, so a resize the details claim is still panned', async () => {
     // A tall, narrow viewport, where a selection moves the frame not at all:
     // no resize is delivered for the first selection, for leaving the level
@@ -1763,18 +2243,65 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     // parameters form or a long job list costs: the resize is delivered
     // inside the claim's 400 ms, but past the 250 ms the old read earned it.
     const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow)
-    await vi.waitFor(() => {
-      expect(fitView).toHaveBeenCalled()
-    })
-    fitView.mockClear()
-
-    await new Promise(resolve => setTimeout(resolve, 300))
+    await selectFarStep(wrapper, flow, fitView)
+    // The delivery's place in the claim's window is the press's own clock:
+    // waiting for the #329 fit before the delivery let a slow one push the
+    // delivery past the claim's lapse — which a pipeline on main caught —
+    // and waiting for it after would let a fit made in answer to the
+    // delivery stand for it. `selectFarStep` waits the stub's fit out
+    // before the press, so nothing here sets a clock but the one the press
+    // left running: the delivery goes out 320 ms from the read, just after
+    // the press returned — 80 ms of margin before the claim's 400 ms lapse.
+    await new Promise(resolve => setTimeout(resolve, 320))
     deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
     await vi.waitFor(() => {
       expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
     })
     expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
+  })
+
+  it('moves nothing when the details go because the step they described is gone', async () => {
+    const { wrapper, flow, fitView, setViewport, setSteps } = await mountWithFrame()
+    await sizePane(flow, WHOLE_WIDTH)
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('.vue-flow__node[data-id="5"]').trigger('click')
+    await nextTick()
+    putStepFarOutside(flow, '5')
+    await nextTick()
+    await resizeFrame(wrapper, flow, DETAILS_BESIDE)
+    await vi.waitFor(() => {
+      expect(setViewport).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+    setViewport.mockClear()
+
+    // The same steps by uuid, the selected step gone from the subworkflow:
+    // the details close as a close does. The frame's growth that follows is
+    // that going's own — nothing is selected to pan, and a fit would move
+    // the reader somewhere they did not ask to go — delivered inside the
+    // claim the going put on it, which the panel's going is the proof of.
+    setSteps(withoutNestedStep(describedSteps(FIXTURES.subworkflowNested), '5'))
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="graph-detail-panel"]').exists(), 'the details went with the step').toBe(false)
+    })
+
+    // The re-laying out of the level fits the level the refetch itself
+    // drew — the fit a change of steps has always asked for (#332) — which
+    // is not the going's answer: waited out here, before the delivery, so
+    // what is spent after it is all the going's. Cleared once it has had
+    // its say: a clear after the delivery would erase the very fit the
+    // going must be shown not to earn.
+    await vi.waitFor(() => {
+      expect(fitView).toHaveBeenCalled()
+    })
+    fitView.mockClear()
+    setViewport.mockClear()
+
+    deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(fitView).not.toHaveBeenCalled()
+    expect(setViewport).not.toHaveBeenCalled()
   })
 })
 

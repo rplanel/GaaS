@@ -29,6 +29,7 @@ import {
 import { stepMarks } from '../../app/utils/stepMarks'
 import { toolDisplayName } from '../../app/utils/toolName'
 import {
+  resolveSelection,
   stepNodeLabel,
   stepsAtPath,
   subworkflowTrail,
@@ -980,6 +981,38 @@ describe('stepsAtPath', () => {
     // describes no longer has the step a reader had drilled into.
     expect(stepsAtPath(steps, ['9'])).toBeUndefined()
     expect(stepsAtPath(steps, ['nonesuch'])).toBeUndefined()
+  })
+})
+
+describe('resolveSelection', () => {
+  const steps = describedSteps(FIXTURES.subworkflowNested)
+
+  it('answers the step a selection names, with every step of its level', () => {
+    const selection = resolveSelection(steps, { stepId: '8', path: [] })
+    expect(selection?.step).toBe(steps['8'])
+    expect(Object.keys(selection?.level ?? {})).toEqual(Object.keys(steps))
+    expect(selection?.path).toEqual([])
+  })
+
+  it('reads a nested selection off the level its path names', () => {
+    const nested = steps['8']!.subworkflow!.steps
+    const selection = resolveSelection(steps, { stepId: '5', path: ['8'] })
+    expect(selection?.step).toBe(nested['5'])
+    expect(Object.keys(selection?.level ?? {})).toEqual(Object.keys(nested))
+    expect(selection?.path).toEqual(['8'])
+  })
+
+  it('answers nothing once the steps no longer hold the selected step', () => {
+    const gone = { ...steps, 8: { ...steps['8']!, subworkflow: null } }
+    expect(resolveSelection(gone, { stepId: '5', path: ['8'] })).toBeUndefined()
+  })
+
+  it('answers nothing for a step its level does not hold', () => {
+    expect(resolveSelection(steps, { stepId: '99', path: [] })).toBeUndefined()
+  })
+
+  it('answers nothing for no selection', () => {
+    expect(resolveSelection(steps, undefined)).toBeUndefined()
   })
 })
 
