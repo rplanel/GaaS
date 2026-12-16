@@ -5,6 +5,7 @@ import type { GraphDirection } from '../../../utils/workflowGraph'
 import type { GraphSelection } from './Graph.vue'
 import { computed, ref, useTemplateRef, watch } from '#imports'
 import { useDebounceFn, useResizeObserver, useTimeoutFn } from '@vueuse/core'
+import { resolveSelection, samePath } from '../../../utils/workflowGraph'
 
 /**
  * The canvas and the details of the step it is looking at (#89, #333).
@@ -35,6 +36,13 @@ const props = withDefaults(defineProps<{
 }>(), { marks: () => ({}) })
 
 const direction = ref<GraphDirection>('LR')
+
+/**
+ * What is selected, as the canvas names it: the level the selection was made
+ * on and the step's id there (#322). The step itself and the steps of its
+ * level are read from the current `steps` by `selected`, never kept here —
+ * a copy made at the press would outlive the revision it described.
+ */
 const selection = ref<GraphSelection | undefined>(undefined)
 
 const graph = useTemplateRef<{
@@ -42,7 +50,30 @@ const graph = useTemplateRef<{
   clearSelection: () => void
   openSubworkflow: (stepId: string) => void
   panSelectionIntoView: () => void
+  /** Every step of the level the canvas is drawing, whatever is selected (#322). */
+  drawnLevel: Record<string, DescribedStep>
+  /** The path of the level the canvas is drawing (#322). */
+  drawnPath: string[]
 } | null>('graph')
+
+/**
+ * The selection read from the current steps: the step and every step of its
+ * level as they are now, so a revision that arrives while a step is selected
+ * is described the moment it lands — and a step the revision no longer holds
+ * selects nothing, the details closing as a close does (#322).
+ *
+ * A selection is also only ever of the level the canvas is drawing: the
+ * canvas hands the path of that level back, and a selection whose path is
+ * not it — one the canvas fell back out of while the path it holds stayed —
+ * selects nothing, the details closing as a close does (#322). Before the
+ * canvas is mounted nothing is drawn and nothing can have been selected
+ * anyway, so the empty fallback answers only a selection that cannot yet
+ * exist.
+ */
+const selected = computed(() => {
+  const resolved = resolveSelection(props.steps, selection.value)
+  return resolved !== undefined && samePath(resolved.path, graph.value?.drawnPath ?? []) ? resolved : undefined
+})
 
 const frame = useTemplateRef<HTMLDivElement>('frame')
 
@@ -80,7 +111,13 @@ const detailsResizing = ref(false)
 const lapseDetailsResizing = useTimeoutFn(() => {
   detailsResizing.value = false
 }, 400, { immediate: false })
-watch(() => selection.value !== undefined, () => {
+watch(() => selected.value !== undefined, (now) => {
+  // A selection the steps no longer hold is no selection: the identifier
+  // goes with it, so nothing is left for a later refetch to bring the
+  // details back with (#322).
+  if (!now) {
+    selection.value = undefined
+  }
   detailsResizing.value = true
   lapseDetailsResizing.start()
 })
@@ -113,7 +150,7 @@ useResizeObserver(frame, () => {
   const claimed = detailsResizing.value
   detailsResizing.value = false
   answerFrameResize(claimed
-    ? selection.value !== undefined ? 'pan' : 'none'
+    ? selected.value !== undefined ? 'pan' : 'none'
     : 'fit')
 })
 
@@ -134,7 +171,7 @@ function openSubworkflow(stepId: string) {
           room only while a step is selected, so the reader needs to be told
           what selecting one buys.
         -->
-        <p v-if="!selection" class="text-xs text-dimmed">
+        <p v-if="!selected" class="text-xs text-dimmed">
           Select a step to see what it runs and what feeds it
         </p>
       </div>
@@ -202,6 +239,7 @@ function openSubworkflow(stepId: string) {
             :steps="steps"
             :marks="marks"
             :direction="direction"
+            :selection="selection"
             @select="next => selection = next"
           />
           <template #fallback>
@@ -220,7 +258,7 @@ function openSubworkflow(stepId: string) {
         whole width until then.
       -->
       <section
-        v-if="selection"
+        v-if="selected"
         aria-label="Step details"
         class="min-w-0 border border-default rounded-[calc(var(--ui-radius)*2)] p-4 @5xl:h-[clamp(22rem,65dvh,56rem)] @5xl:overflow-y-auto"
         data-testid="graph-detail-panel"
@@ -236,8 +274,8 @@ function openSubworkflow(stepId: string) {
             @click="graph?.clearSelection()"
           />
         </div>
-        <slot name="detail" :selection="selection" :open-subworkflow="openSubworkflow">
-          <GalaxyWorkflowGraphStepDetails :selection="selection" @open="openSubworkflow" />
+        <slot name="detail" :selection="selected" :open-subworkflow="openSubworkflow">
+          <GalaxyWorkflowGraphStepDetails :selection="selected" @open="openSubworkflow" />
         </slot>
       </section>
     </div>

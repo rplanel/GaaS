@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { GraphSelection } from './Graph.vue'
+import type { ResolvedSelection } from '../../../utils/workflowGraph'
 import { computed } from '#imports'
 import { stepKind } from '../../../utils/stepKind'
 import { toolDisplayName } from '../../../utils/toolName'
@@ -20,7 +20,7 @@ import { connectionsOf, edgeId, stepNodeLabel } from '../../../utils/workflowGra
  * drawn at canvas scale.
  */
 
-const props = defineProps<{ selection: GraphSelection | undefined }>()
+const props = defineProps<{ selection: ResolvedSelection | undefined }>()
 
 const emit = defineEmits<{ open: [stepId: string] }>()
 
