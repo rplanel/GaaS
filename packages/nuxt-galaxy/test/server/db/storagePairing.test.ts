@@ -482,15 +482,22 @@ describe('the explanation the suite raises on the broken pairing', () => {
   it('names the pairing, clears RLS, and gives the refresh that keeps the data', () => {
     const message = storagePairingMessage()
     expect(message).toMatch(/The database tests cannot work through this Supabase stack's Storage API/)
-    expect(message).toMatch(/predates the `storage\.allow_delete_query` flag/)
-    expect(message).toMatch(/a newer storage-api has migrated/)
+    expect(message).toMatch(/was last migrated by a newer storage-api than the one running/)
     expect(message).toMatch(/carries the storage\.objects delete guard/)
+    // R13 of !336's fourth review: the two faces have different culprits —
+    // predating the flag fails deletes, predating object versioning fails
+    // uploads while deletes go through — and the message names each, so a
+    // developer who saw the upload face is not sent looking for a CLI
+    // older than the flag.
+    expect(message).toMatch(/predates the `storage\.allow_delete_query` flag \(v1\.35\.0\)/)
+    expect(message).toMatch(/object versioning \(v1\.70\.0\)/)
     expect(message).toMatch(/there is no unique or exclusion constraint matching the ON CONFLICT specification/)
     expect(message).toMatch(/database error, code: 42P10/)
     expect(message).toMatch(/dropped the unique index on `\(bucket_id, name\)`/)
     expect(message).toMatch(/version pairing, not an RLS bug/)
     expect(message).toMatch(/Refresh the stack/)
     expect(message).toMatch(/If the pairing comes back/)
+    expect(message).toMatch(/predates what the volume needs — the flag, or object versioning/)
     expect(message).toMatch(/this checkout's own CLI/)
     expect(message).toMatch(/the way the workspace's dependency rules require/)
     expect(message).toMatch(/pnpm supabase:stop/)
@@ -507,7 +514,11 @@ describe('the explanation the suite raises on the broken pairing', () => {
     // paragraph changed on one side only fails here.
     const page = await readFile(new URL('../../../../../docs/content/1.get-started/3.supabase-setup.md', import.meta.url), 'utf8')
     expect(page).toContain(storagePairingMessage().split('\n\n').slice(0, 2).join('\n\n'))
-    expect(page).toContain('pnpm supabase:stop')
-    expect(page).toContain('pnpm supabase:start')
+    // R11 of !336's fourth review: each command on its own is not enough —
+    // the upgrade prose further down the page also names
+    // `pnpm supabase:start`, so a refresh block whose second command
+    // drifted (`pnpm supabase:restart`) still passed. The two commands
+    // must stand together, consecutive lines, as the block carries them.
+    expect(page).toContain('pnpm supabase:stop\npnpm supabase:start')
   })
 })

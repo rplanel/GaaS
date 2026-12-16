@@ -18,12 +18,13 @@ import { randomUUID } from 'node:crypto'
  *
  * The pairing has a second face once the volume has moved past object
  * versioning (storage-api v1.70.0): the versioning migration dropped the
- * unique index on `(bucket_id, name)`, so an older api's upsert — which
- * targets it — is refused with Postgres's own words, "there is no unique
+ * unique index on `(bucket_id, name)`, and an api predating versioning —
+ * one that sets the flag, even — upserts against it, so the volume
+ * refuses its uploads with Postgres's own words, "there is no unique
  * or exclusion constraint matching the ON CONFLICT specification". The
  * migrations run in order, so a volume migrated past versioning always
  * carries the guard: the same pairing, surfaced at upload instead of at
- * delete.
+ * delete — by an api that is past the flag, not predating it.
  *
  * The guard lives in the database volume (it arrives with the storage
  * schema once any recent storage-api has run against it), while the
@@ -151,33 +152,39 @@ export function isOldSchemaRejection(error: unknown): boolean {
 /**
  * What the suite raises when the probe finds the broken pairing. Names the
  * pairing, both faces its refusal can show — the guard's rejection of a
- * delete, the migrated schema's rejection of an upload — says it is not
- * RLS, and gives the refresh, the same commands the get-started guide's
- * "When the Storage API refuses to delete" section carries, which keeps
- * the db volume and its data. One message for both faces: the refresh
- * heals either, and whichever face the developer has just seen, its words
- * are in here. The refresh heals the pairing whenever the CLI that starts
- * the stack bundles a storage-api past what the volume needs — as this
- * workspace's catalog does — so the upgrade is the fallback for a stack a
- * CLI predating the flag started, and the message says what to check, not
- * a version threshold: CLIs from 2.80.0 on already bundle a storage-api
- * past the guard, and naming the catalog's version would misdiagnose them.
+ * delete, the migrated schema's rejection of an upload — and each face's
+ * own boundary, which differ: predating the flag fails deletes, predating
+ * object versioning fails uploads while deletes go through (R13 of !336's
+ * fourth review — one culprit does not fit both faces, so the message
+ * names each). Says it is not RLS, and gives the refresh, the same
+ * commands the get-started guide's "When the Storage API refuses to
+ * delete" section carries, which keeps the db volume and its data. One
+ * message for both faces: the refresh heals either, and whichever face
+ * the developer has just seen, its words are in here. The refresh heals
+ * the pairing whenever the CLI that starts the stack bundles a storage-api
+ * past what the volume needs — as this workspace's catalog does — so the
+ * upgrade is the fallback for a stack a CLI predating either boundary
+ * started, and the message says what to check, not a version threshold:
+ * naming a CLI version would misdiagnose a checkout whose lockfile
+ * resolved the range differently.
  */
 export function storagePairingMessage(): string {
   return [
     'The database tests cannot work through this Supabase stack\'s Storage API.',
     '',
-    'This stack pairs a storage-api that predates the `storage.allow_delete_query` flag',
-    'with a database volume that a newer storage-api has migrated. The volume',
-    'carries the storage.objects delete guard, which rejects every DELETE on the',
-    'storage tables unless the session sets the flag, and only a recent storage-api sets',
-    'it itself. And once the volume has moved past object versioning, the older api\'s',
-    'uploads are refused too, with Postgres\'s own words:',
+    'This stack pairs a storage-api older than its database volume: the volume\'s storage',
+    'schema was last migrated by a newer storage-api than the one running. The volume',
+    'carries the storage.objects delete guard. Which face the refusal takes depends on how',
+    'far behind the volume the running api is.',
+    'An api that predates the `storage.allow_delete_query` flag (v1.35.0) never sets it',
+    'itself, so every delete through the Storage API fails. An api past the flag but',
+    'predating object versioning (v1.70.0) sets it itself — its deletes go through — but',
+    'its uploads are refused, with Postgres\'s own words:',
     '`there is no unique or exclusion constraint matching the ON CONFLICT specification` —',
     'which an older api may report only as `database error, code: 42P10` — the versioning',
-    'migration dropped the unique index on `(bucket_id, name)` its upsert targets. This is',
-    'a version pairing, not an RLS bug: nothing is wrong with the policies or the code',
-    'under test.',
+    'migration dropped the unique index on `(bucket_id, name)` its upsert targets. Either',
+    'way, this is a version pairing, not an RLS bug: nothing is wrong with the policies',
+    'or the code under test.',
     '',
     'Refresh the stack — the database volume and its data are kept:',
     '',
@@ -185,8 +192,9 @@ export function storagePairingMessage(): string {
     '  pnpm supabase:start',
     '',
     'If the pairing comes back, the stack was last started by a CLI whose storage-api',
-    'predates the flag: start it with this checkout\'s own CLI (`pnpm supabase:start`), or',
-    'upgrade it the way the workspace\'s dependency rules require. The get-started guide\'s',
+    'predates what the volume needs — the flag, or object versioning. Start it with',
+    'this checkout\'s own CLI (`pnpm supabase:start`), or upgrade it',
+    'the way the workspace\'s dependency rules require. The get-started guide\'s',
     '"Supabase setup" page documents this under "When the Storage API refuses to delete".',
   ].join('\n')
 }
