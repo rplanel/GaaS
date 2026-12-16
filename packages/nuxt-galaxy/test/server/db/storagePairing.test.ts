@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import postgres from 'postgres'
 import { afterAll, describe, expect, it } from 'vitest'
 import { setupStoragePairing } from '../globalSetup'
-import { ANALYSIS_FILES_BUCKET, isStorageGuardRejection, pairingIsBroken, probeStorageApiDelete, shouldProbePairing, storageDeleteGuardPresent, storagePairingMessage } from './storagePairing'
+import { ANALYSIS_FILES_BUCKET, isOldSchemaRejection, isStorageGuardRejection, pairingIsBroken, probeStorageApiDelete, shouldProbePairing, storageDeleteGuardPresent, storagePairingMessage } from './storagePairing'
 import { createServiceRoleClient, DATABASE_URL, missingKeyError, resolveServiceKey } from './supabaseClients'
 
 /**
@@ -308,7 +308,7 @@ describe('the setup that carries the decisions out', () => {
     await expect(run).resolves.toBeUndefined()
   })
 
-  it('resolves when the probe\'s upload is refused: the guard is delete-only, so it is not the pairing', async () => {
+  it('resolves when the probe\'s upload is refused for another reason: only the migrated schema\'s refusal is the pairing', async () => {
     const fake = fakeConnection({ guardPresentFor: guarded })
     const run = setupStoragePairing({
       connect: () => fake.sql,
@@ -319,6 +319,26 @@ describe('the setup that carries the decisions out', () => {
       }),
     })
     await expect(run).resolves.toBeUndefined()
+  })
+
+  it('rejects with the pairing\'s explanation when the migrated volume refuses the probe\'s upload', async () => {
+    // R8 of !336's third review: with the catalog's CLI, every volume the
+    // stack starts is migrated past object versioning, so the January-2025
+    // pairing surfaces at upload — the old api's upsert targets the index
+    // the versioning migration dropped. The same explanation and refresh
+    // cover it. The error is the code-only form an api past the guard but
+    // predating versioning answers with, verified live against v1.41.8.
+    const fake = fakeConnection({ guardPresentFor: guarded })
+    const run = setupStoragePairing({
+      connect: () => fake.sql,
+      serviceKey,
+      buildClient: () => stubClient({
+        upload: async () => ({ data: null, error: new Error('database error, code: 42P10') }),
+        remove: async () => ({ data: null, error: null }),
+      }),
+    })
+    await expect(run).rejects.toThrowError(new Error(storagePairingMessage()))
+    expect(fake.ended).toBe(true)
   })
 
   it('resolves when the probe\'s delete goes through', async () => {
@@ -403,6 +423,23 @@ describe('a Storage-API delete the guard rejected', () => {
   })
 })
 
+describe('a Storage-API upload the migrated schema rejected', () => {
+  it('is recognised by what the rejection says', () => {
+    expect(isOldSchemaRejection({ message: 'there is no unique or exclusion constraint matching the ON CONFLICT specification' })).toBe(true)
+    expect(isOldSchemaRejection(new Error('database error, code: 42P10'))).toBe(true)
+  })
+
+  it('is not recognised from a failure that is not the schema', () => {
+    expect(isOldSchemaRejection({ message: 'Bucket not found' })).toBe(false)
+    expect(isOldSchemaRejection(new Error('new row violates row-level security policy for table objects'))).toBe(false)
+    expect(isOldSchemaRejection(new Error('database error, code: 23505'))).toBe(false)
+    expect(isOldSchemaRejection(new Error('fetch failed'))).toBe(false)
+    expect(isOldSchemaRejection({ message: 4 })).toBe(false)
+    expect(isOldSchemaRejection(null)).toBe(false)
+    expect(isOldSchemaRejection(undefined)).toBe(false)
+  })
+})
+
 describe('the decision to probe', () => {
   const cases: Array<[name: string, guardPresent: boolean, serviceKey: string | undefined, probes: boolean]> = [
     ['probes a guarded volume that has a service key', true, 'a service key', true],
@@ -417,16 +454,23 @@ describe('the decision to probe', () => {
 })
 
 describe('the decision on the probe\'s answer', () => {
-  // The two shapes the broken pairing's removal answers with, which
-  // `isStorageGuardRejection` matches; here they stand for any error
+  // The shapes the broken pairing's refusal answers with — the guard's two
+  // message shapes, and the migrated schema's text and its SQLSTATE-only
+  // form — which the classifiers match; here they stand for any error
   // carrying such a message.
   const guardShaped = { message: 'new row violates row-level security policy for table objects' }
+  const oldSchemaText = { message: 'there is no unique or exclusion constraint matching the ON CONFLICT specification' }
+  const oldSchemaCode = { message: 'database error, code: 42P10' }
 
   const cases: Array<[name: string, probe: StoragePairingProbe, broken: boolean]> = [
     ['does not name the pairing for a removal that went through', { ok: true }, false],
-    ['does not name the pairing for an upload failure, even a guard-shaped one: the guard is delete-only', { ok: false, phase: 'upload', error: guardShaped }, false],
+    ['does not name the pairing for an upload failure that is not the migrated schema\'s', { ok: false, phase: 'upload', error: { message: 'Bucket not found' } }, false],
+    ['does not name the pairing for a guard-shaped upload failure: the guard is delete-only', { ok: false, phase: 'upload', error: guardShaped }, false],
     ['names the pairing for a removal the guard rejected', { ok: false, phase: 'remove', error: guardShaped }, true],
     ['does not name the pairing for a removal refused for another reason', { ok: false, phase: 'remove', error: { message: 'Bucket not found' } }, false],
+    ['does not name the pairing for a removal carrying the migrated schema\'s message', { ok: false, phase: 'remove', error: oldSchemaText }, false],
+    ['names the pairing for an upload the migrated schema refused', { ok: false, phase: 'upload', error: oldSchemaText }, true],
+    ['names the pairing for an upload refusal the older api reports as a code alone', { ok: false, phase: 'upload', error: oldSchemaCode }, true],
   ]
 
   it.each(cases)('%s', (_name, probe, broken) => {
@@ -437,9 +481,13 @@ describe('the decision on the probe\'s answer', () => {
 describe('the explanation the suite raises on the broken pairing', () => {
   it('names the pairing, clears RLS, and gives the refresh that keeps the data', () => {
     const message = storagePairingMessage()
-    expect(message).toMatch(/The database tests cannot delete through this Supabase stack's Storage API/)
+    expect(message).toMatch(/The database tests cannot work through this Supabase stack's Storage API/)
     expect(message).toMatch(/predates the `storage\.allow_delete_query` flag/)
+    expect(message).toMatch(/a newer storage-api has migrated/)
     expect(message).toMatch(/carries the storage\.objects delete guard/)
+    expect(message).toMatch(/there is no unique or exclusion constraint matching the ON CONFLICT specification/)
+    expect(message).toMatch(/database error, code: 42P10/)
+    expect(message).toMatch(/dropped the unique index on `\(bucket_id, name\)`/)
     expect(message).toMatch(/version pairing, not an RLS bug/)
     expect(message).toMatch(/Refresh the stack/)
     expect(message).toMatch(/If the pairing comes back/)
