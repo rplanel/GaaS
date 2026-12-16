@@ -1,3 +1,4 @@
+import type { analysisInputsViewByIdQuery, analysisOutputsViewByIdQuery } from '#imports'
 import { UApp } from '#components'
 import { SUPABASE_ANALYSES_QUERY_KEYS, useToast } from '#imports'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
@@ -12,6 +13,39 @@ const analysisIdParam = ref('20')
 mockNuxtImport('useRoute', () => () => ({ params: { analysisId: analysisIdParam.value } }))
 mockNuxtImport('useSupabaseClient', () => () => ({} as never))
 mockNuxtImport('useSupabaseRealtime', () => () => {})
+
+/**
+ * The arguments of every `push` a `useRouter()` caller made, read by the R5
+ * test. The router itself stays live — Nuxt's own plugins call methods the
+ * page never does — so the page's router is the real one with `push` shadowed
+ * on top.
+ */
+const routerPushes = vi.hoisted(() => [] as string[][])
+mockNuxtImport('useRouter', original => () => Object.create(original(), {
+  push: {
+    value: (to: string) => {
+      routerPushes.push([to])
+      return Promise.resolve()
+    },
+  },
+}) as ReturnType<typeof original>)
+
+/** Set in a test, the page draws its header in the slideover branch a narrow screen gets (R4). */
+const narrowViewport = vi.hoisted(() => ({ on: false }))
+
+// The page imports the composable by path, not through Nuxt's auto-imports,
+// so the module itself is replaced; a computed keeps the test's choice
+// readable from the render.
+vi.mock('../../app/composables/useDefinedBreakpoints', async () => {
+  const { computed } = await import('vue')
+  return {
+    useDefinedBreakpoints: () => ({
+      isMobile: computed(() => false),
+      isSmallDesktopOrMobile: computed(() => narrowViewport.on),
+      isDesktop: computed(() => !narrowViewport.on),
+    }),
+  }
+})
 
 /** Set, the page's read fails with it; undefined, it answers. */
 let analysisReadFailure: Error | undefined
@@ -44,12 +78,70 @@ mockNuxtImport('analysisByIdWithOutputsAndWorkflowsQuery', () => ({ id }: { id: 
   },
 }))
 
+/**
+ * The query the history panel reads its analysis under, under its real key:
+ * the panel's alert and its Retry live on it. It fails and hangs with the
+ * page's read — both answer from the same database (#349, R1) — and answers
+ * a row a test can recognise.
+ */
+mockNuxtImport('analysisByIdWithDetailsQuery', () => ({ id }: { id: number }) => ({
+  key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(id),
+  query: async () => {
+    if (analysisReadFailure) {
+      throw analysisReadFailure
+    }
+    if (analysisReadPending) {
+      return new Promise<never>(() => {})
+    }
+    return {
+      id,
+      name: 'Integrons of E. coli',
+      state: 'running',
+      parameters: {},
+      workflow_revision: 3,
+      workflows: { id: 1, galaxy_id: 'galaxy-wf-1', revision: 3 },
+      jobs: [],
+      analysis_outputs: [],
+    }
+  },
+}))
+
+/** The panel's inputs and outputs lists, read under their real factories' keys and answered empty. */
+mockNuxtImport<typeof analysisInputsViewByIdQuery>('analysisInputsViewByIdQuery', original => options => ({
+  ...original(options),
+  query: async () => [],
+}))
+mockNuxtImport<typeof analysisOutputsViewByIdQuery>('analysisOutputsViewByIdQuery', original => options => ({
+  ...original(options),
+  query: async () => [],
+}))
+
+/** The revision's description plays no part here: a workflow of no steps, never asked of Galaxy. */
+mockNuxtImport('useGalaxyWorkflowDescription', () => () => ({
+  workflowSteps: ref({}),
+  isLoading: ref(false),
+  retry: () => {},
+  error: ref(undefined),
+}) as never)
+
 /** The page, without its panel and its results child, which run none of what is asserted here. */
 async function mountPage() {
   return mountSuspended({
     components: { UApp, AnalysisDetailPage },
     template: '<UApp><AnalysisDetailPage /></UApp>',
   }, { global: { stubs: { NuxtPage: true, AnalysisHistoryPanel: true } } })
+}
+
+/**
+ * The page with its real history panel, whose Retry a reader presses once
+ * both reads have failed (R1). The panel's lists and jobs stay out: they
+ * render nothing these tests read.
+ */
+async function mountPageWithPanel() {
+  return mountSuspended({
+    components: { UApp, AnalysisDetailPage },
+    template: '<UApp><AnalysisDetailPage /></UApp>',
+  }, { global: { stubs: { NuxtPage: true, GalaxyAnalysisIoDatasetsList: true, GalaxyAnalysisJobs: true } } })
 }
 
 /**
@@ -80,11 +172,13 @@ describe('the analysis page while its read is on its way, failed, or read', () =
   beforeEach(() => {
     analysisReadFailure = undefined
     analysisReadPending = false
+    routerPushes.length = 0
   })
 
   afterEach(() => {
     page?.unmount()
     page = undefined
+    narrowViewport.on = false
     // A toast is kept in app-wide state, so the next mount's `UApp` would show
     // this test's again.
     useToast().clear()
@@ -136,8 +230,71 @@ describe('the analysis page while its read is on its way, failed, or read', () =
       expect(buttonWithIcon(page!, CLOSE_ICON), 'the reader can leave while the read is on its way').toBeTruthy()
     })
     expect(page!.text()).not.toContain('Unnamed')
+    // The read is on its way, not failed: the failure wording is not claimed
+    // for it either (R2).
+    expect(page!.text()).not.toContain('The analysis could not be read')
     for (const [label, icon] of ACTIONS) {
       expect(buttonWithIcon(page!, icon), `no ${label} before the row is read`).toBeUndefined()
     }
+  })
+
+  // Both reads failed together — they answer from the same database — and the
+  // panel's alert offers the Retry: pressed, it reads the whole analysis
+  // again, so the panel drops its alert and the page's header and actions
+  // come back with it (#349, R1).
+  it('recovers the page with the panel when the panel\'s Retry is pressed', async () => {
+    analysisIdParam.value = '23'
+    analysisReadFailure = new Error('analysis 23 could not be read')
+    page = await mountPageWithPanel()
+
+    await vi.waitFor(() => {
+      expect(page!.find('[data-testid="analysis-read-error"]').exists()).toBe(true)
+    })
+    expect(page!.text()).toContain('The analysis could not be read')
+
+    analysisReadFailure = undefined
+    await page!.find('[data-testid="retry-analysis-read"]').trigger('click')
+
+    await vi.waitFor(() => {
+      expect(page!.text()).toContain('Integrons of E. coli')
+      expect(page!.find('[data-testid="analysis-read-error"]').exists()).toBe(false)
+    })
+    expect(page!.text()).not.toContain('The analysis could not be read')
+    for (const [label, icon] of ACTIONS) {
+      expect(buttonWithIcon(page!, icon), `the page offers ${label} again`).toBeTruthy()
+    }
+  })
+
+  // The way out is the close button, which the acceptance asks the reader to
+  // be able to use (R5): pressed, it returns to the analyses list.
+  it('leaves for the analyses list when the close button is pressed', async () => {
+    analysisIdParam.value = '24'
+    analysisReadFailure = new Error('analysis 24 could not be read')
+    page = await mountPage()
+
+    await vi.waitFor(() => expect(page!.text()).toContain('The analysis could not be read'))
+    await buttonWithIcon(page!, CLOSE_ICON)!.trigger('click')
+
+    expect(routerPushes).toEqual([['/analyses']])
+  })
+
+  // On a narrow screen the header is drawn in the slideover branch, which no
+  // desktop render reaches: its title says the same there (R4). The slideover
+  // portals to the body, so the assertions read the body.
+  it('says the same where a narrow screen draws the header', async () => {
+    narrowViewport.on = true
+    analysisIdParam.value = '25'
+    analysisReadFailure = new Error('analysis 25 could not be read')
+
+    page = await mountSuspended({
+      components: { UApp, AnalysisDetailPage },
+      template: '<UApp><AnalysisDetailPage /></UApp>',
+    }, {
+      global: { stubs: { NuxtPage: true, AnalysisHistoryPanel: true } },
+      attachTo: document.body,
+    })
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('The analysis could not be read'))
+    expect(document.body.textContent).not.toContain('Unnamed')
   })
 })

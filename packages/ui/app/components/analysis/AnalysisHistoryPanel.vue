@@ -27,7 +27,6 @@ const {
   isPending: pendingAnalysis,
   isLoading: readingAnalysis,
   error: analysisError,
-  refetch: refetchAnalysis,
 } = useQuery(() =>
   analysisByIdWithDetailsQuery({ id: props.analysisId, supabase }),
 )
@@ -43,6 +42,21 @@ const analysisReadTitle = computed(() => analysis.value === undefined
 const analysisReadDescription = computed(() => analysis.value === undefined
   ? analysisErrorMessage.value
   : `${analysisErrorMessage.value} — what is shown below may be out of date.`)
+
+const queryCache = useQueryCache()
+
+// The Retry the read alert offers is the reader's word to read the analysis
+// again — not one query of it (#349, R1). The page reads the analysis on its
+// own, and both reads answer from the same database, so they fail together,
+// and the alert's wording is the header's: invalidating the analysis's
+// `byId` key, as the page's realtime handler does, reads this panel's
+// analysis, the page's own and the results view's entry in one click, and
+// the header recovers with the panel. The realtime handlers above keep to
+// their own lists: there a second writer naming the analysis would read it
+// twice, since a fetch aborts and restarts one in flight.
+function retryReadingAnalysis() {
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(props.analysisId) }).catch(() => {})
+}
 
 // A realtime change is a write (`packages/ui/AGENTS.md`), so this panel reads
 // its own lists again whatever their age: `refresh` reads nothing inside the
@@ -223,7 +237,7 @@ const sortedOutputs = computed(() => {
           color="error"
           variant="outline"
           :loading="readingAnalysis"
-          @click="refetchAnalysis()"
+          @click="retryReadingAnalysis()"
         >
           Retry
         </UButton>
