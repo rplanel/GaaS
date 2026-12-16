@@ -31,22 +31,56 @@ import { randomUUID } from 'node:crypto'
 export const ANALYSIS_FILES_BUCKET = 'analysis_files'
 
 /**
- * Whether this db volume carries a delete guard on `storage.objects`: any
- * trigger that fires on DELETE of the table. Reading the catalogue rather
- * than attempting a delete keeps the probe free of statement- versus
- * row-level differences between guard versions. The connection may be a
- * plain one or a transaction's: the test for this query reads it inside
- * the transaction that raised the trigger it looks for.
+ * The relation the storage guard lives on, and the one the run's guard
+ * query asks about. A parameter to `storageDeleteGuardPresent` rather
+ * than a name the query hardcodes, so the query's test can prove it
+ * against tables it raises itself — whether `storage.objects` carries
+ * the guard belongs to the volume's history, whichever storage-api last
+ * ran against it, not to the code under test, and a hardcoded name would
+ * leave the query's negative case unreachable by any test.
  */
-export async function storageDeleteGuardPresent(sql: Sql | TransactionSql): Promise<boolean> {
+export const GUARDED_RELATION = 'storage.objects'
+
+/**
+ * Whether the given relation carries a delete guard: any trigger that is
+ * not internal and fires on DELETE of it. Reading the catalogue rather
+ * than attempting a delete keeps the probe free of statement- versus
+ * row-level differences between guard versions.
+ *
+ * Both conjuncts matter. A foreign key with ON DELETE CASCADE puts
+ * internal RI triggers (tgtype 9) on the referenced table — GaaS's own
+ * foreign keys from `galaxy.datasets` and `galaxy.uploaded_datasets` to
+ * `storage.objects` leave them there — and a table can carry a
+ * non-internal trigger that fires on everything but DELETE, such as the
+ * real volume's `update_objects_updated_at` (tgtype 19). Neither is a
+ * guard. The relation is a parameter — `GUARDED_RELATION` for the run,
+ * tables the test raises for its own test of this query. The connection
+ * may be a plain one or a transaction's: the test for this query reads
+ * it inside the transaction that raised the trigger it looks for.
+ */
+export async function storageDeleteGuardPresent(sql: Sql | TransactionSql, relation: string): Promise<boolean> {
   const [row] = await sql`
     select exists (
       select 1 from pg_trigger
-      where tgrelid = 'storage.objects'::regclass
+      where tgrelid = ${relation}::regclass
         and not tgisinternal
         and (tgtype & 8) <> 0
     ) as present`
   return row!.present
+}
+
+/**
+ * Whether the run probes the Storage API at all: the volume carries the
+ * guard, and a service key exists to send the probe with. A volume
+ * without the guard deletes fine on any storage-api, so the pairing
+ * cannot be broken there and a probe would say nothing; without a
+ * service key the probe cannot be sent, and the database tests fail with
+ * their own missing-key error when they need one. A type predicate, so
+ * the caller that goes on to probe hands the resolved key to
+ * `createServiceRoleClient` without an assertion.
+ */
+export function shouldProbePairing(guardPresent: boolean, serviceKey: string | undefined): serviceKey is string {
+  return guardPresent && serviceKey !== undefined
 }
 
 /**
@@ -74,10 +108,13 @@ export function isStorageGuardRejection(error: unknown): boolean {
  * What the suite raises when the probe finds the broken pairing. Names the
  * pairing, says it is not RLS, and gives the refresh — the same commands
  * the get-started guide's "When the Storage API refuses to delete" section
- * carries, which keeps the db volume and its data. The refresh recreates
- * the containers with the CLI's own bundled images, so a CLI old enough to
- * bundle a pre-guard storage-api would recreate the pairing, and the
- * message says to check the version first.
+ * carries, which keeps the db volume and its data. The refresh heals the
+ * pairing whenever the CLI that starts the stack bundles a storage-api
+ * that sets the flag — as this workspace's catalog does — so the upgrade
+ * is the fallback for a stack a CLI predating the flag started, and the
+ * message says what to check, not a version threshold: CLIs from 2.80.0
+ * on already bundle a storage-api past the guard, and naming the catalog's
+ * version would misdiagnose them.
  */
 export function storagePairingMessage(): string {
   return [
@@ -89,16 +126,15 @@ export function storagePairingMessage(): string {
     'storage-api sets it itself. This is a version pairing, not an RLS bug: nothing is wrong',
     'with the policies or the code under test.',
     '',
-    'If `pnpm supabase --version` is older than 2.122.1, upgrade the CLI first — an older',
-    'CLI recreates this pairing when it starts the stack.',
-    '',
-    'Then refresh the stack — the database volume and its data are kept:',
+    'Refresh the stack — the database volume and its data are kept:',
     '',
     '  pnpm supabase:stop',
     '  pnpm supabase:start',
     '',
-    'The get-started guide\'s "Supabase setup" page documents this under',
-    '"When the Storage API refuses to delete".',
+    'If the pairing comes back, the stack was last started by a CLI whose storage-api',
+    'predates the flag: start it with this checkout\'s own CLI (`pnpm supabase:start`), or',
+    'upgrade it the way the workspace\'s dependency rules require. The get-started guide\'s',
+    '"Supabase setup" page documents this under "When the Storage API refuses to delete".',
   ].join('\n')
 }
 
@@ -148,4 +184,19 @@ export async function probeStorageApiDelete(
       // its file, stay. Nothing else in the suite reads the probe path.
     })
   }
+}
+
+/**
+ * Whether the probe's answer names the broken pairing: a removal the
+ * guard rejected. The guard is a delete-only trigger on the storage
+ * tables, so only a `remove` failure can be its doing — an `upload`
+ * failure is something else (a missing bucket, keys the storage-api
+ * cannot read, a schema the old storage-api cannot write) and says
+ * nothing about the pairing. A `remove` failure that is not the guard's
+ * either — a missing bucket, a network error — is left to the tests too:
+ * `isStorageGuardRejection` only matches the two message shapes the
+ * broken pairing answers with.
+ */
+export function pairingIsBroken(probe: StoragePairingProbe): boolean {
+  return !probe.ok && probe.phase === 'remove' && isStorageGuardRejection(probe.error)
 }
