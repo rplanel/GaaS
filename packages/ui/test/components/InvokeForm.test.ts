@@ -90,6 +90,14 @@ interface AToolStep {
   parameter: string
   parameterLabel: string
   /**
+   * The help the tool declares for `parameter`, when a test traces it.
+   * Distinct per tool in the test that pins #352: steps whose tools share a
+   * parameter's name keep one widget between them — the details region keys
+   * its rows by `input.name` — and that widget has to show the selected
+   * step's help under the selected step's label, which is what #327 got wrong.
+   */
+  parameterHelp?: string
+  /**
    * A parameter this tool shares with another version of itself, under one
    * name and a label of its own. Two versions of one tool usually differ by
    * what a shared parameter *is* rather than by which parameters exist, and
@@ -131,15 +139,20 @@ const TOOL_B: AToolStep = {
  * The one parameter a tool offers. Deliberately not a `data` parameter:
  * the composable filters those out of `toolInputParameters`, so a panel
  * built from one would render nothing whether or not #83 is fixed.
+ *
+ * `help` is `''` unless the caller hands one: the test that traces the help
+ * passes its own, and every fixture that names none keeps rendering what it
+ * always has. The throwaway that verified #327 could not keep its edit
+ * precisely because this builder is shared by every fixture.
  */
-function anIntegerParameter(name: string, label: string): GalaxyIntegerToolParameter {
+function anIntegerParameter(name: string, label: string, help = ''): GalaxyIntegerToolParameter {
   return {
     model_class: 'IntegerToolParameter',
     type: 'integer',
     name,
     label,
     argument: null,
-    help: '',
+    help,
     refresh_on_change: false,
     optional: false,
     hidden: false,
@@ -204,7 +217,9 @@ function aDataParameter(name: string, label: string, optional: boolean): GalaxyD
 
 /** Every parameter a tool declares: its own, and any it shares with another version of itself. */
 function parametersOf(tool: AToolStep): GalaxyToolParameters[] {
-  const parameters: GalaxyToolParameters[] = [anIntegerParameter(tool.parameter, tool.parameterLabel)]
+  const parameters: GalaxyToolParameters[] = [
+    anIntegerParameter(tool.parameter, tool.parameterLabel, tool.parameterHelp),
+  ]
   if (tool.sharedParameter) {
     parameters.push(anIntegerParameter(tool.sharedParameter.name, tool.sharedParameter.label))
   }
@@ -2531,5 +2546,45 @@ describe('starting an analysis from the graph', () => {
     await nextTick()
 
     expect(requestsMade).toBe(0)
+  })
+
+  // #352: the details region keys its rows by `input.name`, so two steps
+  // whose tools share a parameter's name keep one widget between them. What
+  // the selected step's tool declares — label and help — has to follow the
+  // selection: #327's bug was the previous step's help left under the new
+  // step's label.
+  it('shows the selected step\'s label and help on a parameter both steps share (#327)', async () => {
+    const toolSharedA: AToolStep = {
+      id: 'toolshed.g2.bx.psu.edu/repos/iuc/shareda/shareda/1.0',
+      version: '1.0',
+      name: 'shareda',
+      description: 'Tool A shares',
+      parameter: 'shared',
+      parameterLabel: 'Shared of A',
+      parameterHelp: 'HELP Shared of A',
+    }
+    const toolSharedB: AToolStep = {
+      id: 'toolshed.g2.bx.psu.edu/repos/iuc/sharedb/sharedb/2.0',
+      version: '2.0',
+      name: 'sharedb',
+      description: 'Tool B shares',
+      parameter: 'shared',
+      parameterLabel: 'Shared of B',
+      parameterHelp: 'HELP Shared of B',
+    }
+    servedTools = [toolSharedA, toolSharedB]
+    workflowSteps = { 0: aToolStep(0, toolSharedA), 1: aToolStep(1, toolSharedB) }
+    const form = await mountGraph()
+
+    await selectNode(form, '0')
+    await vi.waitFor(() => {
+      expect(detail(form).text()).toContain('HELP Shared of A')
+    })
+
+    await selectNode(form, '1')
+    await vi.waitFor(() => {
+      expect(detail(form).text()).toContain('HELP Shared of B')
+    })
+    expect(detail(form).text()).not.toContain('Shared of A')
   })
 })
