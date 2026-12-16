@@ -1,5 +1,5 @@
 import type { analysisInputsViewByIdQuery, analysisOutputsViewByIdQuery } from '#imports'
-import { UApp } from '#components'
+import { UApp, UPageHeader } from '#components'
 import { SUPABASE_ANALYSES_QUERY_KEYS, useToast } from '#imports'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -166,6 +166,14 @@ const ACTIONS = [
 /** The icon that names the close button, the reader's way out of the page. */
 const CLOSE_ICON = 'lucide:x'
 
+/**
+ * The header's title element: the `UPageHeader`'s `h1` — not the navbar's,
+ * which Nuxt UI renders empty above it when no title is given.
+ */
+function headerTitleOf(mounted: Awaited<ReturnType<typeof mountPage>>) {
+  return mounted.findComponent(UPageHeader).find('h1')
+}
+
 describe('the analysis page while its read is on its way, failed, or read', () => {
   let page: Awaited<ReturnType<typeof mountPage>> | undefined
 
@@ -192,6 +200,10 @@ describe('the analysis page while its read is on its way, failed, or read', () =
     page = await mountPage()
 
     await vi.waitFor(() => expect(page!.text()).toContain('Integrons of E. coli'))
+    // The header's title element is where the name is read; the pending
+    // test's empty-title assertion is only meaningful because this reaches
+    // it.
+    expect(headerTitleOf(page!).text()).toBe('Integrons of E. coli')
 
     for (const [label, icon] of ACTIONS) {
       expect(buttonWithIcon(page!, icon), `the page offers ${label}`).toBeTruthy()
@@ -231,8 +243,11 @@ describe('the analysis page while its read is on its way, failed, or read', () =
     })
     expect(page!.text()).not.toContain('Unnamed')
     // The read is on its way, not failed: the failure wording is not claimed
-    // for it either (R2).
+    // for it either (R2). And the title itself holds nothing — the healthy
+    // test's title assertion is the control that this selector reaches the
+    // header at all.
     expect(page!.text()).not.toContain('The analysis could not be read')
+    expect(headerTitleOf(page!).text()).toBe('')
     for (const [label, icon] of ACTIONS) {
       expect(buttonWithIcon(page!, icon), `no ${label} before the row is read`).toBeUndefined()
     }

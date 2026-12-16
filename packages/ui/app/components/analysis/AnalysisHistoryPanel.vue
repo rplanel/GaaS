@@ -51,7 +51,7 @@ const queryCache = useQueryCache()
 // and the alert's wording is the header's: invalidating the analysis's
 // `byId` key, as the page's realtime handler does, reads this panel's
 // analysis, the page's own and the results view's entry in one click, and
-// the header recovers with the panel. The realtime handlers above keep to
+// the header recovers with the panel. The realtime handlers below keep to
 // their own lists: there a second writer naming the analysis would read it
 // twice, since a fetch aborts and restarts one in flight.
 function retryReadingAnalysis() {
