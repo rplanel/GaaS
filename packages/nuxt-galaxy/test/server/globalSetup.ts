@@ -19,7 +19,8 @@ const defaultConnect = (): Sql => postgres(DATABASE_URL, { max: 1, connect_timeo
  * What the run takes from the outside to carry the two decisions out, each
  * field defaulting to the real thing: the connection it opens and ends, the
  * service-key resolver, and the factory for the client the probe is sent
- * with. The vitest entry calls `setupStoragePairing()` bare; the wiring —
+ * with. The vitest entry calls the file's default export, which calls
+ * `setupStoragePairing()` bare (R12 of !336's third review); the wiring —
  * which feeds and acts on the two pure decisions — is tested by handing a
  * fake in for any of them (R4 of !336's second review).
  */
@@ -49,7 +50,7 @@ export interface StoragePairingDeps {
  * the guard, no service key, an upload that fails, a removal refused for
  * another reason — leaves the tests their own signal to fail or skip on.
  */
-export default async function setupStoragePairing(deps: StoragePairingDeps = {}): Promise<void> {
+export async function setupStoragePairing(deps: StoragePairingDeps = {}): Promise<void> {
   const connect = deps.connect ?? defaultConnect
   const serviceKey = deps.serviceKey ?? resolveServiceKey
   const buildClient = deps.buildClient ?? createServiceRoleClient
@@ -80,3 +81,14 @@ export default async function setupStoragePairing(deps: StoragePairingDeps = {})
     await sql.end({ timeout: 1 })
   }
 }
+
+/**
+ * The entry vitest loads and calls — with its own `TestProject`, not with
+ * `{}`. The wrapper takes no argument, so whatever vitest hands over is
+ * discarded and the real defaults hold: a vitest release that gave its
+ * project a member named like one of the dependencies would otherwise
+ * silently replace it, with no type error, since the config names this
+ * file by path (R12 of !336's third review). The wiring tests import
+ * `setupStoragePairing` by name instead.
+ */
+export default (): Promise<void> => setupStoragePairing()

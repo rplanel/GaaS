@@ -2,9 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Sql } from 'postgres'
 import type { Database } from '../../../src/runtime/types/database'
 import type { StoragePairingProbe } from './storagePairing'
+import { readFile } from 'node:fs/promises'
 import postgres from 'postgres'
 import { afterAll, describe, expect, it } from 'vitest'
-import setupStoragePairing from '../globalSetup'
+import { setupStoragePairing } from '../globalSetup'
 import { ANALYSIS_FILES_BUCKET, isStorageGuardRejection, pairingIsBroken, probeStorageApiDelete, shouldProbePairing, storageDeleteGuardPresent, storagePairingMessage } from './storagePairing'
 import { createServiceRoleClient, DATABASE_URL, missingKeyError, resolveServiceKey } from './supabaseClients'
 
@@ -91,6 +92,13 @@ function fakeConnection(options: {
   reachable?: boolean
   /** Whether the relation the guard query asks about carries the guard. */
   guardPresentFor: (relation: string) => boolean
+  /**
+   * Whether the transaction the probe's cleanup opens fails: the probe
+   * swallows it, so a stack whose guard refuses even the cleanup — a
+   * version whose flag name differs, say — still leaves the run going
+   * (R10 of !336's third review).
+   */
+  cleanupFails?: boolean
 }) {
   const askedRelations: string[] = []
   let ended = false
@@ -115,8 +123,12 @@ function fakeConnection(options: {
     },
     {
       // The transaction the probe's cleanup opens: its statements are
-      // answered and dropped.
+      // answered and dropped, or the transaction fails when the case says
+      // so, as a guard whose flag name differs refuses even the cleanup's
+      // DELETE — a statement trigger fires on zero rows too.
       begin: async (fn: (tx: unknown) => Promise<unknown>) => {
+        if (options.cleanupFails)
+          throw new Error('the cleanup transaction failed')
         await fn(() => Promise.resolve([]))
       },
       end: () => {
@@ -261,13 +273,17 @@ describe('the setup that carries the decisions out', () => {
 
   it('rejects with the pairing\'s explanation when the guarded volume refuses the probe\'s delete', async () => {
     const fake = fakeConnection({ guardPresentFor: guarded })
+    let builtWith: string | undefined
     const run = setupStoragePairing({
       connect: () => fake.sql,
       serviceKey,
-      buildClient: () => stubClient({
-        upload: async () => ({ data: {}, error: null }),
-        remove: async () => ({ data: null, error: new Error('new row violates row-level security policy for table objects') }),
-      }),
+      buildClient: (key) => {
+        builtWith = key
+        return stubClient({
+          upload: async () => ({ data: {}, error: null }),
+          remove: async () => ({ data: null, error: new Error('new row violates row-level security policy for table objects') }),
+        })
+      },
     })
     await expect(run).rejects.toThrowError(new Error(storagePairingMessage()))
     // The run asked the guard query about the relation the guard lives on,
@@ -275,6 +291,10 @@ describe('the setup that carries the decisions out', () => {
     // what a run pointed at a relation that never carries the guard flows
     // through, so reading the expectation from it would agree with the bug.
     expect(fake.askedRelations).toEqual(['storage.objects'])
+    // And the client is built with the key the resolver returned: anything
+    // else — a publishable key, an empty string — has its probe refused, and
+    // the pairing stays silent (R9 of !336's third review).
+    expect(builtWith).toBe('a service key')
     expect(fake.ended).toBe(true)
   })
 
@@ -312,6 +332,26 @@ describe('the setup that carries the decisions out', () => {
       }),
     })
     await expect(run).resolves.toBeUndefined()
+  })
+
+  it('resolves when the probe\'s own cleanup fails: a healthy stack must not fail the run', async () => {
+    // The cleanup's DELETE fires the statement-level guard even when the
+    // API has already removed the row — a trigger of its kind fires on
+    // zero rows — so a guard version whose flag name differs refuses the
+    // cleanup on a healthy stack too. The probe swallows that refusal;
+    // without it the run would fail on every server run, whatever the
+    // tests had to say (R10 of !336's third review).
+    const fake = fakeConnection({ guardPresentFor: guarded, cleanupFails: true })
+    const run = setupStoragePairing({
+      connect: () => fake.sql,
+      serviceKey,
+      buildClient: () => stubClient({
+        upload: async () => ({ data: {}, error: null }),
+        remove: async () => ({ data: null, error: null }),
+      }),
+    })
+    await expect(run).resolves.toBeUndefined()
+    expect(fake.ended).toBe(true)
   })
 
   it('resolves without building a client when no service key exists: the tests fail with their own error', async () => {
@@ -409,5 +449,17 @@ describe('the explanation the suite raises on the broken pairing', () => {
     expect(message).toMatch(/pnpm supabase:start/)
     expect(message).toMatch(/volume and its data are kept/)
     expect(message).toMatch(/When the Storage API refuses to delete/)
+  })
+
+  it('is quoted by the guide page it points at, with the refresh it names', async () => {
+    // #351: the entry's commands are the ones the suite's message points
+    // at, and the page quotes the explanation. The message names the
+    // page's section and the page quotes the message, and nothing else
+    // holds the two together — the test reads the page, so a command or a
+    // paragraph changed on one side only fails here.
+    const page = await readFile(new URL('../../../../../docs/content/1.get-started/3.supabase-setup.md', import.meta.url), 'utf8')
+    expect(page).toContain(storagePairingMessage().split('\n\n').slice(0, 2).join('\n\n'))
+    expect(page).toContain('pnpm supabase:stop')
+    expect(page).toContain('pnpm supabase:start')
   })
 })
