@@ -1762,19 +1762,40 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     // forbids. The delay here is the re-render a slow device, a heavy
     // parameters form or a long job list costs: the resize is delivered
     // inside the claim's 400 ms, but past the 250 ms the old read earned it.
+    //
+    // Delivered on fake timers, 390 ms after the press — 10 inside the
+    // 400 ms the claim lives. The steps before the delivery, the click's
+    // ticks and the fit wait, spend the wall clock and never the timers,
+    // so a loaded CI worker can no longer spend the claim's window the way
+    // it spent the fixed 300 ms sleep this test once had (the post-merge
+    // pipeline of !330, job 942002: the resize arrived past 400 ms, the
+    // claim was dead, the view answered with the fit). The waits in between
+    // still run, because `vi.waitFor` advances fake timers by its 50 ms
+    // interval on every poll. 390 ms is past the 250 ms the old
+    // read-in-the-answer earned the fit — had the claim been read there, it
+    // would have been read 150 ms later still, 540 ms after the press,
+    // where it has long lapsed — and a claim narrowed to 360 ms fails this
+    // pin again: the window stays guarded at both ends.
     const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow)
-    await vi.waitFor(() => {
-      expect(fitView).toHaveBeenCalled()
-    })
-    fitView.mockClear()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const pressedAt = Date.now()
+      await selectFarStep(wrapper, flow)
+      await vi.waitFor(() => {
+        expect(fitView).toHaveBeenCalled()
+      })
+      fitView.mockClear()
 
-    await new Promise(resolve => setTimeout(resolve, 300))
-    deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
-    await vi.waitFor(() => {
-      expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
-    })
-    expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
+      vi.advanceTimersByTime(Math.max(0, 390 - (Date.now() - pressedAt)))
+      deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+      await vi.waitFor(() => {
+        expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
+      })
+      expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })
 
