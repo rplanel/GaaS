@@ -2,7 +2,7 @@
 
 Research note, 2026-10-19. A read-only investigation for a later design session, so nothing here is decided.
 
-**A postscript of 2026-12-16 revises what the note's conclusions rest on:** Pasteur's Galaxy was upgraded to 26.1.2 on 2026-12-10. Read it, at the end of the note, before acting on anything that leans on the upgrade: section 1, section 3.4's case against I4, section 6, and questions 1 and 13 of section 7.
+**A postscript of 2026-12-16 revises what the note's conclusions rest on:** Pasteur's Galaxy was upgraded to 26.1.2 on 2026-12-10. Read it, at the end of the note, before acting on anything that leans on the upgrade: section 1, section 3.4's case against I4, section 4.3's case against W3, section 6, and questions 1 and 13 of section 7.
 
 Citation conventions:
 
@@ -68,7 +68,7 @@ ADR 0004 left the door open on purpose (`docs/adr/0004-versions-are-labels-gaas-
 | 12 | Monitoring records keep the invocation id and the stored workflow id, but not the instance, and they outlive both the analysis and the version | `db/schema/galaxy/analysisMonitoring.ts:36`, `:43`; `CONTEXT.md:113-115` | A snapshot of the instance on the monitoring record |
 | 13 | The admin workflows page finds the instance row from the runtime URL. The Galaxy page shows one instance, and the Galaxy workflows page reads "All workflows available on the galaxy instance" | `packages/ui/app/pages/admin/workflows.vue:71-76`, `:229-234`; `packages/ui/app/pages/galaxy/index.vue:23`; `packages/ui/app/pages/galaxy/workflows/index.vue:31` | Pages that name an instance |
 | 14 | The glossary says an analysis is "executed on the Galaxy instance", and a Galaxy release is "the release the Galaxy instance runs" | `CONTEXT.md:8`, `:39-41` | Glossary changes (section 3.6) |
-| 15 | (added by the postscript, 2026-12-16) The Galaxy event stream is one connection to the one Galaxy, held by nuxt-galaxy's server. It wakes the sync but never replaces it (ADR 0012) | `plugins/galaxyEvents.server.ts:50`; `docs/adr/0012-the-sync-wakes-on-galaxy-events-and-keeps-polling.md:18`, read at the current commit, not at `a0e911c71a` | A connection per instance |
+| 15 | (added by the postscript, 2026-12-16) The Galaxy event stream is one connection to the one Galaxy, held by nuxt-galaxy's server. It wakes the sync but never replaces it (ADR 0012) | `plugins/galaxyEvents.server.ts:50`; `docs/adr/0012-the-sync-wakes-on-galaxy-events-and-keeps-polling.md:18`, read at `7ca354db68`, not at `a0e911c71a` | A connection per instance |
 
 A leftover in passing: `playground/.env.example:27-30` carries a commented-out `GALAXY_URL_2`, `GALAXY_API_KEY_2` and `GALAXY_EMAIL_2` for usegalaxy.eu, but no code reads them.
 
@@ -131,7 +131,7 @@ The fixtures are `packages/ui/test/fixtures/galaxy-workflow/ccqtl-today/` (galax
 
 **The plain column is ruled out.** It would sit in `galaxy.instances`, and every signed-in user can read every row of that table:
 - the policy is `USING (true)` for `authenticated` (`db/schema/galaxy/instances.ts:19-23`);
-- the latest migration grants `SELECT` on every `galaxy` table to `anon` and `authenticated` (`migrations/20261019120528_api_role_grants/migration.sql:33-34`).
+- the latest migration grants `SELECT` on every `galaxy` table to `anon` and `authenticated` (`db/migrations/20261019120528_api_role_grants/migration.sql:33-34`).
 
 **Two places it could go instead:**
 - **Supabase Vault.** "anyone that has access to the view has access to decrypted secrets", and the key is "never stored in the database alongside the encrypted data" ([Supabase Vault](https://supabase.com/docs/guides/database/vault)).
@@ -139,13 +139,13 @@ The fixtures are `packages/ui/test/fixtures/galaxy-workflow/ccqtl-today/` (galax
   - The local config has `[db.vault]` commented out (`config.toml:56-57`).
   - **Unverified:** whether Vault is enabled on a self-hosted Supabase the way it is on Supabase's cloud.
 - **A separate `galaxy` table with row-level security and no policy**, like `sync_locks` (`db/schema/galaxy/syncLocks.ts:5-8`), read only by the server.
-  - The latest migration makes a new `galaxy` table service-role-only until a migration grants otherwise (`migration.sql:52-54`), so the safe default already holds.
+  - The latest migration makes a new `galaxy` table service-role-only until a migration grants otherwise (the same migration, `:52-54`), so the safe default already holds.
   - The key would then sit unencrypted in the database and in its backups.
 
 ### 3.3 Admin-only editing under GaaS's roles
 
 The pieces exist, and nothing connects them:
-- The role comes from the JWT's `user_role` claim and is checked by `galaxy_rbac.authorize()` (`migrations/20260206115702_rbac_seed_and_functions/migration.sql:93-120`).
+- The role comes from the JWT's `user_role` claim and is checked by `galaxy_rbac.authorize()` (`db/migrations/20260206115702_rbac_seed_and_functions/migration.sql:93-120`).
 - The `instances.*` permissions are in the enum (2.1).
 - Publishing a version is the existing pattern: the server writes through the administrator's own session, so a policy decides who may (`utils/grizzle/workflows.ts:417-437`, `db/schema/galaxy/workflows.ts:54-58`).
 - An instance would be two halves:
@@ -204,7 +204,7 @@ The one identifier that does not depend on the instance is the Workflow revision
 
 These are **proposals**, not glossary entries, and `CONTEXT.md` is not edited here.
 
-- **Instance** (proposed): *A Galaxy server an administrator has registered with GaaS. It has a name users read, a URL, and a service account GaaS acts as there. Every analysis runs on exactly one instance. Once an instance has analyses, it can be taken out of service but not deleted.* _Avoid_: Galaxy (alone, when one of several is meant), server, backend, endpoint. The word itself is not free: the glossary's *Repeat* uses *instance* for one bag of a repeated parameter group (`CONTEXT.md:143-144`), so accepting this term as written would leave the glossary with two meanings for one word. Q16 must rename one of the two, or qualify this one (as *Galaxy instance*).
+- **Instance** (proposed): *A Galaxy server an administrator has registered with GaaS. It has a name users read, a URL, and a service account GaaS acts as there. Every analysis runs on exactly one instance. Once an instance has analyses, it can be taken out of service but not deleted.* _Avoid_: Galaxy (alone, when one of several is meant), server, backend, endpoint. The word itself is not free: the glossary's *Repeat* uses *instance* for one bag of a repeated parameter group (`CONTEXT.md:103-105`), so accepting this term as written would leave the glossary with two meanings for one word. Q16 must rename one of the two, or qualify this one (as *Galaxy instance*).
 - **Service account** (proposed): *The Galaxy account GaaS acts as on one instance, for every user. Its API key is the instance's secret.* The code already says "service account" (`utils/grizzle/user.ts:13-14`, `utils/galaxyAccess.ts:4`), and ADR 0004 says "Galaxy service user". The glossary has neither. _Avoid_: service user, bot, admin user.
 - **Placement** (proposed, only if option W2 of 4.3 is chosen): *Where one version can run: one instance, and the stored workflow and revision that carry the version's definition there. A version has one placement per instance it can run on.* _Avoid_: copy (the glossary's *Publish* says "nothing is copied"), mirror, deployment, installation.
 - **Entries that would change wording:**
@@ -306,7 +306,7 @@ Whatever the choice, the version's state check (`utils/grizzle/versionState.ts:6
 - **A Tool Shed swap leaves the same trace.** The same lookup can substitute a tool from another Tool Shed with the same owner, repository and version: "A derivation of this tool installed from … will be used instead" (`modules.py:1540 @ release_22.05`).
 - **Stored parameters that no longer fit the tool installed are refused**: "Workflow step has upgrade messages", unless the request sends `allow_tool_state_corrections`, which GaaS does not (`modules.py:2226-2232 @ release_22.05`, `:3333-3339 @ release_26.1`).
 
-**GaaS's comments overstate one point.** They say `require_exact_tool_versions` refuses any tool at the wrong version at analysis start (`utils/grizzle/workflowTools.ts:84-91`, `:106-112`; `utils/grizzle/workflows.ts:103-112`; `docs/adr/0004-versions-are-labels-gaas-publishes-for-one-revision.md:28`). That holds for Tool Shed tools and not for built-ins. GaaS's own publish check is stricter than Galaxy: it compares the version Galaxy answers with (`workflowTools.ts:97`), so a built-in at the wrong version is caught at publish. But the check runs once on one instance, and an administrator can upgrade a built-in tool afterwards.
+**GaaS's comments overstate one point.** They say `require_exact_tool_versions` refuses any tool at the wrong version at analysis start (`utils/grizzle/workflowTools.ts:84-91`, `:106-112`; `utils/grizzle/workflows.ts:103-112`; `docs/adr/0004-versions-are-labels-gaas-publishes-for-one-revision.md:28`). That holds for Tool Shed tools and not for built-ins. GaaS's own publish check is stricter than Galaxy: it compares the version Galaxy answers with (`workflowTools.ts:97`), so a built-in at the wrong version is caught at publish. But the check reads one instance at a time — at publish, and again in the Start form before a start (5.4) — and an administrator can upgrade a built-in tool afterwards.
 
 **How a tool gets installed.**
 - Through the admin-only `POST /api/tool_shed_repositories` with the Tool Shed URL, name, owner and `changeset_revision` (`lib/galaxy/webapps/galaxy/api/tool_shed_repositories.py:112-114 @ release_22.05`, `:87-89 @ release_26.1`).
@@ -372,7 +372,7 @@ This follows directly from 3.4.
 
 GaaS already copes with several of these:
 - `completed`, `requires_materialization` and `cancelling` are in its state list (`packages/blendtype/src/types/invocation.ts:3-16`), and the sync polls on them (`tasks/galaxy/sync-analyses.ts:79`).
-- The 24.2 refusal is gated by release (`app/utils/unconnectedDatasetInputs.ts:295`, `:322-330`).
+- The 24.2 refusal is gated by release (`packages/nuxt-galaxy/src/runtime/app/utils/unconnectedDatasetInputs.ts:295`, `:322-330`).
 - Its own records show release-dependent wire shapes. A boolean parameter's value differs (`packages/blendtype/src/tools.ts:74-106`), and a required text parameter with no default answers `""` at 22.05 and `null` at 26.1 (`packages/blendtype/src/types/tool.ts:226-242`).
 
 The cost of several instances is that each of these becomes a decision made **per analysis**, on the release of the instance it runs on. The form's release reading has to name that instance (2.2, item 8).
@@ -466,7 +466,7 @@ So the crate records the invocation's *shape*, not its environment. GaaS's own r
 | **Galaxy release** | both | Yes. `GET /api/version` is open, and every job carries `galaxy_version` | Record `version_major` and `version_minor` on the analysis at invoke. Refuse a placement whose release changed since publish, or only show it | `lib/galaxy/managers/configuration.py:46-61 @ release_22.05`; 5.1 |
 | **The revision that ran** | over time | Yes. Read the invocation's `workflow_id`, then export that revision with `instance=true` and compare uuids. That export is exact only from 25.0 | Record the uuid that ran and compare it with the pinned one. On 22.05 the pin is ignored, so the check can only notice afterwards (#85) | `lib/galaxy/webapps/galaxy/api/workflows.py:807 @ release_22.05`; `:339 @ release_25.0` |
 | **The tool version that ran** | both | 24.0+: job show `tool_version`. 22.05: only the step message | Record it per job; flag a mismatch with the definition | 4.4, 5.1 |
-| **A built-in tool at another version** | both | Yes, from the tool lookup's answer | GaaS's own exact check, run at **invoke** on the chosen instance, not only at publish | `lib/galaxy/tool_util/toolbox/base.py:709 @ release_22.05` |
+| **A built-in tool at another version** | both | Yes, from the tool lookup's answer | GaaS's own exact check. The Start form already runs it before a start (5.4); what is missing is the same check on the start route, which checks no tool, and a cache that can notice an upgrade | `lib/galaxy/tool_util/toolbox/base.py:709 @ release_22.05` |
 | **Tool Shed changeset** (same version string, different repository revision) | both | Yes: `tool_shed_repository.changeset_revision` from `GET /api/tools/{id}` | Compare with the definition's per-step `changeset_revision`; record it | `lib/galaxy/tools/__init__.py:2322-2328 @ release_22.05` |
 | **A tool taken from another Tool Shed** | across | Only through the step message | Compare `tool_shed` in the tool lookup | `lib/galaxy/workflow/modules.py:1540 @ release_22.05` |
 | **The underlying software version** (`samtools --version` and the like) | both | Yes: `command_version` in job show, on both releases | Record it per job | 5.1 |
