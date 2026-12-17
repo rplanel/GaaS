@@ -193,7 +193,12 @@ function enterMotion(delay: number = 0) {
     <template #body>
       <USlideover v-if="isSmallDesktopOrMobile" v-model:open="isOpen">
         <template #content>
-          <UPage>
+          <!--
+            The slideover scrolls its `#body` slot only, and this page fills
+            `#content`: the page scrolls itself, or a history taller than the
+            window cannot be read to its end (#353).
+          -->
+          <UPage class="overflow-y-auto">
             <!--
               While a child page covers this content box below `lg` — the
               rerun page's panel, the only one that does (#345) — the header
