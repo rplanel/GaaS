@@ -88,6 +88,10 @@ _Avoid_: Orphan job, dropped job, invalid row
 One place a workflow takes a dataset from the user, declared as a `data_input` or `data_collection_input` step and named by the label its author gave it, or by its step index where there is none. An input is the place, not the dataset that fills it: an analysis supplies one dataset per input the workflow declares, except the optional ones. Galaxy counts a `parameter_input` step as an input too; GaaS does not, and calls it a **Workflow parameter**. Where an input must be told apart from one, the phrase is *dataset input*.
 _Avoid_: Parameter (a value a step takes, not a dataset), input step, data input
 
+**Workflow output**:
+One output of a step that the workflow's author declares as an output of the whole workflow, named by the label they gave it. Galaxy lists them per step in `workflow_outputs`; on a subworkflow step they are the only outputs the definition names. A workflow output is the declared output, not the dataset an analysis writes to it, as an Input is the place and not the dataset that fills it. A step's other outputs are intermediate.
+_Avoid_: Result (what a **Results view** displays), final output, marked output, output step
+
 **Dataset**:
 One of a user's files, in either of the two places the application keeps it: on their Datasets page, uploaded and offered to the inputs of any workflow they start, or in an analysis's Galaxy history, as the copy an input was given or as something the analysis produced. Starting an analysis copies rather than moves, so a dataset on the Datasets page outlives every analysis it feeds.
 _Avoid_: File, upload, HDA, history dataset (in anything a user reads)
