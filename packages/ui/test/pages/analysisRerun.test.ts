@@ -7,9 +7,9 @@ import {
   useRouter,
 } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { useQueryCache } from '@pinia/colada'
+import { useQuery, useQueryCache } from '@pinia/colada'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 
 /**
  * The page an analysis is started again from, on its real route (#345).
@@ -31,6 +31,23 @@ const workflowRow = { id: 1, name: 'A workflow', name_key: 'satelliteFinder', ve
 
 /** How many times each read ran since the last mount. */
 const reads = { analysis: 0, copy: 0, workflowRow: 0, datasets: 0, instance: 0, description: 0 }
+
+/** Whether the page's read of the analysis fails instead of answering (#326). */
+let analysisUnavailable = false
+
+/** How many times the history panel's stand-in read the analysis, under the analysis's own key. */
+let historyReads = 0
+
+/** What the page logged as a warning (#326, R5). */
+const { loggedWarnings } = vi.hoisted(() => ({ loggedWarnings: [] as Record<string, unknown>[] }))
+mockNuxtImport('log', () => ({
+  warn: (event: Record<string, unknown>) => {
+    loggedWarnings.push(event)
+  },
+  error: () => {},
+  info: () => {},
+  debug: () => {},
+}))
 
 /**
  * The analysis page's "below lg", which it reads from media queries that
@@ -57,6 +74,9 @@ mockNuxtImport('analysisByIdWithOutputsAndWorkflowsQuery', () => ({ id }: { id: 
   key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithOutputsAndWorkflows(id, true, true),
   query: async () => {
     reads.analysis += 1
+    if (analysisUnavailable) {
+      throw new Error('the analysis is unavailable')
+    }
     return { id: 7, name: 'First run', created_at: '2026-09-23T10:00:00Z', workflows: workflowRow, analysis_outputs: [] }
   },
 }))
@@ -119,7 +139,22 @@ mockNuxtImport<typeof galaxyHealthQuery>('galaxyHealthQuery', original => option
  */
 const HistoryPanelStub = defineComponent({
   name: 'HistoryPanelStub',
-  setup: () => () => h('button', { 'type': 'button', 'data-testid': 'history-control' }, 'Retry'),
+  setup() {
+    // The real panel reads the analysis under its own key, below the
+    // analysis's `byId` (#326, R1): a Retry that reads the analysis again
+    // reaches it, one that reads only the page's entry does not.
+    const { error } = useQuery({
+      key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithDetails(7),
+      query: async () => {
+        historyReads += 1
+        if (analysisUnavailable) {
+          throw new Error('the analysis is unavailable')
+        }
+        return { id: 7 }
+      },
+    })
+    return () => h('button', { 'type': 'button', 'data-testid': 'history-control', 'data-failed': String(Boolean(error.value)) }, 'Retry')
+  },
 })
 
 /**
@@ -181,6 +216,9 @@ beforeEach(async () => {
   for (const read of Object.keys(reads) as (keyof typeof reads)[]) {
     reads[read] = 0
   }
+  analysisUnavailable = false
+  historyReads = 0
+  loggedWarnings.length = 0
   await forgetCachedAnswers()
 })
 
@@ -247,5 +285,80 @@ describe('the page an analysis is started again from', () => {
     // The leading button in the panel's navbar is its close button.
     document.querySelector<HTMLButtonElement>('[id$="workflow-run-panel"] button')!.click()
     await vi.waitFor(() => expect(useRouter().currentRoute.value.path).toBe('/analyses'))
+  })
+
+  // #326. The page learns which workflow to start from the analysis, so a
+  // failed read left it with no form and, below lg, nothing else either:
+  // the analysis page renders only this page while the Start form is open.
+  it.each([800, 1280])('says the analysis could not be read at %i px, and opens the Start form on retry', async (width) => {
+    await viewportIs(width)
+    analysisUnavailable = true
+    await mountRoute('/analyses/7/rerun')
+
+    const alert = await vi.waitFor(() => {
+      const found = document.querySelector('[data-testid="rerun-analysis-error"]')
+      expect(found, 'the failure is on screen').not.toBeNull()
+      return found!
+    })
+    expect(alert.getAttribute('role')).toBe('alert')
+    expect(alert.textContent).toContain('could not be read')
+    expect(startForms(), 'no Start form without the workflow').toHaveLength(0)
+    expect(loggedWarnings).toContainEqual(expect.objectContaining({ action: 'analysis:rerun_read_failed', analysisId: 7 }))
+
+    analysisUnavailable = false
+    document.querySelector<HTMLButtonElement>('[data-testid="retry-rerun-analysis"]')!.click()
+    await vi.waitFor(() => expect(startForms(), 'the Start form opened').toHaveLength(1))
+    expect(document.querySelector('[data-testid="rerun-analysis-error"]')).toBeNull()
+  })
+
+  it('leaves for the analyses list from a failed read, by the panel\'s close button', async () => {
+    await viewportIs(800)
+    analysisUnavailable = true
+    await mountRoute('/analyses/7/rerun')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="rerun-analysis-error"]')).not.toBeNull())
+
+    document.querySelector<HTMLButtonElement>('[id$="workflow-run-panel"] button')!.click()
+    await vi.waitFor(() => expect(useRouter().currentRoute.value.path).toBe('/analyses'))
+  })
+
+  // #326, R1. The page, the history beside it and the run panel failed on
+  // one read of one database; the Retry reads the analysis again for all of
+  // them, as the history panel's own Retry does (#349, R1).
+  it('reads the history beside the form again when the run panel\'s Retry is pressed', async () => {
+    await viewportIs(1280)
+    analysisUnavailable = true
+    await mountRoute('/analyses/7/rerun')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="rerun-analysis-error"]')).not.toBeNull())
+    await vi.waitFor(() => expect(historyControl()?.getAttribute('data-failed'), 'the history failed too').toBe('true'))
+    const readsBeforeRetry = historyReads
+
+    analysisUnavailable = false
+    document.querySelector<HTMLButtonElement>('[data-testid="retry-rerun-analysis"]')!.click()
+    await vi.waitFor(() => expect(startForms(), 'the Start form opened').toHaveLength(1))
+    await vi.waitFor(() => expect(historyControl()?.getAttribute('data-failed'), 'the history recovered with it').toBe('false'))
+    expect(historyReads).toBeGreaterThan(readsBeforeRetry)
+  })
+
+  // #326, R2. The analysis page reads every entry under the analysis's key
+  // again on each realtime change. A read that fails then keeps the analysis
+  // already read beside its error: the form, and what the reader typed in
+  // it, stay, and nothing is said.
+  it('keeps the form and what the reader typed when a later read of the analysis fails', async () => {
+    await viewportIs(800)
+    await mountRerunRoute()
+    const name = document.querySelector<HTMLInputElement>('input[name="name"]')!
+    name.value = 'My own name'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+
+    analysisUnavailable = true
+    await queryCache!.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(7) }).catch(() => {})
+    await vi.waitFor(() => {
+      expect(queryCache!.getEntries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithOutputsAndWorkflows(7, true, true) })[0]?.state.value.error, 'the read failed').toBeTruthy()
+    })
+    await nextTick()
+
+    expect(startForms(), 'the form stays').toHaveLength(1)
+    expect(document.querySelector<HTMLInputElement>('input[name="name"]')!.value).toBe('My own name')
+    expect(document.querySelector('[data-testid="rerun-analysis-error"]')).toBeNull()
   })
 })

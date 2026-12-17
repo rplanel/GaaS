@@ -68,9 +68,25 @@ const parametersView = ref<'graph' | 'list'>('graph')
  */
 const [DefineStepParameters, StepParameters] = createReusableTemplate<{ stepId: string }>()
 
-const { data: dbWorkflow } = useQuery(() => workflowByIdQuery({ id: toValue(workflowId), supabase }))
+// Without its row the form knows neither the workflow's Galaxy id nor the
+// revision, so the description below is never asked for (#326): a failed
+// read is a workflow that could not be read, said and refused as one.
+const {
+  data: dbWorkflow,
+  error: workflowRowError,
+  isLoading: readingWorkflowRow,
+  refetch: refetchWorkflowRow,
+} = useQuery(() => workflowByIdQuery({ id: toValue(workflowId), supabase }))
 
-const { data: dbAnalysis } = useQuery(() => {
+// A copy whose analysis could not be read would be a fresh start in
+// disguise (#326): the workflow's saved parameters and no name. Its failure
+// is said, and refuses the start, until a retry reads it.
+const {
+  data: dbAnalysis,
+  error: copiedAnalysisError,
+  isLoading: readingCopiedAnalysis,
+  refetch: refetchCopiedAnalysis,
+} = useQuery(() => {
   const analysisIdVal = toValue(analysisId)
   return {
     ...analysisByIdWithJobsQuery({ id: analysisIdVal!, supabase }),
@@ -78,7 +94,25 @@ const { data: dbAnalysis } = useQuery(() => {
   }
 })
 
-const { data: datasets } = useQuery(() => analysesOutputsViewQuery({ supabase }))
+// A list that could not be read is said beside the pickers (#326), and
+// refuses nothing: an empty required input is refused by the schema, and a
+// workflow with no dataset inputs never needs the list.
+const {
+  data: datasets,
+  error: datasetsError,
+  isLoading: readingDatasets,
+  refetch: refetchDatasets,
+} = useQuery(() => analysesOutputsViewQuery({ supabase }))
+
+watch(datasetsError, (failure) => {
+  if (failure) {
+    log.warn({
+      action: 'datasets:list_failed',
+      tag: 'InvokeForm',
+      error: String(failure),
+    })
+  }
+})
 
 const workflowGalaxyId = computed(() => {
   const dbWorkflowVal = toValue(dbWorkflow)
@@ -111,6 +145,56 @@ const {
   error: describeError,
 } = useGalaxyWorkflowDescription(workflowGalaxyId, workflowRevision)
 
+/**
+ * A read that failed with nothing in hand, and so left the form without
+ * what it reads: once read, a refetch that fails keeps the earlier answer
+ * beside its error, and the form still has what it needs. The analysis page
+ * invalidates the copy's entry on every realtime change while the analysis
+ * runs, so that is not a rare case (#326 review).
+ */
+function unreadFailure<T>(error: Ref<Error | null>, data: Ref<T | undefined>) {
+  return computed(() => toValue(data) === undefined ? toValue(error) : null)
+}
+
+const workflowRowUnread = unreadFailure(workflowRowError, dbWorkflow)
+const copiedAnalysisUnread = unreadFailure(copiedAnalysisError, dbAnalysis)
+const datasetsUnread = unreadFailure(datasetsError, datasets)
+
+/**
+ * Whether this form copies an analysis it does not hold yet, on its way or
+ * failed. Until it arrives the form holds no name and the workflow's saved
+ * values, so a start sent then would be a fresh one, not the copy (#326).
+ */
+const copyNotRead = computed(() => toValue(analysisId) !== undefined && toValue(dbAnalysis) === undefined)
+
+/**
+ * Why the workflow could not be read, if it could not: its row first, since
+ * without the row there is no description to ask for.
+ */
+const workflowReadError = computed(() => toValue(workflowRowUnread) ?? toValue(describeError))
+
+/** The one retry the alert offers: the read that failed, which brings the description after it. */
+function retryWorkflowRead() {
+  if (toValue(workflowRowUnread)) {
+    refetchWorkflowRow().catch(() => {})
+    return
+  }
+  retryDescription()
+}
+
+// The description logs its own failure; the row's is this form's to trace
+// (LOGGING-SPEC §3).
+watch(workflowRowError, (failure) => {
+  if (failure) {
+    log.warn({
+      action: 'workflow:row_failed',
+      tag: 'InvokeForm',
+      workflowId: toValue(workflowId),
+      error: String(failure),
+    })
+  }
+})
+
 // The Galaxy this form submits to, for the release it runs (#105). Until it
 // answers, and if it never does, nothing is refused on the release's account.
 const { data: galaxyInstance, error: galaxyInstanceError } = useQuery(() => galaxyInstanceQuery({ requestFetch }))
@@ -123,6 +207,17 @@ watch(galaxyInstanceError, (failure) => {
     log.warn({
       action: 'galaxy:instance_failed',
       tag: 'InvokeForm',
+      error: String(failure),
+    })
+  }
+})
+
+watch(copiedAnalysisError, (failure) => {
+  if (failure) {
+    log.warn({
+      action: 'analysis:copy_failed',
+      tag: 'InvokeForm',
+      analysisId: toValue(analysisId),
       error: String(failure),
     })
   }
@@ -285,13 +380,18 @@ const stepsWarnedForUnconnectedInputs = computed(() => toValue(stepsWithUnconnec
  * Everything that refuses the submission before it is sent, in one place, so
  * that Run's disabled state and the refusal in `runAnalysis` — the one that
  * holds when Enter submits past a disabled button — cannot disagree.
+ *
+ * A copy not read yet refuses here rather than in nuxt-galaxy's gate
+ * (#326): what a copy is seeded from is this form's business. Unlike a
+ * description, a copy still on its way refuses too: it is one row, Run says
+ * it is busy meanwhile, and what it would send is not the copy asked for.
  */
 const submissionRefused = computed(() => startAnalysisRefused({
   blockingTools: toValue(blockingTools),
   unconnectedInputsByStep: toValue(unconnectedInputsByStep),
   galaxyRelease: toValue(galaxyInstance)?.version_major,
-  descriptionFailed: Boolean(toValue(describeError)),
-}))
+  descriptionFailed: Boolean(toValue(workflowReadError)),
+}) || toValue(copyNotRead))
 
 /**
  * What the graph marks: only what would refuse the submission (Q10), by the
@@ -507,7 +607,7 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
         see, which is the shape both #36 and #39 are about. An empty picker
         is the honest state while the list is on its way.
       -->
-      <div v-if="Object.keys(workflowInputs).length > 0" class="mt-5">
+      <div v-if="Object.keys(workflowInputs).length > 0" class="mt-5" data-testid="workflow-inputs">
         <h3 class="font-bold text-lg ">
           <template v-if="Object.values(workflowInputs).length > 1">
             Select workflow inputs
@@ -516,6 +616,35 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
             Select workflow input
           </template>
         </h3>
+
+        <!--
+          An empty picker reads as "you have no datasets" (#326): when the
+          list could not be read, the pickers say so, with the way back.
+        -->
+        <UAlert
+          v-if="datasetsUnread"
+          data-testid="datasets-error"
+          role="alert"
+          variant="subtle"
+          color="warning"
+          icon="i-lucide:alert-triangle"
+          title="Your datasets could not be read"
+          :description="datasetsUnread.message"
+          class="my-2"
+        >
+          <template #actions>
+            <UButton
+              data-testid="retry-datasets"
+              size="xs"
+              color="warning"
+              variant="outline"
+              :loading="readingDatasets"
+              @click="refetchDatasets().catch(() => {})"
+            >
+              Retry
+            </UButton>
+          </template>
+        </UAlert>
 
         <!--
           An optional input (#325) says so beside its label, as an optional
@@ -705,17 +834,18 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
         no steps, which is indistinguishable from a workflow that declares
         none — so it says so, and offers the only way back. The retry beside
         an unavailable step cannot serve here: there are no steps to render
-        it in.
+        it in. A row that could not be read is said here too (#326): without
+        it there is no description to ask for.
       -->
       <UAlert
-        v-if="describeError"
+        v-if="workflowReadError"
         data-testid="workflow-description-error"
         role="alert"
         variant="subtle"
         color="error"
         icon="i-lucide:alert-octagon"
         title="This workflow could not be read"
-        :description="describeError.message"
+        :description="workflowReadError.message"
         class="mb-3"
       >
         <template #actions>
@@ -724,8 +854,37 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
             size="xs"
             color="error"
             variant="outline"
-            :loading="describingWorkflow"
-            @click="retryDescription()"
+            :loading="readingWorkflowRow || describingWorkflow"
+            @click="retryWorkflowRead()"
+          >
+            Retry
+          </UButton>
+        </template>
+      </UAlert>
+      <!--
+        The analysis this form copies, when it could not be read (#326). The
+        form would otherwise start the workflow afresh under an empty name,
+        with nothing on screen to say the copy never arrived.
+      -->
+      <UAlert
+        v-if="copiedAnalysisUnread"
+        data-testid="copied-analysis-error"
+        role="alert"
+        variant="subtle"
+        color="error"
+        icon="i-lucide:alert-octagon"
+        title="The analysis to copy could not be read"
+        :description="copiedAnalysisUnread.message"
+        class="mb-3"
+      >
+        <template #actions>
+          <UButton
+            data-testid="retry-copied-analysis"
+            size="xs"
+            color="error"
+            variant="outline"
+            :loading="readingCopiedAnalysis"
+            @click="refetchCopiedAnalysis().catch(() => {})"
           >
             Retry
           </UButton>
@@ -811,7 +970,7 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
       </UAlert>
       <UButton
         type="submit"
-        :loading="startingAnalysis"
+        :loading="startingAnalysis || (copyNotRead && !copiedAnalysisUnread)"
         :disabled="submissionRefused"
       >
         Run
