@@ -68,6 +68,8 @@ let datasetsUnavailable = false
 let workflowRowUnavailable = false
 /** Whether the read of the analysis being copied fails instead of answering (#326). */
 let copiedAnalysisUnavailable = false
+/** While set, the read of the analysis being copied waits for it to settle (#326). */
+let copyHeld: Promise<void> | null = null
 
 /** The rows the dataset picker offers, distinctive enough to trace. */
 const DATASETS = [
@@ -323,8 +325,14 @@ function fakeSupabaseClient() {
     eq: () => chain,
     limit: () => chain,
     single: () => chain,
-    then: (resolve: (response: { data: unknown, error: null, count: null }) => unknown) =>
-      Promise.resolve(resolve({ data: servedRows(relation), error: null, count: null })),
+    then: (resolve: (response: { data: unknown, error: null, count: null }) => unknown, reject: (reason: unknown) => unknown) => {
+      const read = relation
+      const answer = () => resolve({ data: servedRows(read), error: null, count: null })
+      if (read === 'analyses' && copyHeld) {
+        return copyHeld.then(answer).catch(reject)
+      }
+      return Promise.resolve(answer())
+    },
   }
   return chain
 }
@@ -670,6 +678,7 @@ beforeEach(async () => {
   datasetsUnavailable = false
   workflowRowUnavailable = false
   copiedAnalysisUnavailable = false
+  copyHeld = null
   storedAnalyses = []
   await forgetCachedAnswers()
 })
@@ -1982,6 +1991,30 @@ describe('an analysis to copy that could not be read', () => {
     await form.find('[data-testid="retry-copied-analysis"]').trigger('click')
     await vi.waitFor(() => {
       expect(form.find('[data-testid="copied-analysis-error"]').exists()).toBe(false)
+      expect((form.find('input[name="name"]').element as HTMLInputElement).value).toBe('Copy of First run')
+    })
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  })
+
+  // Until the copy arrives, the form holds no name and the workflow's saved
+  // values: a start sent then would be a fresh one, not the copy the reader
+  // asked for. Run waits for it, busy, and Enter is refused.
+  it('refuses to submit while the analysis to copy is still on its way', async () => {
+    let release!: () => void
+    copyHeld = new Promise((resolve) => {
+      release = resolve
+    })
+    const form = await mountForm({ analysisId: 7 })
+    // The positive control: the workflow itself was read, so the copy alone holds Run.
+    await vi.waitFor(() => expect(descriptionsServed).toBe(1))
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+    await submit(form)
+    await nextTick()
+    expect(requestsMade).toBe(0)
+
+    release()
+    await vi.waitFor(() => {
       expect((form.find('input[name="name"]').element as HTMLInputElement).value).toBe('Copy of First run')
     })
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()

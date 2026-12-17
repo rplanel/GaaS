@@ -161,6 +161,13 @@ const copiedAnalysisUnread = unreadFailure(copiedAnalysisError, dbAnalysis)
 const datasetsUnread = unreadFailure(datasetsError, datasets)
 
 /**
+ * Whether this form copies an analysis it does not hold yet, on its way or
+ * failed. Until it arrives the form holds no name and the workflow's saved
+ * values, so a start sent then would be a fresh one, not the copy (#326).
+ */
+const copyNotRead = computed(() => toValue(analysisId) !== undefined && toValue(dbAnalysis) === undefined)
+
+/**
  * Why the workflow could not be read, if it could not: its row first, since
  * without the row there is no description to ask for.
  */
@@ -374,16 +381,17 @@ const stepsWarnedForUnconnectedInputs = computed(() => toValue(stepsWithUnconnec
  * that Run's disabled state and the refusal in `runAnalysis` — the one that
  * holds when Enter submits past a disabled button — cannot disagree.
  *
- * A copy that could not be read refuses here rather than in nuxt-galaxy's
- * gate (#326): what a copy is seeded from is this form's business. Like a
- * description, a copy still on its way refuses nothing.
+ * A copy not read yet refuses here rather than in nuxt-galaxy's gate
+ * (#326): what a copy is seeded from is this form's business. Unlike a
+ * description, a copy still on its way refuses too: it is one row, Run says
+ * it is busy meanwhile, and what it would send is not the copy asked for.
  */
 const submissionRefused = computed(() => startAnalysisRefused({
   blockingTools: toValue(blockingTools),
   unconnectedInputsByStep: toValue(unconnectedInputsByStep),
   galaxyRelease: toValue(galaxyInstance)?.version_major,
   descriptionFailed: Boolean(toValue(workflowReadError)),
-}) || Boolean(toValue(copiedAnalysisUnread)))
+}) || toValue(copyNotRead))
 
 /**
  * What the graph marks: only what would refuse the submission (Q10), by the
@@ -962,7 +970,7 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
       </UAlert>
       <UButton
         type="submit"
-        :loading="startingAnalysis"
+        :loading="startingAnalysis || (copyNotRead && !copiedAnalysisUnread)"
         :disabled="submissionRefused"
       >
         Run
