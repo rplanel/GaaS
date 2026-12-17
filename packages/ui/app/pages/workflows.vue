@@ -39,9 +39,21 @@ const sanitizedDbWorkflows = computed<SanitizedWorkflowDbItem[] | null>(() => {
 </script>
 
 <template>
+  <!--
+    The child page that covers the viewport below `lg` (#345) marks its panel
+    `data-covers-viewport`; while such a sibling follows this list, the list
+    is out of paint, tab order and assistive tech — what the slideover the
+    Start form's page replaced did by trapping focus. The rule skips over
+    whatever sits between (`~`, not `+`): this panel is resizable, and Nuxt
+    UI renders its resize handle right after it, before the child page.
+    `/workflows` hides its only child below `lg` and the analyses page under
+    `[workflowId]` covers nothing, so the rule reaches only the routes where
+    the list is actually covered.
+  -->
   <UDashboardPanel
     id="workflows-list-panel" title="Workflows" :default-size="25" :min-size="20" :max-size="35"
     resizable
+    class="[&:has(~_[data-covers-viewport])]:max-lg:invisible"
   >
     <UDashboardNavbar title="Workflows">
       <template #leading>
