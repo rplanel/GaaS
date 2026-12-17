@@ -219,7 +219,7 @@ function enterMotion(delay: number = 0) {
                   </Motion>
                 </template>
               </UPageHeader>
-              <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+              <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" />
             </template>
             <NuxtPage />
           </UPage>
@@ -240,7 +240,7 @@ function enterMotion(delay: number = 0) {
             </template>
           </UPageHeader>
           <UPageBody>
-            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" />
             <NuxtPage />
           </UPageBody>
         </UPage>

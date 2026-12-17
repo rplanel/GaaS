@@ -70,6 +70,12 @@ mockNuxtImport('analysisByIdWithJobsQuery', () => ({ id }: { id: number }) => ({
   },
 }))
 
+/** The results page reads the analysis by a key of its own; it renders "not found" here. */
+mockNuxtImport('analysisByIdForResultsViewQuery', () => ({ id }: { id: number }) => ({
+  key: SUPABASE_ANALYSES_QUERY_KEYS.byIdForResultsView(id),
+  query: async () => null,
+}))
+
 mockNuxtImport('workflowByIdQuery', () => ({ id }: { id: number }) => ({
   key: SUPABASE_WORKFLOWS_QUERY_KEYS.byId(id),
   query: async () => {
@@ -217,6 +223,21 @@ describe('the page an analysis is started again from', () => {
 
     expect(historyControl()!.closest('[role="dialog"]'), 'the history is in the slideover below lg').toBe(dialogs()[0])
     expect(startForms(), 'no Start form on the analysis itself').toHaveLength(0)
+  })
+
+  it('follows the route while the analysis page stays mounted', async () => {
+    await viewportIs(800)
+    await mountRoute('/analyses/7/results')
+    await vi.waitFor(() => expect(historyControl(), 'the history is beside the results page').toBeTruthy())
+    expect(historyControl()!.closest('[role="dialog"]'), 'in the slideover below lg').toBe(dialogs()[0])
+
+    await useRouter().push('/analyses/7/rerun')
+    await vi.waitFor(() => expect(startForms(), 'the Start form opened').toHaveLength(1))
+    expect(historyControl(), 'the history stepped aside for the form').toBeNull()
+
+    await useRouter().push('/analyses/7')
+    await vi.waitFor(() => expect(historyControl(), 'the history is back once the form is gone').toBeTruthy())
+    expect(startForms(), 'and the form with it').toHaveLength(0)
   })
 
   it('leaves for the analyses list when the panel\'s close button is pressed', async () => {

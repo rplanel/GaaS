@@ -8,7 +8,7 @@ import {
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { useQueryCache } from '@pinia/colada'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 
 /**
  * The page a workflow is started from, on its real route (#345).
@@ -169,6 +169,25 @@ describe('the page a workflow is started from', () => {
     expect(document.querySelectorAll('[id$="workflow-run-panel"]'), 'one panel id in the document').toHaveLength(1)
     expect(document.querySelectorAll('[role="dialog"]'), 'no overlay to dismiss the form with').toHaveLength(0)
     expect(reads, 'each read sent once').toEqual({ workflowRow: 1, datasets: 1, instance: 1, description: 1 })
+  })
+
+  it('keeps what was typed when the window crosses lg', async () => {
+    await viewportIs(1280)
+    await mountRoute('/workflows/1/run')
+    await vi.waitFor(() => expect(startForms(), 'the Start form rendered').toHaveLength(1))
+    const name = startForms()[0] as HTMLInputElement
+    name.value = 'Typed by the reader'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+
+    for (const width of [800, 1280]) {
+      await viewportIs(width)
+      await vi.waitFor(() => expect(window.matchMedia('(width < 64rem)').matches, `the window is at ${width} px`).toBe(width < 1024))
+      await nextTick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(startForms()[0], `the same Start form at ${width} px`).toBe(name)
+      expect(name.value, `what was typed, at ${width} px`).toBe('Typed by the reader')
+    }
   })
 
   it('hides the workflows list below lg while the Start form is open, and only then', async () => {

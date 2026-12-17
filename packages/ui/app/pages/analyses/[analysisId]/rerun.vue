@@ -29,14 +29,11 @@ const analysisId = computed(() => toValue(analysisIdFromRoute))
   <!--
     The Start form is the page, mounted once at every width (#345): what the
     reader types lives in this one panel. Below `lg` the page renders inside
-    the analysis page's slideover, which gives its content no height to
-    scroll in (#350); filling the slideover is what lets a form taller than
-    the window scroll. The analysis page renders nothing else there while
-    this page is open.
+    the analysis page's slideover, which renders nothing else while this
+    page is open and scrolls a form taller than the window (#353).
   -->
   <WorkflowRunPanel
     v-if="workflowId"
-    class="max-lg:absolute max-lg:inset-0"
     :workflow-id="workflowId"
     :analysis-id="analysisId"
     @close="router.push('/analyses')"
