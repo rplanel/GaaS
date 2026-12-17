@@ -2,16 +2,17 @@
 import type { VueFlowStore } from '@vue-flow/core'
 import type { DescribedStep } from 'nuxt-galaxy'
 import type { StepMark } from '../../../utils/stepMarks'
-import type { GraphDirection, SelectionIdentity, WorkflowGraphNodeData } from '../../../utils/workflowGraph'
+import type { GraphDirection, SelectionIdentity } from '../../../utils/workflowGraph'
+import type { GraphStepDrawing } from './GraphStep.vue'
 import { computed, nextTick, ref, shallowRef, useId, watch } from '#imports'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
-import { Handle, Panel, useVueFlow, VueFlow } from '@vue-flow/core'
-import { stepKind } from '../../../utils/stepKind'
+import { Panel, useVueFlow, VueFlow } from '@vue-flow/core'
 import { stepMarkSummary, UNMARKED_STEP } from '../../../utils/stepMarks'
 import { stepStateAccent, stepStateLook } from '../../../utils/stepStateLook'
-import { anchorAlong, animatedEdges, handleSides, resolveSelection, samePath, stepsAtPath, subworkflowTrail, workflowGraph } from '../../../utils/workflowGraph'
+import { animatedEdges, resolveSelection, samePath, stepsAtPath, subworkflowTrail, workflowGraph } from '../../../utils/workflowGraph'
 import GraphConnection from './GraphConnection.vue'
+import GraphStep from './GraphStep.vue'
 
 /**
  * A workflow revision drawn as a graph (#89).
@@ -151,15 +152,8 @@ const graph = computed(() => workflowGraph(levelSteps.value, props.direction))
 /** The edges, which do move with the jobs — an edge has no position to lose. */
 const edges = computed(() => animatedEdges(graph.value.edges, markedSteps.value))
 
-/**
- * What to draw on each node beyond its shape, resolved once per render.
- *
- * A record rather than six lookups per node in the template: the state, its
- * drawing, its colour and its badge were each looked up separately, most of
- * them behind a `!`, and six lookups of one thing are six chances to look up
- * different things.
- */
-const nodeStates = computed(() => {
+/** What to draw on each step beyond its shape, resolved once per render. */
+const stepDrawings = computed((): Record<string, GraphStepDrawing> => {
   const marks = markedSteps.value
   return Object.fromEntries(graph.value.nodes.map((node) => {
     const mark = marks[node.id] ?? UNMARKED_STEP
@@ -171,48 +165,6 @@ const nodeStates = computed(() => {
     }]
   }))
 })
-
-/**
- * Where the handles sit, which is what actually routes an edge: Vue Flow
- * measures the handle and falls back to bottom-and-top when it cannot, so a
- * handle on the wrong side is an edge drawn round the outside of its node.
- *
- * Through `handleSides` rather than a ternary of its own, so the sides the
- * nodes declare, the sides the handles are drawn on and the dimension they
- * are spread along are one decision.
- */
-const sides = computed(() => handleSides(props.direction))
-
-/**
- * Where one of several anchors sits along the side of a node.
- *
- * Vue Flow stacks every handle of a side at the same point unless it is told
- * otherwise, and stacked anchors are what made two edges look like one.
- */
-function anchorOffset(index: number, count: number): Record<string, string> {
-  const offset = `${anchorAlong(index, count) * 100}%`
-  return sides.value.along === 'height' ? { top: offset } : { left: offset }
-}
-
-/**
- * The anchors to draw on one side of a node, always at least one.
- *
- * A node with no handle at all is one Vue Flow can route no edge to, so a
- * step nothing feeds and nothing reads still gets an unnamed anchor: a
- * single-step workflow would otherwise render handle-less and then refuse an
- * edge the moment something fed it.
- *
- * Out of the template because the two sides were an unreadable nested
- * ternary in a `v-for` expression, and because a typed array is what lets
- * `anchorOffset` be handed a number rather than Vue's `string | number`.
- */
-function anchorsOn(data: WorkflowGraphNodeData, side: 'source' | 'target'): string[] {
-  if (side === 'target' && !data.acceptsInput) {
-    return []
-  }
-  const named = side === 'source' ? data.sourceHandles : data.targetHandles
-  return named.length > 0 ? named : ['']
-}
 
 /**
  * What a reader is told about a connection that could not be drawn.
@@ -594,135 +546,14 @@ watch(graph, () => updateNodeInternals(), { flush: 'post' })
     </Panel>
 
     <template #node-step="{ id, data }">
-      <!--
-        `border-s-4` is always drawn and the colour is what changes, so a
-        marked node is not a different width from an unmarked one — a graph
-        whose nodes reflow the moment an invocation starts is a graph that
-        cannot be watched. `transparent` is the unmarked colour.
-      -->
-      <div
-        class="size-full rounded-[calc(var(--ui-radius)*2)] ring bg-default px-3 py-2 text-left border-s-4"
-        :class="drawn?.stepId === id ? 'ring-2 ring-primary' : 'ring-default'"
-        :style="{ borderInlineStartColor: nodeStates[id]?.accent }"
-        :data-testid="`workflow-node-${id}`"
-        :data-state="nodeStates[id]?.state"
-      >
-        <!--
-          One anchor per output, and one per input something feeds, spaced
-          along the node's edge. A single pair per node drew the two edges of
-          a fan-in as one line with both labels stacked on it — present in
-          the DOM, indistinguishable on screen, which is the failure a graph
-          cannot signal.
-
-          A step with no anchors still gets one, unnamed: a node with no
-          handle at all is one Vue Flow can route no edge to, and a workflow
-          of one step would otherwise render handle-less and then refuse an
-          edge the moment something fed it.
-        -->
-        <Handle
-          v-for="(inputName, index) in anchorsOn(data, 'target')"
-          :id="inputName || undefined"
-          :key="`target-${inputName}`"
-          type="target"
-          :position="sides.target"
-          :style="anchorOffset(index, anchorsOn(data, 'target').length)"
-        />
-        <Handle
-          v-for="(outputName, index) in anchorsOn(data, 'source')"
-          :id="outputName || undefined"
-          :key="`source-${outputName}`"
-          type="source"
-          :position="sides.source"
-          :style="anchorOffset(index, anchorsOn(data, 'source').length)"
-        />
-
-        <div class="flex items-center justify-between gap-2">
-          <!--
-            The glossary's word for what kind of step this is, never Galaxy's
-            identifier: a badge reading `data_input` puts an API field name in
-            front of a reader. Colour and icon come from the same map, which
-            is also what stops them being two ternary cascades over the same
-            booleans.
-          -->
-          <UBadge
-            size="xs"
-            variant="subtle"
-            :color="stepKind(data.step.type).color"
-            :icon="stepKind(data.step.type).icon"
-          >
-            {{ stepKind(data.step.type).word }}
-          </UBadge>
-          <div class="flex items-center gap-1">
-            <!--
-              What the step is doing, as an icon with the word on it rather
-              than a second badge: the header already carries the kind badge
-              and there is no room for two, and the accent down the side is
-              what carries the colour at a glance. `aria-label` and `title`
-              are the word itself, so the phase is never colour alone.
-            -->
-            <UIcon
-              v-if="nodeStates[id]?.look"
-              :name="nodeStates[id]!.look!.icon"
-              class="size-4"
-              :style="{ color: nodeStates[id]!.accent }"
-              role="img"
-              :aria-label="nodeStates[id]!.look!.word"
-              :title="nodeStates[id]!.look!.word"
-              :data-testid="`node-mark-${id}`"
-            />
-            <!--
-              What makes a subworkflow node link out. On the node rather than
-              only in the detail panel, because the node is what a reader
-              sees: `nodrag` so that pressing it does not start a drag, and a
-              real button so it is reachable by keyboard.
-            -->
-            <UButton
-              v-if="data.isSubworkflow"
-              class="nodrag"
-              size="xs"
-              variant="soft"
-              color="info"
-              icon="i-lucide:arrow-right-to-line"
-              :aria-label="`Open the subworkflow ${data.label}`"
-              :data-testid="`open-subworkflow-${id}`"
-              @click.stop="open(id)"
-            />
-            <span class="text-[10px] opacity-50">#{{ id }}</span>
-          </div>
-        </div>
-
-        <div class="mt-1 font-semibold text-sm truncate" :title="data.label">
-          {{ data.label }}
-        </div>
-        <div class="flex items-center justify-between gap-1">
-          <div class="text-xs opacity-60 truncate" :title="data.toolName ?? data.annotation ?? ''">
-            <template v-if="data.toolName">
-              {{ data.toolName }}<template v-if="data.toolVersion">
-                · {{ data.toolVersion }}
-              </template>
-            </template>
-            <template v-else>
-              {{ data.annotation || '—' }}
-            </template>
-          </div>
-          <!--
-            A mapped step is one step and many jobs, so no single state is
-            true of it and the counts are what it is drawn with (Q18). Only
-            when there is more than one job: "1/1 ok" beside a node already
-            coloured Done is noise.
-          -->
-          <UBadge
-            v-if="nodeStates[id]?.summary"
-            size="xs"
-            variant="soft"
-            class="shrink-0"
-            :color="nodeStates[id]!.look?.color ?? 'neutral'"
-            :data-testid="`node-count-${id}`"
-          >
-            {{ nodeStates[id]!.summary }}
-          </UBadge>
-        </div>
-      </div>
+      <GraphStep
+        :step-id="id"
+        :data="data"
+        :drawing="stepDrawings[id]"
+        :selected="drawn?.stepId === id"
+        :direction="direction"
+        @open="open(id)"
+      />
     </template>
 
     <!--
