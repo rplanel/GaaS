@@ -15,6 +15,7 @@ const analysisId = ref<number | undefined>(undefined)
 const isOpen = ref(true)
 const isSyncing = ref(false)
 const { isSmallDesktopOrMobile } = useDefinedBreakpoints()
+const startFormIsOpen = computed(() => route.name === 'analyses-analysisId-rerun')
 
 const analysisIdFromRoute = computed(() => {
   const analysisIdParam = route.params.analysisId
@@ -200,31 +201,11 @@ function enterMotion(delay: number = 0) {
           -->
           <UPage class="overflow-y-auto">
             <!--
-              While a child page covers this content box below `lg` — the
-              rerun page's panel, the only one that does (#345) — the header
-              and the history stacked above it are out of paint already, the
-              panel painting itself opaque over them, but still in tab order
-              and assistive tech, reachable inside the slideover's focus
-              trap (!334, R2). While such a sibling marks itself
-              `data-covers-viewport`, these rules take them out with it, the
-              way `workflows.vue` takes the covered list out while the run
-              page's panel covers the viewport. The wrapper is the one
-              element the rule can sit on: the history panel renders more
-              than one root element, so a class passed to it lands nowhere,
-              and the header and the history are covered together or not at
-              all. The second rule reaches past the history's workflow
-              graph: Vue Flow paints each node with its own inline
-              `visibility: visible` once it has measured it, and an
-              inherited hidden loses to any direct declaration, so the
-              important one is what takes the nodes out with the rest. The
-              results page renders beside the wrapper without the attribute
-              and the rerun page is not always there, so the rules reach
-              only the route where the content is actually covered. What
-              this container does to the pages inside it across `lg` — a
-              remount, Escape dismissing the slideover — is #350's, out of
-              scope here.
+              While an analysis is started again, the Start form is the whole
+              slideover (#345): the header and the history are not rendered
+              under it, so nothing behind the form is in reach.
             -->
-            <div class="[&:has(~_[data-covers-viewport])]:max-lg:invisible [&:has(~_[data-covers-viewport])]:max-lg:[&_.vue-flow\_\_node]:invisible!">
+            <template v-if="!startFormIsOpen">
               <UPageHeader
                 :ui="{
                   title: 'px-6 ',
@@ -238,8 +219,8 @@ function enterMotion(delay: number = 0) {
                   </Motion>
                 </template>
               </UPageHeader>
-              <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
-            </div>
+              <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" />
+            </template>
             <NuxtPage />
           </UPage>
         </template>
@@ -259,7 +240,7 @@ function enterMotion(delay: number = 0) {
             </template>
           </UPageHeader>
           <UPageBody>
-            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" />
             <NuxtPage />
           </UPageBody>
         </UPage>
