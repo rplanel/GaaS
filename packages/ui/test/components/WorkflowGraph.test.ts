@@ -1394,6 +1394,99 @@ describe('galaxyWorkflowGraphView, its header (#332) and its details (#333)', ()
     expect(wrapper.find('[data-testid="workflow-graph-view"] p').text()).toBe(`${Object.keys(steps).length} steps`)
   })
 
+  it('counts the steps of the level drawn, down two levels and back to the root (#323)', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountIn(GraphView, { steps })
+    mounted = wrapper
+    const count = () => wrapper.find('[data-testid="workflow-graph-view"] p').text()
+    const drawn = () => wrapper.findAll('.vue-flow__node').length
+
+    expect(count()).toBe('14 steps')
+    expect(drawn()).toBe(14)
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('9 steps')
+    expect(drawn()).toBe(9)
+
+    // The subworkflow's own subworkflow, at its step 8.
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('12 steps')
+    expect(drawn()).toBe(12)
+
+    await wrapper.find('[data-testid="graph-trail-root"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('14 steps')
+    expect(drawn()).toBe(14)
+  })
+
+  it('counts the workflow\'s steps again when the level drawn falls back to the root (#323)', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+    const count = () => wrapper.find('[data-testid="workflow-graph-view"] p').text()
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('9 steps')
+
+    // The same steps by uuid, so nothing resets the path, but step 8 holds no
+    // subworkflow any more: the path stops resolving and the canvas draws the
+    // root, which the count must follow.
+    setSteps({ ...steps, 8: { ...steps['8']!, subworkflow: null } })
+    await nextTick()
+    expect(wrapper.findAll('.vue-flow__node')).toHaveLength(14)
+    expect(count()).toBe('14 steps')
+  })
+
+  it('counts the deepest level still drawn, not the path the reader asked for (#323)', async () => {
+    // A fall-back to the root cannot tell the two apart: counting the path
+    // asked for, with the root when it does not resolve, also reads 14 there.
+    // A fall-back to a level in between can.
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+    const count = () => wrapper.find('[data-testid="workflow-graph-view"] p').text()
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('12 steps')
+
+    // The same steps by uuid, but subworkflow 8's own step 8 holds no
+    // subworkflow any more: the path 8 → 8 stops resolving after its first
+    // step, so the canvas draws subworkflow 8.
+    const outer = steps['8']!.subworkflow!
+    setSteps({
+      ...steps,
+      8: {
+        ...steps['8']!,
+        subworkflow: { ...outer, steps: { ...outer.steps, 8: { ...outer.steps['8']!, subworkflow: null } } },
+      },
+    })
+    await nextTick()
+    expect(wrapper.findAll('.vue-flow__node')).toHaveLength(9)
+    expect(count()).toBe('9 steps')
+  })
+
+  it('counts the workflow\'s steps while the graph is still loading (#323)', async () => {
+    // The canvas is client-only: on the server, and on the first paint
+    // under "Loading the graph…", there is no canvas to read the level from,
+    // and the level it will draw first is the workflow itself.
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountSuspended(defineComponent({
+      setup: () => () => h(UApp, () => h(GraphView, { steps })),
+    }), {
+      global: { stubs: { ClientOnly: defineComponent({ setup: (_, { slots }) => () => slots.fallback?.() }) } },
+    })
+    mounted = wrapper
+
+    expect(wrapper.text(), 'the canvas is not mounted').toContain('Loading the graph…')
+    expect(wrapper.find('[data-testid="workflow-graph-view"] p').text()).toBe('14 steps')
+  })
+
   it('clears the selection when the details are closed', async () => {
     // #333 replaced the slideover's close with the details region's own:
     // closing them must clear the graph's selected node too, so the node

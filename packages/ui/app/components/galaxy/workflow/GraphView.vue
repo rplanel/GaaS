@@ -77,7 +77,13 @@ const selected = computed(() => {
 
 const frame = useTemplateRef<HTMLDivElement>('frame')
 
-const stepCount = computed(() => Object.keys(props.steps).length)
+/**
+ * The steps of the level the canvas is drawing, counted: the subworkflow's
+ * while one is open, the workflow's again once the reader goes back up or the
+ * level falls back because its path stops resolving (#323). Before the canvas
+ * is mounted nothing is drawn, so the workflow's own steps are counted.
+ */
+const stepCount = computed(() => Object.keys(graph.value?.drawnLevel ?? props.steps).length)
 
 /**
  * Whether the details' own coming or going is resizing the frame (#333).
