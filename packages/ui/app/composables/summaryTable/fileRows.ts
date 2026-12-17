@@ -43,7 +43,9 @@ export interface FileRows {
  *   when it has more than one field, however many the first other line
  *   has, or when both have one (`commentNames`); else the first other line.
  *   Read `quoted`, the header row ends where its record ends, so a quoted
- *   cell's line break stays inside it.
+ *   cell's line break stays inside it. With `detect`, the first other line
+ *   is the header row only when it reads as no row of the layout's types
+ *   (`readsAsHeader`) and those types are one per column of the file.
  * - Read `split`, every line after it is cut at every delimiter, and one
  *   starting with `#`, or blank, is a comment too.
  * - Read `quoted`, what follows is handed to DuckDB as it is, and its fields
@@ -83,7 +85,10 @@ export function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: str
     ? lastComment
     : undefined
 
+  const rowsFrom = (start: number) => quoted ? quotedRows(bytes, start, delim) : splitRows(bytes, start, delim)
+
   let header: string[] | undefined
+  const firstLine = from
   if (layout.headerRow && from < bytes.length) {
     const end = quoted ? recordEnd(bytes, from, delim) : lineEnd(bytes, from)
     const first = fieldsOf(text(bytes.subarray(from, end)))
@@ -91,19 +96,45 @@ export function rowsOf(bytes: Uint8Array, layout: SummaryTableLayout, delim: str
     if (named) {
       header = named
     }
-    else {
+    else if (layout.headerRow !== 'detect' || readsAsHeader(first, layout.types)) {
       header = first
       from = end
     }
   }
 
-  const body = quoted ? quotedRows(bytes, from, delim) : splitRows(bytes, from, delim)
+  let body = rowsFrom(from)
+  // Types that are not one per column are wrong about the file (#295): they
+  // say nothing of its first line, which is a row again.
+  if (layout.headerRow === 'detect' && header && layout.types?.length !== Math.max(header.length, body.columnCount)) {
+    header = undefined
+    body = rowsFrom(firstLine)
+  }
   return {
     ...body,
     header,
     headerComment,
     columnCount: Math.max(header?.length ?? 0, body.columnCount),
   }
+}
+
+/**
+ * A cell Galaxy's `Tabular.set_meta` reads as a number: what Python's `int`
+ * or `float` takes, underscores refused, and `na`, which it takes for a
+ * float.
+ */
+const GALAXY_NUMBER = /^(?:[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?|nan)|na)$/i
+
+/**
+ * Whether the fields of a file's first line are a header row, going by the
+ * types of its columns (`SummaryTableLayout.headerRow`, `detect`): at least
+ * one column is typed as numbers, and in every such column the line's cell
+ * is filled and reads as no number. Galaxy types a `tabular` dataset's
+ * columns from the lines after the first, so its number columns say nothing
+ * of the first line, and text there is the trace of a header row.
+ */
+function readsAsHeader(first: string[], types: SummaryTableLayout['types']) {
+  const numbers = (types ?? []).flatMap((type, i) => type === 'text' ? [] : [i])
+  return numbers.length > 0 && numbers.every(i => !!first[i] && !GALAXY_NUMBER.test(first[i]))
 }
 
 /**

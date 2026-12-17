@@ -60,8 +60,18 @@ export function isGalaxyTableDataset(dataset: DatasetRow): boolean {
  *   that is a comment holding a comma in a `csv` (`# run date,2026-12-01`),
  *   or a tab in a `tsv`, is therefore taken for the header row, and the
  *   real header row is read as a row.
+ * - A `tabular` dataset Galaxy found no column names for has a header row
+ *   when its first line reads as one (`headerRow: 'detect'`, #355). Galaxy
+ *   types such a dataset's columns from the lines after the first, taking
+ *   that line for a header, and records no names. So the first line that is
+ *   not a comment is the header row when Galaxy typed at least one column
+ *   `int` or `float`, and in every such column the line's cell is filled
+ *   and reads as no number. A table of text columns alone gives no such
+ *   sign, and its header row is read as a row.
  * - Any other dataset has no header row, and Galaxy's `column_names`, if
- *   any, title its columns, a leading `#` taken off the first.
+ *   any, title its columns, a leading `#` taken off the first: a `bed` or
+ *   `interval` dataset, whose format has no header row, and a `tabular`
+ *   dataset with column names.
  *
  * Galaxy sends `[]` for a tabular dataset with no types or names set, which
  * reads as none. A Parquet file carries its own schema, so it gets no layout.
@@ -79,13 +89,16 @@ export function galaxyDatasetSource(dataset: DatasetRow): SummaryTableSource {
     return source
   const names = metadata.column_names ?? []
   const types = metadata.column_types?.length ? metadata.column_types.map(typeOf) : undefined
-  return { ...source, layout: { ...linesOf(extension === 'csv' || extension === 'tsv', names), types } }
+  return { ...source, layout: { ...linesOf(extension, names), types } }
 }
 
-/** How a dataset's lines are read, and what titles its columns. */
-function linesOf(quoted: boolean, names: string[]): Omit<SummaryTableLayout, 'types'> {
-  if (!quoted)
-    return { reading: 'split', titles: names.length ? [names[0]!.replace(/^#\s*/, ''), ...names.slice(1)] : undefined }
+/** How a dataset of Galaxy format `extension` has its lines read, and what titles its columns. */
+function linesOf(extension: string | undefined, names: string[]): Omit<SummaryTableLayout, 'types'> {
+  if (extension !== 'csv' && extension !== 'tsv') {
+    if (!names.length)
+      return extension === 'tabular' ? { reading: 'split', headerRow: 'detect' } : { reading: 'split' }
+    return { reading: 'split', titles: [names[0]!.replace(/^#\s*/, ''), ...names.slice(1)] }
+  }
   if (!names.length)
     return { reading: 'quoted' }
   if (names[0]!.startsWith('#'))

@@ -187,6 +187,44 @@ describe('summary table over a Galaxy dataset', { timeout: 30_000 }, () => {
     expect(bodyRows(w)).toEqual([['Gabija', '12'], ['Zorya', '7']])
   })
 
+  // Galaxy types a tabular dataset's columns from the lines after the first,
+  // which it takes for a header, and records no column names
+  // (`Tabular.set_meta`, 26.1): text in the first line's number columns is
+  // what is left of the header row (#355).
+  it('titles a tabular dataset from its first line when that line is text in the columns Galaxy typed as numbers', async () => {
+    const w = await mountDataset(dataset('header_first.tabular', { column_types: ['str', 'int', 'float'], column_names: [] }))
+    await untilLoaded(w, '3 rows')
+
+    expect(titles(w)).toEqual(['system', 'genes', 'score'])
+    expect(bodyRows(w)).toEqual([['Gabija', '2', '0.911'], ['Zorya', '4', ''], ['Thoeris', '3', '0.0015']])
+    const described = await usePageEngine().coordinator.query(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE column_name IN ('system', 'genes', 'score') ORDER BY ordinal_position`,
+    )
+    expect(described.toArray().map(row => [row.column_name, row.data_type])).toEqual([
+      ['system', 'VARCHAR'],
+      ['genes', 'BIGINT'],
+      ['score', 'DOUBLE'],
+    ])
+  })
+
+  it('keeps the first line of a tabular dataset of text columns alone as a row', async () => {
+    const w = await mountDataset(dataset('header_first_text.tabular', { column_types: ['str', 'str'], column_names: [] }))
+    await untilLoaded(w, '3 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2'])
+    expect(bodyRows(w)[0]).toEqual(['system', 'type'])
+  })
+
+  // A bed or interval file has no header row: its first line is a row, or a
+  // `track` line that is none of the columns' titles.
+  it.each(['bed', 'interval'])('keeps the first line of a %s dataset as a row', async (extension) => {
+    const w = await mountDataset(dataset('header_first.tabular', { extension, column_types: ['str', 'int', 'float'], column_names: [] }))
+    await untilLoaded(w, '4 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2', 'c3'])
+    expect(bodyRows(w)[0]).toEqual(['system', '', ''])
+  })
+
   it('skips the # header line when Galaxy names the columns', async () => {
     const w = await mountDataset(dataset('systems_header.tabular', { column_names: ['name', 'size'] }))
     await untilLoaded(w, '2 rows')
@@ -684,6 +722,15 @@ describe('which datasets are tables', () => {
     expect(layout?.headerRow).toBeUndefined()
   })
 
+  it('looks for a header row in a tabular dataset Galaxy named no column of, and in no other', () => {
+    const headerRowOf = (metadata: Parameters<typeof dataset>[1]) => galaxyDatasetSource(dataset('x', metadata)).layout?.headerRow
+    expect(headerRowOf({ extension: 'tabular', column_names: [] })).toBe('detect')
+    expect(headerRowOf({ extension: 'tabular' })).toBe('detect')
+    expect(headerRowOf({ extension: 'tabular', column_names: ['system', 'genes'] })).toBeUndefined()
+    expect(headerRowOf({ extension: 'bed', column_names: [] })).toBeUndefined()
+    expect(headerRowOf({ extension: 'interval', column_names: [] })).toBeUndefined()
+  })
+
   it('refuses to read a dataset of any other format as a table', () => {
     expect(() => galaxyDatasetSource(dataset('genome.fasta', { extension: 'fasta' })))
       .toThrow('Dataset genome.fasta is fasta, which a summary table cannot read')
@@ -794,6 +841,20 @@ describe('galaxy column metadata checked against the file', { timeout: 30_000 },
     expect(titles(w)).toEqual(['c1', 'c2'])
     await vi.waitFor(() => expect(summaries(w)).toEqual(['categories', 'categories']), { timeout: 15_000 })
     expect(mismatchesLogged(warn)).toEqual([])
+    warn.mockRestore()
+  })
+
+  // Types that are wrong about the file cannot say its first line is a
+  // header row (#355): the line is a row, and the columns are typed from
+  // their cells.
+  it('keeps a tabular dataset\'s first line as a row when Galaxy\'s types do not fit its columns, and logs it', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    const w = await mountDataset(dataset('header_first.tabular', { column_types: ['str', 'int'], column_names: [] }))
+    await untilLoaded(w, '4 rows')
+
+    expect(titles(w)).toEqual(['c1', 'c2', 'c3'])
+    expect(bodyRows(w)[0]).toEqual(['system', 'genes', 'score'])
+    expect(mismatchesLogged(warn)).toEqual([expect.objectContaining({ field: 'types', given: 2, read: 3 })])
     warn.mockRestore()
   })
 
