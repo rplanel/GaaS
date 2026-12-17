@@ -487,6 +487,46 @@ fit that the canvas takes the first time the pane learns its new size.
 Wheel scrolls the page; the zoom moves by Ctrl+wheel, a pinch, or the
 buttons.
 
+#### The selection is the view's, and the canvas draws from what it is handed (#322)
+
+Until #322 the canvas held the selection and emitted a copy of it — the
+step and its level snapped out of the revision it was handed at the press.
+Galaxy keeps a step's uuid when a workflow is saved again, so two revisions
+of one workflow share uuids and the canvas kept the reader's place across
+them while the copy described the last revision: the details went on naming
+a tool version and "Fed by" the graph no longer drew. The selection is now
+owned by the view and names only what was pressed — the step's id and the
+path of its level (`SelectionIdentity`, in `utils/workflowGraph.ts`) — and
+both the view and the canvas resolve it against the current `steps`
+(`resolveSelection`), so a revision that arrives is described the moment it
+lands. A name the steps no longer hold resolves to nothing: the details
+close as a close does, the going's claim on the next resize is answered
+with nothing, and no ring is drawn. What the view holds is a selection of
+the level now drawn by the view's own rule, not by the canvas clearing
+anything: the canvas hands the path of the level it is drawing back to the
+view (`drawnPath`, beside `drawnLevel`), and `selected` is the selection
+resolved at that level — a selection the drawn level has left behind, the
+trail having fallen back out of it while the path it holds stayed, resolves
+to nothing and is cleared like a close. The canvas draws the ring only when
+the resolution sits on the level it is drawing (`samePath`), so view and
+canvas cannot disagree for longer than the clearing takes to land. What the
+frame is owed when the level changes — the settle fit after a level was
+fitted at the details' size — the canvas decides from the selection it last
+emitted (`made`), its own record rather than the `selection` prop: the view
+may have cleared that prop in the very render that delivered the revision,
+before the canvas's watchers read it, and the drawn path has already been
+recomputed for the new steps by then, so the level being left is the one
+the record was made on — what the record holds, not what the drawn path
+says now. The record lapses when the selection it describes is no longer
+drawn: the level it was made on is left through `goTo` or fallen away from
+(a watcher), or the view lets the selection go while the level drawn stays
+(a watcher on the prop — the one going the canvas did not make itself,
+since a close and a pane press clear the record as they emit). A lapsed
+record is no fit owed twice: the going of the details is answered once,
+when the frame's growth delivers it. The drawn level
+itself the canvas hands to the view around it, exposed as `drawnLevel` and
+read whatever is selected: what #323 counts, and what #144 selects.
+
 ### Q10 and a required dataset input nothing feeds (#105)
 
 #97 marks a tool step's dataset input when nothing will supply it, and did not

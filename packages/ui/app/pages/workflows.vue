@@ -12,6 +12,9 @@ const { userRole } = useUserRole(supabase)
 
 const { data: dbWorkflows } = useQuery(() => workflowsListQuery({ supabase }))
 
+const route = useRoute()
+const startFormIsOpen = computed(() => route.name === 'workflows-workflowId-run')
+
 const sanitizedDbWorkflows = computed<SanitizedWorkflowDbItem[] | null>(() => {
   const dbWorkflowsVal = toValue(dbWorkflows)
   if (dbWorkflowsVal) {
@@ -39,9 +42,15 @@ const sanitizedDbWorkflows = computed<SanitizedWorkflowDbItem[] | null>(() => {
 </script>
 
 <template>
+  <!--
+    Below `lg` the list and the Start form do not fit side by side: the list
+    is a sized panel that takes the whole row, and the form beside it is left
+    no width. While the Start form is the page, the list steps aside (#345).
+  -->
   <UDashboardPanel
     id="workflows-list-panel" title="Workflows" :default-size="25" :min-size="20" :max-size="35"
     resizable
+    :class="startFormIsOpen ? 'max-lg:hidden' : undefined"
   >
     <UDashboardNavbar title="Workflows">
       <template #leading>

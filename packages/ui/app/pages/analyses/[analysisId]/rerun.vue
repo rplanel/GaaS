@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { Database } from 'nuxt-galaxy'
-import { breakpointsTailwind, useBreakpoints } from '@vueuse/core'
 
 const route = useRoute()
 const router = useRouter()
@@ -24,17 +23,19 @@ const workflow = computed(() => {
 
 const workflowId = computed(() => workflow.value?.id)
 const analysisId = computed(() => toValue(analysisIdFromRoute))
-
-const breakpoints = useBreakpoints(breakpointsTailwind)
-const isMobile = breakpoints.smaller('lg')
-const isWorkflowRunPanelOpen = ref(true)
 </script>
 
 <template>
-  <WorkflowRunPanel v-if="workflowId" :workflow-id="workflowId" :analysis-id="analysisId" @close="router.push('/analyses')" />
-  <USlideover v-if="isMobile" v-model:open="isWorkflowRunPanelOpen">
-    <template #content>
-      <WorkflowRunPanel v-if="workflowId" :workflow-id="workflowId" :analysis-id="analysisId" @close="router.push('/analyses')" />
-    </template>
-  </USlideover>
+  <!--
+    The Start form is the page, mounted once at every width (#345): what the
+    reader types lives in this one panel. Below `lg` the page renders inside
+    the analysis page's slideover, which renders nothing else while this
+    page is open and scrolls a form taller than the window (#353).
+  -->
+  <WorkflowRunPanel
+    v-if="workflowId"
+    :workflow-id="workflowId"
+    :analysis-id="analysisId"
+    @close="router.push('/analyses')"
+  />
 </template>

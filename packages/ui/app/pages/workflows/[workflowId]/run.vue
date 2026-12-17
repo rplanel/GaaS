@@ -1,24 +1,18 @@
 <script setup lang="ts">
-import { breakpointsTailwind, useBreakpoints } from '@vueuse/core'
-
 interface Props {
   workflowId?: number | undefined
 }
 withDefaults(defineProps<Props>(), { workflowId: undefined })
 
-const breakpoints = useBreakpoints(breakpointsTailwind)
-const isMobile = breakpoints.smaller('lg')
-const isWorkflowRunPanelOpen = ref(true)
 const router = useRouter()
 </script>
 
 <template>
+  <!--
+    The Start form is the page, mounted once at every width (#345): what the
+    reader types lives in this one panel, and the close button is the only
+    way out. Below `lg`, `workflows.vue` hides the list beside it so the
+    panel has the row.
+  -->
   <WorkflowRunPanel v-if="workflowId" :workflow-id="workflowId" @close="router.push('/workflows')" />
-  <ClientOnly>
-    <USlideover v-if="isMobile" v-model:open="isWorkflowRunPanelOpen">
-      <template #content>
-        <WorkflowRunPanel v-if="workflowId" :workflow-id="workflowId" @close="router.push('/workflows')" />
-      </template>
-    </USlideover>
-  </ClientOnly>
 </template>

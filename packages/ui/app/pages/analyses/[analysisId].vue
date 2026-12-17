@@ -15,14 +15,31 @@ const analysisId = ref<number | undefined>(undefined)
 const isOpen = ref(true)
 const isSyncing = ref(false)
 const { isSmallDesktopOrMobile } = useDefinedBreakpoints()
+const startFormIsOpen = computed(() => route.name === 'analyses-analysisId-rerun')
 
 const analysisIdFromRoute = computed(() => {
   const analysisIdParam = route.params.analysisId
   return Number.parseInt(analysisIdParam as string)
 })
 
-const { data: analysis } = useQuery(
+// A failed read is the entry's error, said in the header and honoured by the
+// navbar below (#349). Nothing throws on it: the history panel beside this
+// page reads the analysis on its own and still shows what it holds.
+const { data: analysis, error: analysisError } = useQuery(
   () => analysisByIdWithOutputsAndWorkflowsQuery({ id: toValue(analysisIdFromRoute), supabase }),
+)
+
+/**
+ * What the header shows, by the state of the read (#349): the analysis's
+ * name once it is read — including after a refetch that failed, which keeps
+ * the earlier answer beside the error — the panel's established wording
+ * when the read failed with nothing in hand, and nothing while the read is
+ * still on its way, which "Unnamed" claimed. The wording avoids
+ * "refreshed", which reads as a failed Sync under the page's "Sync now"
+ * button (#343, R6).
+ */
+const headerTitle = computed(() =>
+  analysis.value?.name ?? (analysisError.value ? 'The analysis could not be read' : ''),
 )
 const queryCache = useQueryCache()
 
@@ -137,7 +154,13 @@ function enterMotion(delay: number = 0) {
     }"
   >
     <template #header>
-      <UDashboardNavbar v-if="analysis" :toggle="true">
+      <!-- The navbar renders as soon as the page opens, so a reader whose read
+           failed or is still on its way can always leave (#349). The badge and
+           the actions act on the analysis row, which exists only once it is
+           read: none is offered on a failed read — Sync now would queue a sync
+           the endpoint answers 404 to, Delete would delete nothing, and Rename
+           and Run again need the workflow the row names. -->
+      <UDashboardNavbar :toggle="true">
         <template #leading>
           <UButton
             icon="i-lucide-x" color="neutral" variant="ghost" class="-ms-1.5"
@@ -145,23 +168,25 @@ function enterMotion(delay: number = 0) {
           />
         </template>
         <template #default>
-          <UBadge color="neutral" variant="soft">
+          <UBadge v-if="analysis" color="neutral" variant="soft">
             {{ format(new Date(analysis.created_at), 'dd MMM HH:mm') }}
           </UBadge>
         </template>
         <template #right>
-          <UTooltip text="Rename Analysis">
-            <UButton color="neutral" variant="ghost" icon="i-lucide-pen" />
-          </UTooltip>
-          <UTooltip text="Sync now">
-            <UButton color="primary" variant="ghost" icon="i-lucide:refresh-cw" :loading="isSyncing" @click="syncAnalysis" />
-          </UTooltip>
-          <UTooltip text="Run Again">
-            <UButton color="neutral" variant="ghost" icon="i-lucide:refresh-ccw" />
-          </UTooltip>
-          <UTooltip text="Delete Analysis">
-            <UButton color="error" variant="ghost" icon="i-lucide-trash" />
-          </UTooltip>
+          <template v-if="analysis">
+            <UTooltip text="Rename Analysis">
+              <UButton color="neutral" variant="ghost" icon="i-lucide-pen" />
+            </UTooltip>
+            <UTooltip text="Sync now">
+              <UButton color="primary" variant="ghost" icon="i-lucide:refresh-cw" :loading="isSyncing" @click="syncAnalysis" />
+            </UTooltip>
+            <UTooltip text="Run Again">
+              <UButton color="neutral" variant="ghost" icon="i-lucide:refresh-ccw" />
+            </UTooltip>
+            <UTooltip text="Delete Analysis">
+              <UButton color="error" variant="ghost" icon="i-lucide-trash" />
+            </UTooltip>
+          </template>
         </template>
       </UDashboardNavbar>
     </template>
@@ -169,21 +194,33 @@ function enterMotion(delay: number = 0) {
     <template #body>
       <USlideover v-if="isSmallDesktopOrMobile" v-model:open="isOpen">
         <template #content>
-          <UPage>
-            <UPageHeader
-              :ui="{
-                title: 'px-6 ',
-                root: 'border-b-0',
+          <!--
+            The slideover scrolls its `#body` slot only, and this page fills
+            `#content`: the page scrolls itself, or a history taller than the
+            window cannot be read to its end (#353).
+          -->
+          <UPage class="overflow-y-auto">
+            <!--
+              While an analysis is started again, the Start form is the whole
+              slideover (#345): the header and the history are not rendered
+              under it, so nothing behind the form is in reach.
+            -->
+            <template v-if="!startFormIsOpen">
+              <UPageHeader
+                :ui="{
+                  title: 'px-6 ',
+                  root: 'border-b-0',
 
-              }"
-            >
-              <template #title>
-                <Motion as="span" v-bind="enterMotion(0.2)">
-                  {{ analysis?.name || 'Unnamed' }}
-                </Motion>
-              </template>
-            </UPageHeader>
-            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+                }"
+              >
+                <template #title>
+                  <Motion as="span" v-bind="enterMotion(0.2)">
+                    {{ headerTitle }}
+                  </Motion>
+                </template>
+              </UPageHeader>
+              <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" />
+            </template>
             <NuxtPage />
           </UPage>
         </template>
@@ -198,12 +235,12 @@ function enterMotion(delay: number = 0) {
           >
             <template #title>
               <Motion as="span" v-bind="enterMotion(0.2)" class="inline-block">
-                {{ analysis?.name || 'Unnamed' }}
+                {{ headerTitle }}
               </Motion>
             </template>
           </UPageHeader>
           <UPageBody>
-            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" />
             <NuxtPage />
           </UPageBody>
         </UPage>
