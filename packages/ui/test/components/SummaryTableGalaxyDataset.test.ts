@@ -849,13 +849,18 @@ describe('galaxy column metadata checked against the file', { timeout: 30_000 },
   // their cells.
   it('keeps a tabular dataset\'s first line as a row when Galaxy\'s types do not fit its columns, and logs it', async () => {
     const warn = vi.spyOn(log, 'warn')
-    const w = await mountDataset(dataset('header_first.tabular', { column_types: ['str', 'int'], column_names: [] }))
-    await untilLoaded(w, '4 rows')
+    // Restored on failure too, or the next test reads this one's warnings.
+    try {
+      const w = await mountDataset(dataset('header_first.tabular', { column_types: ['str', 'int'], column_names: [] }))
+      await untilLoaded(w, '4 rows')
 
-    expect(titles(w)).toEqual(['c1', 'c2', 'c3'])
-    expect(bodyRows(w)[0]).toEqual(['system', 'genes', 'score'])
-    expect(mismatchesLogged(warn)).toEqual([expect.objectContaining({ field: 'types', given: 2, read: 3 })])
-    warn.mockRestore()
+      expect(titles(w)).toEqual(['c1', 'c2', 'c3'])
+      expect(bodyRows(w)[0]).toEqual(['system', 'genes', 'score'])
+      expect(mismatchesLogged(warn)).toEqual([expect.objectContaining({ field: 'types', given: 2, read: 3 })])
+    }
+    finally {
+      warn.mockRestore()
+    }
   })
 
   it('titles no column from Galaxy\'s names when they do not fit the columns, keeps its types, and logs it', async () => {

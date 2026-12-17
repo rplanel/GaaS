@@ -62,12 +62,14 @@ export function isGalaxyTableDataset(dataset: DatasetRow): boolean {
  *   real header row is read as a row.
  * - A `tabular` dataset Galaxy found no column names for has a header row
  *   when its first line reads as one (`headerRow: 'detect'`, #355). Galaxy
- *   types such a dataset's columns from the lines after the first, taking
- *   that line for a header, and records no names. So the first line that is
- *   not a comment is the header row when Galaxy typed at least one column
- *   `int` or `float`, and in every such column the line's cell is filled
- *   and reads as no number. A table of text columns alone gives no such
- *   sign, and its header row is read as a row.
+ *   records no names for it and, when the file's first line is not a
+ *   comment, takes that line for a header and types the columns from the
+ *   lines after it. So the first line that is not a comment is the header
+ *   row when Galaxy typed at least one column `int` or `float`, and in every
+ *   such column the line's cell is filled and reads as no number. A header
+ *   row Galaxy typed as data gives no such sign and is read as a row: in a
+ *   table of text columns alone, after a `#` or blank line, or alone in its
+ *   file. So is one with no cell in a number column (R's `write.table`).
  * - Any other dataset has no header row, and Galaxy's `column_names`, if
  *   any, title its columns, a leading `#` taken off the first: a `bed` or
  *   `interval` dataset, whose format has no header row, and a `tabular`

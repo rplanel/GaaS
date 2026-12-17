@@ -25,6 +25,8 @@ describe('a header row detected from the column types', () => {
     })
   })
 
+  // Galaxy types such a header row as data (!343 R2), so this is the
+  // loader's rule for types a results view gives, not a Galaxy dataset's.
   it('finds it past the comments before it', () => {
     expect(read('# a note\n\nsystem\tgenes\tscore\nGabija\t2\t0.911\n')).toEqual({
       header: ['system', 'genes', 'score'],
@@ -32,13 +34,15 @@ describe('a header row detected from the column types', () => {
     })
   })
 
+  // Galaxy types a header row alone as text (!343 R3), so this too is the
+  // loader's rule for types a results view gives.
   it('takes a first line alone for the header row of a file with no row', () => {
     expect(read('system\tgenes\tscore\n')).toEqual({ header: ['system', 'genes', 'score'], rows: [] })
   })
 
   // Each of these reads as a number to Galaxy (Python's `int` and `float`,
   // and `na`), or is empty, which a column title is not.
-  it.each(['2', '-2', '+2', '2.', '.5', '2e-92', '6.1E+3', 'inf', '-Infinity', 'NaN', 'NA', 'na', ''])(
+  it.each(['2', '-2', '+2', '2.', '.5', '2e-92', '6.1E+3', '1e5', '1E5', 'inf', '-Infinity', 'NaN', 'NA', 'na', ''])(
     'keeps a first line with %j in one number column as a row',
     (cell) => {
       const first = `system\t${cell}\tscore`
