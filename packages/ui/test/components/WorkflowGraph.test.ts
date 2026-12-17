@@ -1719,6 +1719,11 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
    * waited out here rather than after the delivery, where a fit made in
    * answer to the delivery would be indistinguishable from the one the stub
    * earns and `a pan is never a fit` would pass on an answer that is both.
+   *
+   * The clock it hands back is read just before the click, so what a
+   * caller measures is measured from the press itself: a wait this
+   * helper grows after the click is spent before the delivery, not on
+   * top of it (R4 of the review of !333).
    */
   async function selectFarStep(wrapper: { find: (selector: string) => { trigger: (event: string) => Promise<void> } }, flow: Pick<VueFlowStore, 'dimensions' | 'findNode'>, fitView: { mockClear: () => void }) {
     putStepFarOutside(flow, '9')
@@ -1726,8 +1731,10 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
       expect(fitView).toHaveBeenCalled()
     })
     fitView.mockClear()
+    const pressedAt = Date.now()
     await wrapper.find('.vue-flow__node[data-id="9"]').trigger('click')
     await nextTick()
+    return pressedAt
   }
 
   it('pans the selected step into view when the details take room, without refitting', async () => {
@@ -2242,22 +2249,45 @@ describe('galaxyWorkflowGraphView, what a resize of its frame does (#333)', () =
     // forbids. The delay here is the re-render a slow device, a heavy
     // parameters form or a long job list costs: the resize is delivered
     // inside the claim's 400 ms, but past the 250 ms the old read earned it.
-    const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
-    await selectFarStep(wrapper, flow, fitView)
+    //
     // The delivery's place in the claim's window is the press's own clock:
     // waiting for the #329 fit before the delivery let a slow one push the
     // delivery past the claim's lapse — which a pipeline on main caught —
     // and waiting for it after would let a fit made in answer to the
     // delivery stand for it. `selectFarStep` waits the stub's fit out
     // before the press, so nothing here sets a clock but the one the press
-    // left running: the delivery goes out 320 ms from the read, just after
-    // the press returned — 80 ms of margin before the claim's 400 ms lapse.
-    await new Promise(resolve => setTimeout(resolve, 320))
-    deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
-    await vi.waitFor(() => {
-      expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
-    })
-    expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
+    // left running. That clock is fake — `setTimeout`, `clearTimeout` and
+    // `Date`, this test only, real ones back in a `finally` — so the
+    // press's ticks and the delivery's waits spend the wall clock and
+    // never the timers: a loaded CI worker cannot spend the claim's window
+    // the way it spent this test's earlier fixed sleeps (the post-merge
+    // pipeline of !330, job 942002: the resize arrived past the 400 ms,
+    // the claim was dead, the view answered with the fit). The waits in
+    // between still run, because `vi.waitFor` advances fake timers by its
+    // 50 ms interval on every poll. The delivery goes out 390 ms after the
+    // press — measured on the clock `selectFarStep` hands back, read just
+    // before the click, so a wait the helper grows after the click is
+    // subtracted and the delivery stays 390 ms from the press for as long
+    // as the helper spends less than that after it. That is 10 inside the
+    // claim's 400 ms lapse, past the 250 ms the old read earned the fit
+    // (had it been read in the answer, the 150 ms debounce would have run
+    // it at 540 ms, where the claim has lapsed) — and a claim narrowed to
+    // 390 ms or less fails this pin again: the window stays guarded at
+    // both ends.
+    const { wrapper, flow, fitView, setViewport } = await mountWithFrame()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const pressedAt = await selectFarStep(wrapper, flow, fitView)
+      vi.advanceTimersByTime(Math.max(0, 390 - (Date.now() - pressedAt)))
+      deliverFrameResize(wrapper.find('[data-testid="graph-frame"]').element)
+      await vi.waitFor(() => {
+        expect(setViewport).toHaveBeenCalledWith({ x: -3136, y: 0, zoom: 1 }, { duration: 300 })
+      })
+      expect(fitView, 'a pan is never a fit').not.toHaveBeenCalled()
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 
   it('moves nothing when the details go because the step they described is gone', async () => {
