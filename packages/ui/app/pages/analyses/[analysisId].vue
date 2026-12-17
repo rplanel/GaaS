@@ -194,20 +194,47 @@ function enterMotion(delay: number = 0) {
       <USlideover v-if="isSmallDesktopOrMobile" v-model:open="isOpen">
         <template #content>
           <UPage>
-            <UPageHeader
-              :ui="{
-                title: 'px-6 ',
-                root: 'border-b-0',
+            <!--
+              While a child page covers this content box below `lg` — the
+              rerun page's panel, the only one that does (#345) — the header
+              and the history stacked above it are out of paint already, the
+              panel painting itself opaque over them, but still in tab order
+              and assistive tech, reachable inside the slideover's focus
+              trap (!334, R2). While such a sibling marks itself
+              `data-covers-viewport`, these rules take them out with it, the
+              way `workflows.vue` takes the covered list out while the run
+              page's panel covers the viewport. The wrapper is the one
+              element the rule can sit on: the history panel renders more
+              than one root element, so a class passed to it lands nowhere,
+              and the header and the history are covered together or not at
+              all. The second rule reaches past the history's workflow
+              graph: Vue Flow paints each node with its own inline
+              `visibility: visible` once it has measured it, and an
+              inherited hidden loses to any direct declaration, so the
+              important one is what takes the nodes out with the rest. The
+              results page renders beside the wrapper without the attribute
+              and the rerun page is not always there, so the rules reach
+              only the route where the content is actually covered. What
+              this container does to the pages inside it across `lg` — a
+              remount, Escape dismissing the slideover — is #350's, out of
+              scope here.
+            -->
+            <div class="[&:has(~_[data-covers-viewport])]:max-lg:invisible [&:has(~_[data-covers-viewport])]:max-lg:[&_.vue-flow\_\_node]:invisible!">
+              <UPageHeader
+                :ui="{
+                  title: 'px-6 ',
+                  root: 'border-b-0',
 
-              }"
-            >
-              <template #title>
-                <Motion as="span" v-bind="enterMotion(0.2)">
-                  {{ headerTitle }}
-                </Motion>
-              </template>
-            </UPageHeader>
-            <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+                }"
+              >
+                <template #title>
+                  <Motion as="span" v-bind="enterMotion(0.2)">
+                    {{ headerTitle }}
+                  </Motion>
+                </template>
+              </UPageHeader>
+              <AnalysisHistoryPanel v-if="analysisId" :analysis-id="analysisId" @close="router.push('/analyses')" />
+            </div>
             <NuxtPage />
           </UPage>
         </template>
