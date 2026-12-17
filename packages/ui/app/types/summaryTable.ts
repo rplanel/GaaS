@@ -56,10 +56,19 @@ export interface SummaryTableLayout {
    *   off, when it has more than one field, however many that line has, or
    *   when it is the file's first and only `#` line and both have one field;
    *   else the first line that is not a comment.
+   * - `detect`, for a file whose columns were typed from the lines after
+   *   its header row, as Galaxy's `Tabular.set_meta` types a `tabular`
+   *   dataset whose first line is not a comment:
+   *   the first line that is not a comment, when it reads as no row of
+   *   `types`. That is when `types` are one per column of the file, at
+   *   least one is `integer` or `decimal`, and in every such column the
+   *   line's cell is filled and reads as no number (`na`, in any case, reads
+   *   as one, as it does for Galaxy). Else the file has no header row: a
+   *   file of text columns alone never has one.
    *
    * With none, every line that is not a comment is a row.
    */
-  headerRow?: 'first' | 'comment-or-first'
+  headerRow?: 'first' | 'comment-or-first' | 'detect'
   /**
    * The title of each column, by position. Titles that are not one per
    * column of the file are wrong about it, and none is used (#295).
