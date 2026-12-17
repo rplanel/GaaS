@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import type { DescribedStep, DescribedWorkflowInput, DescribedWorkflowParameter, UnavailableTool } from 'nuxt-galaxy'
 import type { UploadedDatasetDb } from '../../app/components/galaxy/workflow/InvokeForm.vue'
 import { UApp } from '#components'
-import { analysesListQuery, analysesListWithWorkflowAndHistoryQuery, GALAXY_INSTANCE_QUERY_KEYS, SUPABASE_ANALYSES_QUERY_KEYS, SUPABASE_WORKFLOWS_QUERY_KEYS, useSupabaseClient } from '#imports'
+import { analysesListQuery, analysesListWithWorkflowAndHistoryQuery, GALAXY_INSTANCE_QUERY_KEYS, SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS, SUPABASE_ANALYSES_QUERY_KEYS, SUPABASE_WORKFLOWS_QUERY_KEYS, useSupabaseClient } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 
 import { useQuery, useQueryCache } from '@pinia/colada'
@@ -11,6 +11,23 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { aStep } from '../../../nuxt-galaxy/test/describedSteps'
 import InvokeForm from '../../app/components/galaxy/workflow/InvokeForm.vue'
+
+/**
+ * What the form logged as a warning (#326, R5). The form imports `log` from
+ * `evlog/client` by name, so the module is replaced, not the auto-import.
+ */
+const { loggedWarnings } = vi.hoisted(() => ({ loggedWarnings: [] as Record<string, unknown>[] }))
+vi.mock('evlog/client', async original => ({
+  ...await original<typeof import('evlog/client')>(),
+  log: {
+    warn: (event: Record<string, unknown>) => {
+      loggedWarnings.push(event)
+    },
+    error: () => {},
+    info: () => {},
+    debug: () => {},
+  },
+}))
 
 /** The status the analyses endpoint refuses the next submission with. */
 let refuseWith: number | null = null
@@ -679,6 +696,7 @@ beforeEach(async () => {
   workflowRowUnavailable = false
   copiedAnalysisUnavailable = false
   copyHeld = null
+  loggedWarnings.length = 0
   storedAnalyses = []
   await forgetCachedAnswers()
 })
@@ -724,6 +742,7 @@ describe('an input whose pickable datasets never arrived', () => {
     })
     expect(message.text()).toContain('could not be read')
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    expect(loggedWarnings).toContainEqual(expect.objectContaining({ action: 'datasets:list_failed' }))
 
     datasetsUnavailable = false
     await form.find('[data-testid="retry-datasets"]').trigger('click')
@@ -731,6 +750,26 @@ describe('an input whose pickable datasets never arrived', () => {
       expect(form.find('[data-testid="datasets-error"]').exists()).toBe(false)
       expect(pickerOf(form, '0').props('items')).toHaveLength(DATASETS.length)
     })
+  })
+
+  // The list is the datasets page's too, so other writes refetch it. A
+  // refetch that fails keeps the list already read beside its error: the
+  // pickers still offer it, and nothing is said (#326, R3).
+  it('says nothing when a later refetch of a list already read fails', async () => {
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    const form = await mountForm()
+    await inputFieldOf(form, '0')
+    await vi.waitFor(() => expect(pickerOf(form, '0').props('items')).toHaveLength(DATASETS.length))
+
+    datasetsUnavailable = true
+    await queryCache!.invalidateQueries({ key: SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS.list() }).catch(() => {})
+    await vi.waitFor(() => {
+      expect(queryCache!.getEntries({ key: SUPABASE_ANALYSES_OUTPUTS_VIEW_QUERY_KEYS.list() })[0]?.state.value.error, 'the refetch failed').toBeTruthy()
+    })
+    await nextTick()
+
+    expect(form.find('[data-testid="datasets-error"]').exists()).toBe(false)
+    expect(pickerOf(form, '0').props('items')).toHaveLength(DATASETS.length)
   })
 })
 
@@ -1949,6 +1988,7 @@ describe('a workflow whose row could not be read', () => {
     await nextTick()
     expect(requestsMade).toBe(0)
     expect(descriptionsServed, 'nothing to describe without the row').toBe(0)
+    expect(loggedWarnings).toContainEqual(expect.objectContaining({ action: 'workflow:row_failed', workflowId: 1 }))
 
     workflowRowUnavailable = false
     await form.find('[data-testid="retry-workflow-description"]').trigger('click')
@@ -1982,6 +2022,7 @@ describe('an analysis to copy that could not be read', () => {
     await vi.waitFor(() => expect(descriptionsServed).toBe(1))
     expect(form.find('[data-testid="workflow-description-error"]').exists()).toBe(false)
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(loggedWarnings).toContainEqual(expect.objectContaining({ action: 'analysis:copy_failed', analysisId: 7 }))
 
     await submit(form)
     await nextTick()
@@ -2007,7 +2048,12 @@ describe('an analysis to copy that could not be read', () => {
     const form = await mountForm({ analysisId: 7 })
     // The positive control: the workflow itself was read, so the copy alone holds Run.
     await vi.waitFor(() => expect(descriptionsServed).toBe(1))
+    const run = () => form.findAllComponents({ name: 'UButton' }).find(button => button.props('type') === 'submit')!
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    // Busy, not just greyed: the spinner is the only reason on screen (R4).
+    // `UButton` disables itself while loading, so `disabled` alone cannot
+    // tell the two apart.
+    expect(run().props('loading'), 'Run says it is waiting').toBe(true)
 
     await submit(form)
     await nextTick()
@@ -2018,6 +2064,7 @@ describe('an analysis to copy that could not be read', () => {
       expect((form.find('input[name="name"]').element as HTMLInputElement).value).toBe('Copy of First run')
     })
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    expect(run().props('loading'), 'and no longer waits').toBe(false)
   })
 
   // The analysis page invalidates every entry under the analysis's id on

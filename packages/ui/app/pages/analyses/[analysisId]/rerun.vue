@@ -15,12 +15,10 @@ const analysisIdFromRoute = computed(() => {
 // The workflow to start is the analysis's, so without the analysis there is
 // no form (#326). Its failure is said in the panel, which keeps the close
 // button: below lg this page is all the analysis page's slideover renders.
-// The entry is the analysis page's too, so a retry recovers both.
 const {
   data: analysis,
   error: analysisError,
   isLoading: readingAnalysis,
-  refetch: refetchAnalysis,
 } = useQuery(
   () => analysisByIdWithOutputsAndWorkflowsQuery({ id: toValue(analysisIdFromRoute), supabase }),
 )
@@ -35,6 +33,20 @@ watch(analysisError, (failure) => {
     })
   }
 })
+
+const queryCache = useQueryCache()
+
+// The Retry is the reader's word to read the analysis again, not one query
+// of it (#349, R1): the page header and the history panel beside this page
+// failed with it, and invalidating the analysis's `byId` key reads them all
+// in one click (#326, R1).
+function retryReadingAnalysis() {
+  const id = toValue(analysisIdFromRoute)
+  if (id === undefined) {
+    return
+  }
+  queryCache.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byId(id) }).catch(() => {})
+}
 
 const workflow = computed(() => {
   const analysisVal = toValue(analysis)
@@ -75,7 +87,7 @@ const analysisId = computed(() => toValue(analysisIdFromRoute))
           color="error"
           variant="outline"
           :loading="readingAnalysis"
-          @click="refetchAnalysis().catch(() => {})"
+          @click="retryReadingAnalysis"
         >
           Retry
         </UButton>
