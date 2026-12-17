@@ -1394,6 +1394,52 @@ describe('galaxyWorkflowGraphView, its header (#332) and its details (#333)', ()
     expect(wrapper.find('[data-testid="workflow-graph-view"] p').text()).toBe(`${Object.keys(steps).length} steps`)
   })
 
+  it('counts the steps of the level drawn, down two levels and back to the root (#323)', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const wrapper = await mountIn(GraphView, { steps })
+    mounted = wrapper
+    const count = () => wrapper.find('[data-testid="workflow-graph-view"] p').text()
+    const drawn = () => wrapper.findAll('.vue-flow__node').length
+
+    expect(count()).toBe('14 steps')
+    expect(drawn()).toBe(14)
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('9 steps')
+    expect(drawn()).toBe(9)
+
+    // The subworkflow's own subworkflow, at its step 8.
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('12 steps')
+    expect(drawn()).toBe(12)
+
+    await wrapper.find('[data-testid="graph-trail-root"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('14 steps')
+    expect(drawn()).toBe(14)
+  })
+
+  it('counts the workflow\'s steps again when the level drawn falls back to the root (#323)', async () => {
+    const steps = describedSteps(FIXTURES.subworkflowNested)
+    const { wrapper, setSteps } = await mountReactive(steps, undefined, GraphView)
+    mounted = wrapper
+    const count = () => wrapper.find('[data-testid="workflow-graph-view"] p').text()
+
+    await wrapper.find('[data-testid="open-subworkflow-8"]').trigger('click')
+    await nextTick()
+    expect(count()).toBe('9 steps')
+
+    // The same steps by uuid, so nothing resets the path, but step 8 holds no
+    // subworkflow any more: the path stops resolving and the canvas draws the
+    // root, which the count must follow.
+    setSteps({ ...steps, 8: { ...steps['8']!, subworkflow: null } })
+    await nextTick()
+    expect(wrapper.findAll('.vue-flow__node')).toHaveLength(14)
+    expect(count()).toBe('14 steps')
+  })
+
   it('clears the selection when the details are closed', async () => {
     // #333 replaced the slideover's close with the details region's own:
     // closing them must clear the graph's selected node too, so the node
