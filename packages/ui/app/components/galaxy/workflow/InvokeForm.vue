@@ -146,14 +146,29 @@ const {
 } = useGalaxyWorkflowDescription(workflowGalaxyId, workflowRevision)
 
 /**
+ * A read that failed with nothing in hand, and so left the form without
+ * what it reads: once read, a refetch that fails keeps the earlier answer
+ * beside its error, and the form still has what it needs. The analysis page
+ * invalidates the copy's entry on every realtime change while the analysis
+ * runs, so that is not a rare case (#326 review).
+ */
+function unreadFailure<T>(error: Ref<Error | null>, data: Ref<T | undefined>) {
+  return computed(() => toValue(data) === undefined ? toValue(error) : null)
+}
+
+const workflowRowUnread = unreadFailure(workflowRowError, dbWorkflow)
+const copiedAnalysisUnread = unreadFailure(copiedAnalysisError, dbAnalysis)
+const datasetsUnread = unreadFailure(datasetsError, datasets)
+
+/**
  * Why the workflow could not be read, if it could not: its row first, since
  * without the row there is no description to ask for.
  */
-const workflowReadError = computed(() => toValue(workflowRowError) ?? toValue(describeError))
+const workflowReadError = computed(() => toValue(workflowRowUnread) ?? toValue(describeError))
 
 /** The one retry the alert offers: the read that failed, which brings the description after it. */
 function retryWorkflowRead() {
-  if (toValue(workflowRowError)) {
+  if (toValue(workflowRowUnread)) {
     refetchWorkflowRow().catch(() => {})
     return
   }
@@ -368,7 +383,7 @@ const submissionRefused = computed(() => startAnalysisRefused({
   unconnectedInputsByStep: toValue(unconnectedInputsByStep),
   galaxyRelease: toValue(galaxyInstance)?.version_major,
   descriptionFailed: Boolean(toValue(workflowReadError)),
-}) || Boolean(toValue(copiedAnalysisError)))
+}) || Boolean(toValue(copiedAnalysisUnread)))
 
 /**
  * What the graph marks: only what would refuse the submission (Q10), by the
@@ -599,14 +614,14 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
           list could not be read, the pickers say so, with the way back.
         -->
         <UAlert
-          v-if="datasetsError"
+          v-if="datasetsUnread"
           data-testid="datasets-error"
           role="alert"
           variant="subtle"
           color="warning"
           icon="i-lucide:alert-triangle"
           title="Your datasets could not be read"
-          :description="datasetsError.message"
+          :description="datasetsUnread.message"
           class="my-2"
         >
           <template #actions>
@@ -844,14 +859,14 @@ async function runAnalysis(event: FormSubmitEvent<Schema>) {
         with nothing on screen to say the copy never arrived.
       -->
       <UAlert
-        v-if="copiedAnalysisError"
+        v-if="copiedAnalysisUnread"
         data-testid="copied-analysis-error"
         role="alert"
         variant="subtle"
         color="error"
         icon="i-lucide:alert-octagon"
         title="The analysis to copy could not be read"
-        :description="copiedAnalysisError.message"
+        :description="copiedAnalysisUnread.message"
         class="mb-3"
       >
         <template #actions>

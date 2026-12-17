@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import type { DescribedStep, DescribedWorkflowInput, DescribedWorkflowParameter, UnavailableTool } from 'nuxt-galaxy'
 import type { UploadedDatasetDb } from '../../app/components/galaxy/workflow/InvokeForm.vue'
 import { UApp } from '#components'
-import { analysesListQuery, analysesListWithWorkflowAndHistoryQuery, GALAXY_INSTANCE_QUERY_KEYS, useSupabaseClient } from '#imports'
+import { analysesListQuery, analysesListWithWorkflowAndHistoryQuery, GALAXY_INSTANCE_QUERY_KEYS, SUPABASE_ANALYSES_QUERY_KEYS, SUPABASE_WORKFLOWS_QUERY_KEYS, useSupabaseClient } from '#imports'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 
 import { useQuery, useQueryCache } from '@pinia/colada'
@@ -1984,6 +1984,42 @@ describe('an analysis to copy that could not be read', () => {
       expect(form.find('[data-testid="copied-analysis-error"]').exists()).toBe(false)
       expect((form.find('input[name="name"]').element as HTMLInputElement).value).toBe('Copy of First run')
     })
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  })
+
+  // The analysis page invalidates every entry under the analysis's id on
+  // each realtime change while it runs, the copy's included. A refetch that
+  // fails then keeps the answer already read beside the error: the copy was
+  // read, and nothing is said or refused (!review of #326).
+  it('neither says nor refuses anything when a later refetch of a copy already read fails', async () => {
+    const form = await mountForm({ analysisId: 7 })
+    await vi.waitFor(() => {
+      expect((form.find('input[name="name"]').element as HTMLInputElement).value).toBe('Copy of First run')
+    })
+
+    copiedAnalysisUnavailable = true
+    await queryCache!.invalidateQueries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithJobs(7, true) }).catch(() => {})
+    await vi.waitFor(() => {
+      expect(queryCache!.getEntries({ key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithJobs(7, true) })[0]?.state.value.error, 'the refetch failed').toBeTruthy()
+    })
+    await nextTick()
+
+    expect(form.find('[data-testid="copied-analysis-error"]').exists()).toBe(false)
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('neither says nor refuses anything when a later refetch of a workflow row already read fails', async () => {
+    const form = await mountForm()
+    await vi.waitFor(() => expect(descriptionsServed).toBe(1))
+
+    workflowRowUnavailable = true
+    await queryCache!.invalidateQueries({ key: SUPABASE_WORKFLOWS_QUERY_KEYS.byId(1) }).catch(() => {})
+    await vi.waitFor(() => {
+      expect(queryCache!.getEntries({ key: SUPABASE_WORKFLOWS_QUERY_KEYS.byId(1) })[0]?.state.value.error, 'the refetch failed').toBeTruthy()
+    })
+    await nextTick()
+
+    expect(form.find('[data-testid="workflow-description-error"]').exists()).toBe(false)
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
   })
 })

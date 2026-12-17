@@ -25,6 +25,17 @@ const {
   () => analysisByIdWithOutputsAndWorkflowsQuery({ id: toValue(analysisIdFromRoute), supabase }),
 )
 
+watch(analysisError, (failure) => {
+  if (failure) {
+    log.warn({
+      action: 'analysis:rerun_read_failed',
+      tag: 'AnalysisRerunPage',
+      analysisId: toValue(analysisIdFromRoute),
+      error: String(failure),
+    })
+  }
+})
+
 const workflow = computed(() => {
   const analysisVal = toValue(analysis)
   return analysisVal?.workflows
