@@ -32,6 +32,9 @@ const workflowRow = { id: 1, name: 'A workflow', name_key: 'satelliteFinder', ve
 /** How many times each read ran since the last mount. */
 const reads = { analysis: 0, copy: 0, workflowRow: 0, datasets: 0, instance: 0, description: 0 }
 
+/** Whether the page's read of the analysis fails instead of answering (#326). */
+let analysisUnavailable = false
+
 /**
  * The analysis page's "below lg", which it reads from media queries that
  * happy-dom does not answer from the viewport. `viewportIs` moves it with
@@ -57,6 +60,9 @@ mockNuxtImport('analysisByIdWithOutputsAndWorkflowsQuery', () => ({ id }: { id: 
   key: SUPABASE_ANALYSES_QUERY_KEYS.byIdWithOutputsAndWorkflows(id, true, true),
   query: async () => {
     reads.analysis += 1
+    if (analysisUnavailable) {
+      throw new Error('the analysis is unavailable')
+    }
     return { id: 7, name: 'First run', created_at: '2026-09-23T10:00:00Z', workflows: workflowRow, analysis_outputs: [] }
   },
 }))
@@ -181,6 +187,7 @@ beforeEach(async () => {
   for (const read of Object.keys(reads) as (keyof typeof reads)[]) {
     reads[read] = 0
   }
+  analysisUnavailable = false
   await forgetCachedAnswers()
 })
 
@@ -245,6 +252,39 @@ describe('the page an analysis is started again from', () => {
     await mountRerunRoute()
 
     // The leading button in the panel's navbar is its close button.
+    document.querySelector<HTMLButtonElement>('[id$="workflow-run-panel"] button')!.click()
+    await vi.waitFor(() => expect(useRouter().currentRoute.value.path).toBe('/analyses'))
+  })
+
+  // #326. The page learns which workflow to start from the analysis, so a
+  // failed read left it with no form and, below lg, nothing else either:
+  // the analysis page renders only this page while the Start form is open.
+  it.each([800, 1280])('says the analysis could not be read at %i px, and opens the Start form on retry', async (width) => {
+    await viewportIs(width)
+    analysisUnavailable = true
+    await mountRoute('/analyses/7/rerun')
+
+    const alert = await vi.waitFor(() => {
+      const found = document.querySelector('[data-testid="rerun-analysis-error"]')
+      expect(found, 'the failure is on screen').not.toBeNull()
+      return found!
+    })
+    expect(alert.getAttribute('role')).toBe('alert')
+    expect(alert.textContent).toContain('could not be read')
+    expect(startForms(), 'no Start form without the workflow').toHaveLength(0)
+
+    analysisUnavailable = false
+    document.querySelector<HTMLButtonElement>('[data-testid="retry-rerun-analysis"]')!.click()
+    await vi.waitFor(() => expect(startForms(), 'the Start form opened').toHaveLength(1))
+    expect(document.querySelector('[data-testid="rerun-analysis-error"]')).toBeNull()
+  })
+
+  it('leaves for the analyses list from a failed read, by the panel\'s close button', async () => {
+    await viewportIs(800)
+    analysisUnavailable = true
+    await mountRoute('/analyses/7/rerun')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="rerun-analysis-error"]')).not.toBeNull())
+
     document.querySelector<HTMLButtonElement>('[id$="workflow-run-panel"] button')!.click()
     await vi.waitFor(() => expect(useRouter().currentRoute.value.path).toBe('/analyses'))
   })

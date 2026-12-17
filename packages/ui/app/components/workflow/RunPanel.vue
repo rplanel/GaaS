@@ -1,8 +1,10 @@
 <script setup lang="ts">
 withDefaults(defineProps<{
-  workflowId: number
+  /** The workflow to start; absent, the panel shows its default slot in the form's place (#326). */
+  workflowId?: number | undefined
   analysisId?: number | undefined
 }>(), {
+  workflowId: undefined,
   analysisId: undefined,
 })
 
@@ -24,6 +26,8 @@ const emits = defineEmits(['close'])
         -->
         <div class="flex-1 min-w-0 sm:my-1.5">
           <GalaxyWorkflowInvokeForm v-if="workflowId" :workflow-id="workflowId" :analysis-id="analysisId" />
+          <!-- Why there is no form, said inside the panel so its close button stays the way out. -->
+          <slot v-else />
         </div>
       </div>
     </GalaxyServiceGuard>

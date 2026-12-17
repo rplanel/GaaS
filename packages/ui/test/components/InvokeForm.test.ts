@@ -64,6 +64,10 @@ let servedTools: AToolStep[] = []
 let storedDatamap: Record<string, UploadedDatasetDb> | null = null
 /** Whether the query for the pickable datasets fails instead of answering. */
 let datasetsUnavailable = false
+/** Whether the read of the workflow's own row fails instead of answering (#326). */
+let workflowRowUnavailable = false
+/** Whether the read of the analysis being copied fails instead of answering (#326). */
+let copiedAnalysisUnavailable = false
 
 /** The rows the dataset picker offers, distinctive enough to trace. */
 const DATASETS = [
@@ -282,6 +286,9 @@ function aToolStep(id: number, tool: AToolStep, options: { feedData?: boolean, d
 function servedRows(relation: string) {
   switch (relation) {
     case 'workflows':
+      if (workflowRowUnavailable) {
+        throw new Error('the workflow row is unavailable')
+      }
       return { id: 1, name: 'A workflow', galaxy_id: GALAXY_WORKFLOW_ID, revision: WORKFLOW_REVISION, definition: null }
     case 'uploaded_datasets_with_storage_path':
       if (datasetsUnavailable) {
@@ -289,6 +296,9 @@ function servedRows(relation: string) {
       }
       return DATASETS
     case 'analyses':
+      if (copiedAnalysisUnavailable) {
+        throw new Error('the analysis is unavailable')
+      }
       return { name: 'First run', parameters: storedParameters, datamap: storedDatamap }
     default:
       throw new Error(`no rows are registered for "${relation}"`)
@@ -658,6 +668,8 @@ beforeEach(async () => {
   servedTools = [TOOL_A, TOOL_B]
   storedDatamap = null
   datasetsUnavailable = false
+  workflowRowUnavailable = false
+  copiedAnalysisUnavailable = false
   storedAnalyses = []
   await forgetCachedAnswers()
 })
@@ -685,6 +697,31 @@ describe('an input whose pickable datasets never arrived', () => {
       expect(inputField(form, '0').text()).toContain('Required')
     })
     expect(requestsMade).toBe(0)
+  })
+
+  // #326. An empty picker with no word of why reads as "you have no
+  // datasets". Run stays as it was: the schema already refuses an empty
+  // required input, and a workflow with no dataset inputs never needs the list.
+  it('says the datasets could not be read, beside the pickers, without refusing Run, and recovers on retry', async () => {
+    datasetsUnavailable = true
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    const form = await mountForm()
+    await inputFieldOf(form, '0')
+
+    const message = await vi.waitFor(() => {
+      const found = form.find('[data-testid="workflow-inputs"] [data-testid="datasets-error"]')
+      expect(found.exists(), 'the failure is said where the pickers are').toBe(true)
+      return found
+    })
+    expect(message.text()).toContain('could not be read')
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    datasetsUnavailable = false
+    await form.find('[data-testid="retry-datasets"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="datasets-error"]').exists()).toBe(false)
+      expect(pickerOf(form, '0').props('items')).toHaveLength(DATASETS.length)
+    })
   })
 })
 
@@ -1872,6 +1909,80 @@ describe('a workflow the server could not describe', () => {
     await form.find('[data-testid="retry-workflow-description"]').trigger('click')
     await vi.waitFor(() => {
       expect(form.find('[data-testid="workflow-description-error"]').exists()).toBe(false)
+    })
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+/**
+ * #326. Without its row the form knows neither the workflow's Galaxy id nor
+ * the revision, so the description is never asked for and the form looked
+ * like a workflow with no inputs and no steps, with Run enabled: a start
+ * with an empty datamap then met Galaxy's refusal.
+ */
+describe('a workflow whose row could not be read', () => {
+  it('says the workflow could not be read, refuses to submit, and recovers on retry', async () => {
+    workflowRowUnavailable = true
+    workflowInputs = { 0: anInput('Sequence data', 'input-uuid-0') }
+    const form = await mountForm({ view: 'graph' })
+
+    const alert = await vi.waitFor(() => {
+      const found = form.find('[data-testid="workflow-description-error"]')
+      expect(found.exists(), 'the failure is on screen').toBe(true)
+      return found
+    })
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.text()).toContain('could not be read')
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+    // Through the form, so what is read is the refusal and not the button.
+    await submit(form)
+    await nextTick()
+    expect(requestsMade).toBe(0)
+    expect(descriptionsServed, 'nothing to describe without the row').toBe(0)
+
+    workflowRowUnavailable = false
+    await form.find('[data-testid="retry-workflow-description"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="workflow-description-error"]').exists()).toBe(false)
+    })
+    await showParametersAs(form, 'list')
+    await inputFieldOf(form, '0')
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+/**
+ * #326. A copy whose analysis could not be read was a fresh start in
+ * disguise: an empty name and the workflow's saved parameters rather than
+ * the ones the analysis ran with.
+ */
+describe('an analysis to copy that could not be read', () => {
+  it('says so, refuses to submit the half-seeded form, and seeds the copy on retry', async () => {
+    copiedAnalysisUnavailable = true
+    const form = await mountForm({ analysisId: 7 })
+
+    const alert = await vi.waitFor(() => {
+      const found = form.find('[data-testid="copied-analysis-error"]')
+      expect(found.exists(), 'the failure is on screen').toBe(true)
+      return found
+    })
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.text()).toContain('could not be read')
+    // The positive control: the workflow itself was read, so this is the copy's refusal alone.
+    await vi.waitFor(() => expect(descriptionsServed).toBe(1))
+    expect(form.find('[data-testid="workflow-description-error"]').exists()).toBe(false)
+    expect(form.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+    await submit(form)
+    await nextTick()
+    expect(requestsMade).toBe(0)
+
+    copiedAnalysisUnavailable = false
+    await form.find('[data-testid="retry-copied-analysis"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(form.find('[data-testid="copied-analysis-error"]').exists()).toBe(false)
+      expect((form.find('input[name="name"]').element as HTMLInputElement).value).toBe('Copy of First run')
     })
     expect(form.find('button[type="submit"]').attributes('disabled')).toBeUndefined()
   })

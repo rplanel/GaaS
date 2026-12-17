@@ -12,7 +12,16 @@ const analysisIdFromRoute = computed(() => {
   return undefined
 })
 
-const { data: analysis } = useQuery(
+// The workflow to start is the analysis's, so without the analysis there is
+// no form (#326). Its failure is said in the panel, which keeps the close
+// button: below lg this page is all the analysis page's slideover renders.
+// The entry is the analysis page's too, so a retry recovers both.
+const {
+  data: analysis,
+  error: analysisError,
+  isLoading: readingAnalysis,
+  refetch: refetchAnalysis,
+} = useQuery(
   () => analysisByIdWithOutputsAndWorkflowsQuery({ id: toValue(analysisIdFromRoute), supabase }),
 )
 
@@ -33,9 +42,33 @@ const analysisId = computed(() => toValue(analysisIdFromRoute))
     page is open and scrolls a form taller than the window (#353).
   -->
   <WorkflowRunPanel
-    v-if="workflowId"
+    v-if="workflowId || analysisError"
     :workflow-id="workflowId"
     :analysis-id="analysisId"
     @close="router.push('/analyses')"
-  />
+  >
+    <UAlert
+      v-if="analysisError"
+      data-testid="rerun-analysis-error"
+      role="alert"
+      variant="subtle"
+      color="error"
+      icon="i-lucide:alert-octagon"
+      title="The analysis to copy could not be read"
+      :description="analysisError.message"
+    >
+      <template #actions>
+        <UButton
+          data-testid="retry-rerun-analysis"
+          size="xs"
+          color="error"
+          variant="outline"
+          :loading="readingAnalysis"
+          @click="refetchAnalysis().catch(() => {})"
+        >
+          Retry
+        </UButton>
+      </template>
+    </UAlert>
+  </WorkflowRunPanel>
 </template>
