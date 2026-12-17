@@ -12,6 +12,9 @@ const { userRole } = useUserRole(supabase)
 
 const { data: dbWorkflows } = useQuery(() => workflowsListQuery({ supabase }))
 
+const route = useRoute()
+const startFormIsOpen = computed(() => route.name === 'workflows-workflowId-run')
+
 const sanitizedDbWorkflows = computed<SanitizedWorkflowDbItem[] | null>(() => {
   const dbWorkflowsVal = toValue(dbWorkflows)
   if (dbWorkflowsVal) {
@@ -40,20 +43,14 @@ const sanitizedDbWorkflows = computed<SanitizedWorkflowDbItem[] | null>(() => {
 
 <template>
   <!--
-    The child page that covers the viewport below `lg` (#345) marks its panel
-    `data-covers-viewport`; while such a sibling follows this list, the list
-    is out of paint, tab order and assistive tech — what the slideover the
-    Start form's page replaced did by trapping focus. The rule skips over
-    whatever sits between (`~`, not `+`): this panel is resizable, and Nuxt
-    UI renders its resize handle right after it, before the child page.
-    `/workflows` hides its only child below `lg` and the analyses page under
-    `[workflowId]` covers nothing, so the rule reaches only the routes where
-    the list is actually covered.
+    Below `lg` the list and the Start form do not fit side by side: the list
+    is a sized panel that takes the whole row, and the form beside it is left
+    no width. While the Start form is the page, the list steps aside (#345).
   -->
   <UDashboardPanel
     id="workflows-list-panel" title="Workflows" :default-size="25" :min-size="20" :max-size="35"
     resizable
-    class="[&:has(~_[data-covers-viewport])]:max-lg:invisible"
+    :class="startFormIsOpen ? 'max-lg:hidden' : undefined"
   >
     <UDashboardNavbar title="Workflows">
       <template #leading>
